@@ -1,19 +1,17 @@
 # NeuroNoita project status
 
-Last checked 2026-12-20 · [Epic 1](https://github.com/mule/neuronoita-poc/issues/1) · [Setup PR #10](https://github.com/mule/neuronoita-poc/pull/10)
+Last updated 2026-12-20 · [Epic 1](https://github.com/mule/neuronoita-poc/issues/1) · [Live milestone](https://github.com/mule/neuronoita-poc/milestone/1)
 
-**Next up — #4 through #8, independent rules and replay.**
+**Next up — review the headless simulation and its Windows/Linux CI results.** Check the [baseline](docs/baseline.md) before changing any material rule.
 
-## Current state
+## Implemented
 
-- The [simulation contract](docs/epic-1.md) defines the first chamber, tick order and replay checks. Rust and Cargo are confirmed. Graphics come later.
-- Added the Cargo workspace and Windows/Linux CI workflow.
-- The grid and tick interfaces passed four Windows unit tests and a doc test. Hosted CI pending.
+- Rust workspace, eight-byte cells, deterministic two-pass grid and headless CI (#2–#3).
+- Dust, liquid and gas movement, quenching, corrosion and expiry (#4–#7).
+- Seeded chamber, replay CLI, per-tick regression fixture and CPU benchmarks (#8–#9).
 
-## Handoff sequence
+## Verification and limits
 
-1. After #2, [#3](https://github.com/mule/neuronoita-poc/issues/3) defines the world API and publishes the rule signatures.
-2. After #3, five agents can work independently on dust, liquids, gases, reactions and replay (#4–#8).
-3. [#9](https://github.com/mule/neuronoita-poc/issues/9) integrates the results, checks cross-platform replay and records timings.
-
-Use the [GitHub milestone](https://github.com/mule/neuronoita-poc/milestone/1) for live progress and check each issue's blockers before starting.
+- Windows desktop passed formatting, Clippy and 28 tests including the replay through tick 600. See the [README](README.md) for commands.
+- Use GitHub for live PR checks and merge status. No mobile measurements yet.
+- The Rust prototype has no window. The [research sandbox](research/neuronoita-initial-research.html) is a separate browser sketch. Rendering, chunking and gameplay remain future work.

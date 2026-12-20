@@ -79,8 +79,7 @@ mod tests {
         assert_eq!(world.choice(0, 2) % 100, 4);
         assert!(!react(&mut world, 0));
         assert_eq!(world.locked, [false; 4]);
-        let side = world.neighbor(0, 1, 0).unwrap();
-        world.swap(0, side);
+        world.step();
         assert_eq!(world.cells()[1], Cell::new(Acid));
     }
 

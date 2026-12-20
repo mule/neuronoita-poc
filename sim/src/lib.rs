@@ -5,7 +5,6 @@ mod gas;
 mod liquid;
 mod powder;
 mod reaction;
-#[allow(dead_code)] // Remove once all rule hooks are implemented.
 mod tick;
 mod world;
 

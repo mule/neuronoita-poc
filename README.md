@@ -22,6 +22,15 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
+Replay the chamber and measure CPU step times with these commands.
+
+```sh
+cargo run --release -p sim --example replay -- --seed 42 --ticks 600
+cargo run --release -p sim --example baseline
+```
+
+Compare results with the [reference checkpoints and desktop timings](docs/baseline.md).
+
 ## Research decisions
 
 The [Aether-Sand paper](research/aether-sand-research-paper.md) recommends Rust, 32×32 chunks and a three-slot emitter. The [Project BREACH report](research/neuronoita-initial-research.html) proposes C++20, 64×64 chunks and a four-slot rig. Both favor a headless CPU grid and a separate GPU renderer.
