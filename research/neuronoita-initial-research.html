@@ -1,0 +1,842 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Project BREACH — Sci-Fi Falling-Sand Blueprint</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+  <style>
+    body {
+      background-color: #f7f5f0;
+      color: #1e293b;
+      font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    .chart-container {
+      position: relative;
+      width: 100%;
+      max-width: 620px;
+      margin-left: auto;
+      margin-right: auto;
+      height: 290px;
+      max-height: 360px;
+    }
+    @media (min-width: 768px) {
+      .chart-container {
+        height: 320px;
+      }
+    }
+    .sandbox-canvas {
+      width: 100%;
+      height: 300px;
+      display: block;
+      image-rendering: pixelated;
+      image-rendering: crisp-edges;
+      touch-action: none;
+      cursor: crosshair;
+    }
+    @media (min-width: 768px) {
+      .sandbox-canvas {
+        height: 360px;
+      }
+    }
+    .nav-active {
+      background-color: #0f766e !important;
+      color: #ffffff !important;
+    }
+    .filter-active {
+      background-color: #0f766e !important;
+      color: #ffffff !important;
+      border-color: #0f766e !important;
+    }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col antialiased">
+  <!-- Chosen Palette: Warm Laboratory Neutrals (#F7F5F0 background, #FFFFFF cards, #1E293B charcoal text, #0F766E teal primary accent, #B45309 amber secondary accent, #64748B slate) -->
+  <!-- Application Structure Plan: A five-section single-page dashboard (Overview, Hardware Reality, Tech Stack & AI Fit, Hybrid Architecture, Gameplay & Sandbox). Rather than mirroring the report as a linear essay, this architecture groups decision-critical evidence by user task: quick executive synthesis, hardware constraint checking, engine selection trade-offs, tiered CPU/GPU pipeline exploration, and hands-on cellular automata interaction. -->
+  <!-- Visualization & Content Choices:
+    - Hybrid Workload Split -> Goal: Inform -> Chart.js Doughnut Chart -> Hover tooltips -> Clarifies CPU sim vs GPU GI responsibility -> Chart.js Canvas.
+    - Target Hardware Memory Bandwidth & Mobile Throughput -> Goal: Compare -> Chart.js Horizontal Bar Chart with toggle -> Dynamic update -> Visualizes the 15.6x memory bandwidth gap -> Chart.js Canvas.
+    - Tech Stack Trade-Offs -> Goal: Compare -> Chart.js Grouped Bar Chart with metric filter buttons -> Filter datasets dynamically -> Supports stack selection -> Chart.js Canvas.
+    - CPU-to-GPU Hybrid Pipeline & Tiered GI Selector -> Goal: Organize/Explore -> HTML/CSS Tailwind diagram + interactive device tier switcher -> Updates GLSL/pass specs live -> No SVG/Mermaid.
+    - Interactive Falling-Sand Sandbox -> Goal: Engage/POC -> Custom JS cellular automata on HTML5 Canvas -> Click/drag material painting + preset chamber -> Demonstrates sci-fi chemistry loop. -->
+  <!-- CONFIRMATION: NO SVG graphics used. NO Mermaid JS used. -->
+
+  <header class="bg-white border-b border-stone-200 sticky top-0 z-30">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 py-3 flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+      <div class="flex items-center gap-3">
+        <span class="w-9 h-9 rounded-lg bg-teal-700 text-white font-bold text-sm flex items-center justify-center shrink-0">PB</span>
+        <div>
+          <h1 class="text-lg sm:text-xl font-bold tracking-tight text-stone-900">Project BREACH</h1>
+          <p class="text-xs text-stone-500">Modern Sci-Fi Falling-Sand Prototype &middot; C++20/C17 &middot; SDL 3.4 &middot; GLES 3.0 &middot; Box2D v3</p>
+        </div>
+      </div>
+      <nav class="flex flex-wrap gap-1.5" aria-label="Main Navigation">
+        <button data-tab="overview" class="nav-btn nav-active px-3 py-1.5 rounded-lg text-xs sm:text-sm font-medium text-stone-700 hover:bg-stone-100 transition">Overview</button>
+        <button data-tab="hardware" class="nav-btn px-3 py-1.5 rounded-lg text-xs sm:text-sm font-medium text-stone-700 hover:bg-stone-100 transition">Hardware Reality</button>
+        <button data-tab="stack" class="nav-btn px-3 py-1.5 rounded-lg text-xs sm:text-sm font-medium text-stone-700 hover:bg-stone-100 transition">Tech Stack &amp; AI Fit</button>
+        <button data-tab="architecture" class="nav-btn px-3 py-1.5 rounded-lg text-xs sm:text-sm font-medium text-stone-700 hover:bg-stone-100 transition">Hybrid Architecture</button>
+        <button data-tab="gameplay" class="nav-btn px-3 py-1.5 rounded-lg text-xs sm:text-sm font-medium text-stone-700 hover:bg-stone-100 transition">Gameplay &amp; Sandbox</button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6">
+    <section id="tab-overview" class="tab-panel space-y-6">
+      <div class="bg-white border border-stone-200 rounded-2xl p-6 shadow-sm">
+        <h2 class="text-xl font-bold text-stone-900 mb-2">Executive Blueprint</h2>
+        <p class="text-sm text-stone-600 leading-relaxed">
+          This interactive blueprint synthesizes the technical strategy for <strong>Project BREACH</strong>, a modernized, Noita-like sci-fi falling-sand prototype designed to test whether an AI coding agent can deliver a playable cross-platform game across a Samsung Galaxy S9 (and optionally Galaxy S7), Steam Deck, and Windows/Linux PCs with an RTX 3070. The recommended path is a <strong>headless-first native C++20/C17 architecture</strong> using <strong>SDL 3.4</strong>, <strong>OpenGL 3.3 Core / OpenGL ES 3.0</strong>, <strong>Box2D v3 (3.1+)</strong>, and <strong>CMake</strong>—keeping simulation on the CPU while modernizing visuals through tiered GPU 2D global illumination.
+        </p>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div class="bg-white border border-stone-200 rounded-xl p-5 shadow-sm">
+          <div class="text-xs font-bold uppercase tracking-wider text-teal-700">Primary Stack</div>
+          <div class="text-xl font-bold text-stone-900 mt-1">C++20 / C17</div>
+          <p class="text-xs text-stone-500 mt-2">SDL 3.4 callbacks, Box2D v3.1+, CMake + Catch2 headless test harness.</p>
+        </div>
+        <div class="bg-white border border-stone-200 rounded-xl p-5 shadow-sm">
+          <div class="text-xs font-bold uppercase tracking-wider text-amber-700">Graphics Floor</div>
+          <div class="text-xl font-bold text-stone-900 mt-1">GL 3.3 / GLES 3.0</div>
+          <p class="text-xs text-stone-500 mt-2">Bypasses broken Vulkan 1.0 drivers and ES 3.1 SSBO glitches on Mali-T880 (S7).</p>
+        </div>
+        <div class="bg-white border border-stone-200 rounded-xl p-5 shadow-sm">
+          <div class="text-xs font-bold uppercase tracking-wider text-teal-700">Bandwidth Span</div>
+          <div class="text-xl font-bold text-stone-900 mt-1">15.6&times; Gap</div>
+          <p class="text-xs text-stone-500 mt-2">From ~28.7 GB/s (Galaxy S9 LPDDR4X) to 448 GB/s (RTX 3070 GDDR6).</p>
+        </div>
+        <div class="bg-white border border-stone-200 rounded-xl p-5 shadow-sm">
+          <div class="text-xs font-bold uppercase tracking-wider text-amber-700">Mobile Sim Est.</div>
+          <div class="text-xl font-bold text-stone-900 mt-1">1.05–1.22 ms</div>
+          <p class="text-xs text-stone-500 mt-2">Typical frame at ~1.8 GHz sustained; 2.65–3.17 ms during heavy explosions.</p>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div class="bg-white border border-stone-200 rounded-2xl p-6 shadow-sm flex flex-col">
+          <h3 class="text-base font-semibold text-stone-900">Analytical CPU vs. GPU Hybrid Split</h3>
+          <p class="text-xs text-stone-500 mt-1 mb-4">Estimated distribution of engine workload across the CPU simulation core and GPU fragment shader lighting pipeline.</p>
+          <div class="chart-container flex-1">
+            <canvas id="hybridSplitChart"></canvas>
+          </div>
+          <p class="text-xs text-stone-500 text-center mt-3">Pure fragment shaders modernize lighting without introducing GLES 3.1 compute stalls or CPU readback latency.</p>
+        </div>
+
+        <div class="bg-white border border-stone-200 rounded-2xl p-6 shadow-sm flex flex-col justify-between">
+          <div>
+            <h3 class="text-base font-semibold text-stone-900 mb-4">Two Hardest POC Constraints</h3>
+            <div class="space-y-4">
+              <div class="flex gap-3 items-start">
+                <span class="w-6 h-6 rounded-full bg-teal-50 text-teal-700 border border-teal-200 text-xs font-bold flex items-center justify-center shrink-0 mt-0.5">1</span>
+                <div class="text-sm text-stone-600">
+                  <strong class="text-stone-900">Hardware &amp; Driver Compatibility:</strong> The Exynos Galaxy S7 (Mali-T880) suffers from unfixable Vulkan 1.0 launch crashes and OpenGL ES 3.1 SSBO/atomic glitches. That disqualifies Vulkan-only stacks (<code>SDL_GPU</code>, Bevy 0.17+) and GPU compute-shader physics if S7 support is kept.
+                </div>
+              </div>
+              <div class="flex gap-3 items-start">
+                <span class="w-6 h-6 rounded-full bg-amber-50 text-amber-700 border border-amber-200 text-xs font-bold flex items-center justify-center shrink-0 mt-0.5">2</span>
+                <div class="text-sm text-stone-600">
+                  <strong class="text-stone-900">AI Agent Reliability:</strong> Autonomous coding agents excel on self-contained, plain-text C/C++ codebases driven by CMake and headless tests. Visual game engines introduce brittle binary scene files, stale-API hallucinations, and manual editor verification bottlenecks.
+                </div>
+              </div>
+            </div>
+            <div class="mt-5 p-4 rounded-xl bg-stone-50 border border-stone-200 text-xs text-stone-600 leading-relaxed">
+              <strong class="text-stone-900">Scope Discipline:</strong> The vertical slice replaces fantasy wands with a compact <strong>14-material sci-fi chemistry loop</strong> centered on hull-breach decompression, thermal conduction, electrical arcing, and a <strong>4-slot Modular Pulse Rig</strong> inside one derelict orbital station sector.
+            </div>
+          </div>
+          <div class="flex flex-wrap gap-2 mt-5">
+            <button onclick="switchTab('hardware')" class="px-4 py-2 rounded-lg text-xs font-medium bg-stone-100 hover:bg-stone-200 text-stone-800 transition">Inspect Hardware Reality</button>
+            <button onclick="switchTab('gameplay')" class="px-4 py-2 rounded-lg text-xs font-medium bg-teal-700 hover:bg-teal-800 text-white transition">Launch Live Sandbox &rarr;</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-hardware" class="tab-panel hidden space-y-6">
+      <div class="bg-white border border-stone-200 rounded-2xl p-6 shadow-sm">
+        <h2 class="text-xl font-bold text-stone-900 mb-2">Hardware Reality Check: Galaxy S7 to RTX 3070</h2>
+        <p class="text-sm text-stone-600 leading-relaxed">
+          Your target devices span roughly a decade of silicon. In a falling-sand engine, <strong>memory bandwidth, L1/L2 cache residency, sustained mobile CPU clocks, and driver maturity</strong> constrain design far more than peak desktop TFLOPS. Use the metric toggle below to compare peak memory bandwidth against Android/desktop platform limits.
+        </p>
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div class="bg-white border border-stone-200 rounded-2xl p-6 shadow-sm flex flex-col">
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <div>
+              <h3 class="text-base font-semibold text-stone-900">Platform Capacity Comparison</h3>
+              <p class="text-xs text-stone-500" id="hwChartSubtitle">Peak memory bandwidth (GB/s) — 15.6&times; span from S9 to RTX 3070.</p>
+            </div>
+            <div class="flex gap-1.5">
+              <button data-hw="bandwidth" class="hw-btn filter-active px-2.5 py-1 rounded-md text-xs font-medium border border-stone-200 bg-stone-50 text-stone-700 transition">Bandwidth (GB/s)</button>
+              <button data-hw="ram" class="hw-btn px-2.5 py-1 rounded-md text-xs font-medium border border-stone-200 bg-stone-50 text-stone-700 transition">Memory (GB)</button>
+            </div>
+          </div>
+          <div class="chart-container flex-1">
+            <canvas id="hardwareChart"></canvas>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div class="bg-white border border-stone-200 rounded-xl p-5 shadow-sm">
+            <div class="text-xs font-bold uppercase tracking-wider text-amber-700 mb-1">Driver Trap</div>
+            <h4 class="text-sm font-bold text-stone-900">Mali-T880 Vulkan 1.0</h4>
+            <p class="text-xs text-stone-600 mt-1.5 leading-relaxed">
+              Exynos 8890 stops at Vulkan 1.0.61 on stock Android 8.0 (1.0.82 on LineageOS 18.1). Epic disables Vulkan below Mali-G72, and Google Cardboard closed S7 Vulkan crashes as "won't be fixed". GLES 3.0 is the safe floor.
+            </p>
+          </div>
+          <div class="bg-white border border-stone-200 rounded-xl p-5 shadow-sm">
+            <div class="text-xs font-bold uppercase tracking-wider text-teal-700 mb-1">Thermal Limits</div>
+            <h4 class="text-sm font-bold text-stone-900">Sustained ~1.8 GHz</h4>
+            <p class="text-xs text-stone-600 mt-1.5 leading-relaxed">
+              Exynos 9810's Mongoose M3 cores draw ~3.1 W each under burst load and throttle harder than SD 845; Mali-G72 trails Adreno 630 by ~20%. Budget for 3 sim workers at ~1.8 GHz sustained, leaving 1 core for render/audio.
+            </p>
+          </div>
+          <div class="bg-white border border-stone-200 rounded-xl p-5 shadow-sm">
+            <div class="text-xs font-bold uppercase tracking-wider text-teal-700 mb-1">Android Compliance</div>
+            <h4 class="text-sm font-bold text-stone-900">minSdk 26 / targetSdk 36</h4>
+            <p class="text-xs text-stone-600 mt-1.5 leading-relaxed">
+              Keep <code>minSdkVersion = 26</code> for S7/S9 sideloads while targeting API 36 (Android 16) for Play Store rules. Use <strong>Android NDK r28+</strong> to satisfy 16 KB page alignment for <code>.so</code> binaries automatically.
+            </p>
+          </div>
+          <div class="bg-white border border-stone-200 rounded-xl p-5 shadow-sm">
+            <div class="text-xs font-bold uppercase tracking-wider text-amber-700 mb-1">Handheld &amp; PC</div>
+            <h4 class="text-sm font-bold text-stone-900">Native Linux Steam Deck</h4>
+            <p class="text-xs text-stone-600 mt-1.5 leading-relaxed">
+              Steam Deck (Zen 2 4c/8t, 1.6 TFLOPS RDNA 2, 88–102.4 GB/s) runs full 2D GI easily. A native Linux/SDL3 build avoids Proton translation overhead and gives direct dual-stick, trackpad, and gyro support.
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <div class="bg-white border border-stone-200 rounded-2xl shadow-sm overflow-hidden">
+        <div class="px-5 py-4 border-b border-stone-200 flex flex-wrap items-center justify-between gap-2">
+          <h3 class="text-base font-semibold text-stone-900">Full Target Hardware Matrix</h3>
+          <span class="px-2.5 py-1 rounded-full text-xs font-semibold bg-stone-100 text-stone-600">Est. specs from report</span>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-left text-xs sm:text-sm border-collapse">
+            <thead class="bg-stone-50 text-stone-600 uppercase text-[11px] tracking-wider">
+              <tr>
+                <th class="px-4 py-3 border-b border-stone-200">Platform</th>
+                <th class="px-4 py-3 border-b border-stone-200">CPU &amp; Cache</th>
+                <th class="px-4 py-3 border-b border-stone-200">GPU &amp; Compute</th>
+                <th class="px-4 py-3 border-b border-stone-200">Memory &amp; Peak BW</th>
+                <th class="px-4 py-3 border-b border-stone-200">Safe Graphics Floor</th>
+                <th class="px-4 py-3 border-b border-stone-200">OS / Deployment</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-stone-200 text-stone-700">
+              <tr>
+                <td class="px-4 py-3 font-semibold text-stone-900">Galaxy S7 <span class="text-xs font-normal text-stone-500">(2016)</span></td>
+                <td class="px-4 py-3">4&times; M1 (2.3–2.6) + 4&times; A53 (1.6), 2 MB L2; or 4&times; Kryo</td>
+                <td class="px-4 py-3">Mali-T880 MP12 (~265 GF) or Adreno 530 (~261–499 GF)</td>
+                <td class="px-4 py-3">4 GB LPDDR4 (~28.8–29.8 GB/s)</td>
+                <td class="px-4 py-3"><span class="px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200 font-semibold text-xs">OpenGL ES 3.0</span></td>
+                <td class="px-4 py-3">Android 8.0 Oreo (API 26)</td>
+              </tr>
+              <tr>
+                <td class="px-4 py-3 font-semibold text-stone-900">Galaxy S9 <span class="text-xs font-normal text-stone-500">(2018)</span></td>
+                <td class="px-4 py-3">4&times; M3 (2.7–2.9) + 4&times; A55 (1.8–1.9), 2 MB L2; or 8&times; Kryo 385</td>
+                <td class="px-4 py-3">Mali-G72 MP18 (~247 GF) or Adreno 630 (~20% faster)</td>
+                <td class="px-4 py-3">4 GB LPDDR4X (~28.7 GB/s)</td>
+                <td class="px-4 py-3"><span class="px-2 py-0.5 rounded-full bg-teal-50 text-teal-800 border border-teal-200 font-semibold text-xs">GLES 3.0–3.2</span></td>
+                <td class="px-4 py-3">Android 8.0 → 9/10+</td>
+              </tr>
+              <tr>
+                <td class="px-4 py-3 font-semibold text-stone-900">Steam Deck <span class="text-xs font-normal text-stone-500">(LCD/OLED)</span></td>
+                <td class="px-4 py-3">AMD Zen 2 4c/8t (2.4–3.5 GHz), 2 MB L2, 4 MB L3</td>
+                <td class="px-4 py-3">8 RDNA 2 CUs @ 1.6 GHz (1.6 TFLOPS), 4–15 W</td>
+                <td class="px-4 py-3">16 GB LPDDR5 (88 / 102.4 GB/s)</td>
+                <td class="px-4 py-3"><span class="px-2 py-0.5 rounded-full bg-teal-50 text-teal-800 border border-teal-200 font-semibold text-xs">GL 3.3–4.6 / VK 1.3</span></td>
+                <td class="px-4 py-3">SteamOS native Linux, 1280&times;800</td>
+              </tr>
+              <tr>
+                <td class="px-4 py-3 font-semibold text-stone-900">Windows / Linux PC</td>
+                <td class="px-4 py-3">Modern x86-64 desktop CPU (6+ cores)</td>
+                <td class="px-4 py-3">RTX 3070, 5,888 CUDA cores (~20.3–20.4 TFLOPS)</td>
+                <td class="px-4 py-3">8 GB GDDR6 (448 GB/s)</td>
+                <td class="px-4 py-3"><span class="px-2 py-0.5 rounded-full bg-teal-50 text-teal-800 border border-teal-200 font-semibold text-xs">GL 3.3–4.6 / VK / DX12</span></td>
+                <td class="px-4 py-3">Primary AI dev &amp; test host</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-stack" class="tab-panel hidden space-y-6">
+      <div class="bg-white border border-stone-200 rounded-2xl p-6 shadow-sm">
+        <h2 class="text-xl font-bold text-stone-900 mb-2">Tech Stack &amp; AI-Agent Trade-Off Analysis</h2>
+        <p class="text-sm text-stone-600 leading-relaxed">
+          Broad 2025–2026 studies—such as GameDevBench and METR's randomized open-source developer trial—show that AI productivity hinges on fast, objective automated verification rather than chat-driven visual editing. Compare the five candidate stacks across S7/S9 compatibility, cellular performance, and AI coding-agent reliability.
+        </p>
+      </div>
+
+      <div class="bg-white border border-stone-200 rounded-2xl p-6 shadow-sm">
+        <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+          <div>
+            <h3 class="text-base font-semibold text-stone-900">Multi-Stack Trade-Off Scores (Qualitative 0–100 Index)</h3>
+            <p class="text-xs text-stone-500">Filter metrics to focus on specific POC selection criteria.</p>
+          </div>
+          <div class="flex flex-wrap gap-1.5">
+            <button data-metric="all" class="metric-btn filter-active px-2.5 py-1 rounded-md text-xs font-medium border border-stone-200 bg-stone-50 text-stone-700 transition">All Criteria</button>
+            <button data-metric="compat" class="metric-btn px-2.5 py-1 rounded-md text-xs font-medium border border-stone-200 bg-stone-50 text-stone-700 transition">S7/S9 Support</button>
+            <button data-metric="perf" class="metric-btn px-2.5 py-1 rounded-md text-xs font-medium border border-stone-200 bg-stone-50 text-stone-700 transition">Sim Perf</button>
+            <button data-metric="ai" class="metric-btn px-2.5 py-1 rounded-md text-xs font-medium border border-stone-200 bg-stone-50 text-stone-700 transition">AI Agent Fit</button>
+          </div>
+        </div>
+        <div class="chart-container" style="max-width:760px;">
+          <canvas id="stackChart"></canvas>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div class="bg-white border-2 border-teal-700 rounded-xl p-5 shadow-sm">
+          <div class="text-xs font-bold uppercase tracking-wider text-teal-700 mb-1">Recommended Stack</div>
+          <h3 class="text-base font-bold text-stone-900">C++20 / C17 + SDL 3.4 + GLES 3.0 + Box2D v3</h3>
+          <p class="text-xs text-stone-600 mt-2 leading-relaxed">
+            100% plain-text codebase, zero binary scene files, zero Vulkan driver risk on S7. Uses <code>SDL_MAIN_USE_CALLBACKS</code> and <code>SDL_GetWindowSafeArea()</code>. <strong>Avoid <code>SDL_GPU</code></strong> because it omits OpenGL/GLES backends and relies on <code>shaderClipDistance</code> (~65% Android support).
+          </p>
+        </div>
+        <div class="bg-white border border-stone-200 rounded-xl p-5 shadow-sm">
+          <div class="text-xs font-bold uppercase tracking-wider text-stone-500 mb-1">Runner-Up</div>
+          <h3 class="text-base font-bold text-stone-900">Godot 4.6/4.7 (GLES3) + C++ GDExtension</h3>
+          <p class="text-xs text-stone-600 mt-2 leading-relaxed">
+            Viable if you plan to build menus, audio, and levels visually yourself while keeping <code>sim_core</code> in C++ with standalone CMake/Catch2 tests. Avoid C# Android export (still experimental, .NET 9 friction).
+          </p>
+        </div>
+        <div class="bg-white border border-stone-200 rounded-xl p-5 shadow-sm">
+          <div class="text-xs font-bold uppercase tracking-wider text-amber-700 mb-1">Minimal Dependency Set</div>
+          <ul class="text-xs text-stone-600 mt-2 space-y-1.5 list-disc pl-4">
+            <li><strong>Box2D v3.1/v3.2</strong> (C17, SIMD, &gt;2&times; faster than v2.4)</li>
+            <li><strong>Dear ImGui</strong> (sandbox brushes &amp; debug thumbs)</li>
+            <li><strong>stb_image / stb_image_write</strong> (PNG verification)</li>
+            <li><strong>nlohmann/json</strong> (material &amp; room definitions)</li>
+            <li><strong>earcut.hpp</strong> (terrain polygon triangulation)</li>
+            <li><strong>CMake + Catch2</strong> (single build graph + NDK r28+)</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-architecture" class="tab-panel hidden space-y-6">
+      <div class="bg-white border border-stone-200 rounded-2xl p-6 shadow-sm">
+        <h2 class="text-xl font-bold text-stone-900 mb-2">Hybrid Architecture: CPU Simulation + GPU Global Illumination</h2>
+        <p class="text-sm text-stone-600 leading-relaxed">
+          Moving a 14+ material falling-sand simulation onto GPU compute shaders causes severe warp divergence, CPU readback stalls for rigid-body colliders/raycasts, and fails on GLES 3.0. Project BREACH uses a <strong>Clean Hybrid Split</strong>: deterministic multithreaded physics on the CPU paired with pure fragment-shader 2D global illumination on the GPU.
+        </p>
+      </div>
+
+      <div class="bg-white border border-stone-200 rounded-2xl p-6 shadow-sm">
+        <h3 class="text-base font-semibold text-stone-900 mb-4">Frame Execution Pipeline (Clean Hybrid Split)</h3>
+        <div class="grid grid-cols-1 md:grid-cols-5 gap-3 items-stretch">
+          <div class="rounded-xl bg-teal-50 border border-teal-200 p-4 flex flex-col justify-between">
+            <div>
+              <div class="text-[10px] font-bold uppercase tracking-wider text-teal-700">CPU &middot; Step 1</div>
+              <div class="text-sm font-bold text-stone-900 mt-1">64&times;64 Chunks</div>
+              <p class="text-xs text-stone-600 mt-1">Dirty rectangles + 4-pass checkerboard multithreading (3 workers @ ~1.8 GHz).</p>
+            </div>
+          </div>
+          <div class="rounded-xl bg-teal-50 border border-teal-200 p-4 flex flex-col justify-between">
+            <div>
+              <div class="text-[10px] font-bold uppercase tracking-wider text-teal-700">CPU &middot; Step 2</div>
+              <div class="text-sm font-bold text-stone-900 mt-1">4&times;4 Atmo Grid</div>
+              <p class="text-xs text-stone-600 mt-1">Coarse atmospheric pressure &amp; O&sub2; diffusion for hull-breach decompression.</p>
+            </div>
+          </div>
+          <div class="rounded-xl bg-teal-50 border border-teal-200 p-4 flex flex-col justify-between">
+            <div>
+              <div class="text-[10px] font-bold uppercase tracking-wider text-teal-700">CPU &middot; Step 3</div>
+              <div class="text-sm font-bold text-stone-900 mt-1">Box2D v3 Physics</div>
+              <p class="text-xs text-stone-600 mt-1">Marching squares + earcut.hpp terrain colliders; deterministic SIMD rigid bodies.</p>
+            </div>
+          </div>
+          <div class="rounded-xl bg-amber-50 border border-amber-200 p-4 flex flex-col justify-between">
+            <div>
+              <div class="text-[10px] font-bold uppercase tracking-wider text-amber-800">Upload &middot; Step 4</div>
+              <div class="text-sm font-bold text-stone-900 mt-1">RGBA Texture</div>
+              <p class="text-xs text-stone-600 mt-1">Single texture stream (albedo + emissive flags) over GL 3.3 / GLES 3.0.</p>
+            </div>
+          </div>
+          <div class="rounded-xl bg-amber-50 border border-amber-200 p-4 flex flex-col justify-between">
+            <div>
+              <div class="text-[10px] font-bold uppercase tracking-wider text-amber-800">GPU &middot; Step 5</div>
+              <div class="text-sm font-bold text-stone-900 mt-1">Tiered 2D GI</div>
+              <p class="text-xs text-stone-600 mt-1">Jump Flood SDF + Radiance Cascades (or emissive flood blur on S7).</p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="bg-white border border-stone-200 rounded-2xl p-6 shadow-sm">
+        <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+          <div>
+            <h3 class="text-base font-semibold text-stone-900">Interactive Tiered GPU Lighting Selector</h3>
+            <p class="text-xs text-stone-500">Click a target device to inspect its recommended fragment-shader GI tier and budget.</p>
+          </div>
+          <div class="flex flex-wrap gap-1.5" id="giTierButtons">
+            <button data-tier="s7" class="gi-btn px-3 py-1.5 rounded-lg text-xs font-medium border border-stone-200 bg-stone-50 text-stone-700 transition">Galaxy S7</button>
+            <button data-tier="s9" class="gi-btn filter-active px-3 py-1.5 rounded-lg text-xs font-medium border border-stone-200 bg-stone-50 text-stone-700 transition">Galaxy S9</button>
+            <button data-tier="deck" class="gi-btn px-3 py-1.5 rounded-lg text-xs font-medium border border-stone-200 bg-stone-50 text-stone-700 transition">Steam Deck</button>
+            <button data-tier="pc" class="gi-btn px-3 py-1.5 rounded-lg text-xs font-medium border border-stone-200 bg-stone-50 text-stone-700 transition">RTX 3070 PC</button>
+          </div>
+        </div>
+        <div id="giTierDetail" class="grid grid-cols-1 md:grid-cols-3 gap-4"></div>
+      </div>
+    </section>
+
+    <section id="tab-gameplay" class="tab-panel hidden space-y-6">
+      <div class="bg-white border border-stone-200 rounded-2xl p-6 shadow-sm">
+        <h2 class="text-xl font-bold text-stone-900 mb-2">Sci-Fi Vertical Slice, Verification Harness &amp; Live Sandbox</h2>
+        <p class="text-sm text-stone-600 leading-relaxed">
+          The POC scopes gameplay to a single derelict orbital station sector built around a <strong>14-material sci-fi chemistry loop</strong> (hull-breach decompression, thermal conduction, electrical arcing, and a <strong>4-slot Modular Pulse Rig</strong>). Test the cellular rules interactively below, and review the 3-layer automated verification harness that keeps AI coding agents honest.
+        </p>
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div class="bg-white border border-stone-200 rounded-xl p-5 shadow-sm">
+          <div class="text-xs font-bold uppercase tracking-wider text-teal-700 mb-1">Verification Layer 1</div>
+          <h3 class="text-sm font-bold text-stone-900">Determinism Tests (Catch2)</h3>
+          <p class="text-xs text-stone-600 mt-1.5 leading-relaxed">Headless simulation ticks verify bit-identical grid hashes, mass conservation, decompression, and Box2D v3 reproducibility across desktop and ARM.</p>
+        </div>
+        <div class="bg-white border border-stone-200 rounded-xl p-5 shadow-sm">
+          <div class="text-xs font-bold uppercase tracking-wider text-teal-700 mb-1">Verification Layer 2</div>
+          <h3 class="text-sm font-bold text-stone-900">Frame-Time Microbenchmarks</h3>
+          <p class="text-xs text-stone-600 mt-1.5 leading-relaxed">Automated benchmarks measure typical gameplay vs. heavy explosion spikes to ensure mobile CPU budgets stay inside the ~1.05–3.17 ms target band.</p>
+        </div>
+        <div class="bg-white border border-stone-200 rounded-xl p-5 shadow-sm">
+          <div class="text-xs font-bold uppercase tracking-wider text-amber-700 mb-1">Verification Layer 3</div>
+          <h3 class="text-sm font-bold text-stone-900">Headless PNG Frame Dumps</h3>
+          <p class="text-xs text-stone-600 mt-1.5 leading-relaxed">Using <code>stb_image_write</code>, CI and AI agents dump snapshots of terrain reactions, pressure leaks, and GI lighting for fast visual review without clicking an editor.</p>
+        </div>
+      </div>
+
+      <div class="bg-white border border-stone-200 rounded-2xl p-6 shadow-sm">
+        <div class="flex flex-wrap items-center justify-between gap-3 mb-3">
+          <div>
+            <h3 class="text-base font-semibold text-stone-900">Interactive Falling-Sand POC Chamber</h3>
+            <p class="text-xs text-stone-500">Paint directly with mouse or touch. Try pouring <strong>Coolant</strong> onto <strong>Plasma</strong>, or <strong>Nano-Acid</strong> onto <strong>Hull Alloy</strong>.</p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="px-2.5 py-1 rounded-full text-xs font-medium bg-stone-100 text-stone-600">Grid: 180&times;100</span>
+            <span id="fpsBadge" class="px-2.5 py-1 rounded-full text-xs font-medium bg-stone-100 text-stone-600">FPS: --</span>
+            <button id="seedSceneBtn" class="px-3 py-1 rounded-lg text-xs font-medium bg-teal-50 text-teal-800 border border-teal-200 hover:bg-teal-100 transition">Load Demo Chamber</button>
+            <button id="clearCanvasBtn" class="px-3 py-1 rounded-lg text-xs font-medium bg-stone-100 text-stone-700 border border-stone-200 hover:bg-stone-200 transition">Clear</button>
+          </div>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2 mb-3">
+          <button data-brush="alloy" class="brush-btn filter-active px-3 py-1.5 rounded-lg text-xs font-semibold border border-stone-200 bg-stone-50 text-stone-700 transition">Hull Alloy</button>
+          <button data-brush="regolith" class="brush-btn px-3 py-1.5 rounded-lg text-xs font-semibold border border-stone-200 bg-stone-50 text-stone-700 transition">Regolith Dust</button>
+          <button data-brush="coolant" class="brush-btn px-3 py-1.5 rounded-lg text-xs font-semibold border border-stone-200 bg-stone-50 text-stone-700 transition">Coolant</button>
+          <button data-brush="plasma" class="brush-btn px-3 py-1.5 rounded-lg text-xs font-semibold border border-stone-200 bg-stone-50 text-stone-700 transition">Plasma</button>
+          <button data-brush="acid" class="brush-btn px-3 py-1.5 rounded-lg text-xs font-semibold border border-stone-200 bg-stone-50 text-stone-700 transition">Nano-Acid</button>
+          <button data-brush="empty" class="brush-btn px-3 py-1.5 rounded-lg text-xs font-semibold border border-stone-200 bg-stone-50 text-stone-700 transition">Eraser</button>
+          <div class="ml-auto flex items-center gap-2 text-xs text-stone-600">
+            <label for="brushSize">Brush:</label>
+            <input id="brushSize" type="range" min="1" max="8" value="3" class="w-24 accent-teal-700">
+          </div>
+        </div>
+
+        <div class="w-full rounded-xl overflow-hidden border border-stone-300 bg-stone-950">
+          <canvas id="sandboxCanvas" width="180" height="100" class="sandbox-canvas"></canvas>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="bg-white border-t border-stone-200 py-4">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-stone-500">
+      <span>Project BREACH &middot; Interactive Blueprint SPA</span>
+      <span>Targets: Galaxy S7 / S9 &middot; Steam Deck &middot; Windows / Linux (RTX 3070)</span>
+    </div>
+  </footer>
+
+  <script>
+    const navButtons = document.querySelectorAll(".nav-btn");
+    const tabPanels = document.querySelectorAll(".tab-panel");
+    let sandboxStarted = false;
+    const charts = {};
+
+    function switchTab(tabId) {
+      navButtons.forEach(btn => btn.classList.toggle("nav-active", btn.dataset.tab === tabId));
+      tabPanels.forEach(panel => panel.classList.toggle("hidden", panel.id !== "tab-" + tabId));
+      setTimeout(() => Object.values(charts).forEach(c => c && c.resize()), 30);
+      if (tabId === "gameplay" && !sandboxStarted) {
+        sandboxStarted = true;
+        seedDemoChamber();
+        requestAnimationFrame(loopSandbox);
+      }
+    }
+
+    navButtons.forEach(btn => btn.addEventListener("click", () => switchTab(btn.dataset.tab)));
+
+    function wrapLabel(text, maxLen = 16) {
+      if (text.length <= maxLen) return text;
+      const words = text.split(" ");
+      const lines = [];
+      let current = "";
+      words.forEach(w => {
+        if ((current + " " + w).trim().length > maxLen) {
+          if (current) lines.push(current);
+          current = w;
+        } else {
+          current = (current + " " + w).trim();
+        }
+      });
+      if (current) lines.push(current);
+      return lines;
+    }
+
+    function initCharts() {
+      const hybridCtx = document.getElementById("hybridSplitChart").getContext("2d");
+      charts.hybrid = new Chart(hybridCtx, {
+        type: "doughnut",
+        data: {
+          labels: ["CPU Cellular Grid", "CPU 4×4 Atmo & Box2D", "GPU Fragment 2D GI", "Texture Upload & Audio"],
+          datasets: [{
+            data: [42, 18, 30, 10],
+            backgroundColor: ["#0f766e", "#14b8a6", "#b45309", "#64748b"],
+            borderColor: "#ffffff",
+            borderWidth: 2
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          cutout: "58%",
+          plugins: {
+            legend: { position: "bottom", labels: { boxWidth: 12, font: { size: 11 } } },
+            tooltip: { callbacks: { label: ctx => `${ctx.label}: ${ctx.parsed}% est. share` } }
+          }
+        }
+      });
+
+      const hwCtx = document.getElementById("hardwareChart").getContext("2d");
+      charts.hardware = new Chart(hwCtx, {
+        type: "bar",
+        data: {
+          labels: ["Galaxy S7", "Galaxy S9", "Steam Deck (LCD/OLED)", "RTX 3070 PC"].map(l => wrapLabel(l, 16)),
+          datasets: [{
+            label: "Peak Bandwidth (GB/s)",
+            data: [29.3, 28.7, 95.2, 448],
+            backgroundColor: ["#64748b", "#0f766e", "#14b8a6", "#b45309"],
+            borderRadius: 6
+          }]
+        },
+        options: {
+          indexAxis: "y",
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: {
+            legend: { display: false },
+            tooltip: { callbacks: { label: ctx => `${ctx.parsed.x} GB/s (midpoint est.)` } }
+          },
+          scales: {
+            x: { beginAtZero: true, grid: { color: "#e7e5e4" } },
+            y: { grid: { display: false } }
+          }
+        }
+      });
+
+      const stackCtx = document.getElementById("stackChart").getContext("2d");
+      charts.stack = new Chart(stackCtx, {
+        type: "bar",
+        data: {
+          labels: [
+            "C++20 + SDL 3.4 + Box2D v3",
+            "Godot 4.6/4.7 + GDExtension",
+            "Rust + Bevy 0.18",
+            "Unity 6 (Burst/Jobs)",
+            "Rust + Macroquad"
+          ].map(l => wrapLabel(l, 16)),
+          datasets: [
+            { label: "S7/S9 Support", data: [96, 80, 30, 78, 82], backgroundColor: "#0f766e", borderRadius: 4 },
+            { label: "Sim Perf", data: [98, 84, 88, 86, 85], backgroundColor: "#64748b", borderRadius: 4 },
+            { label: "AI Agent Fit", data: [95, 60, 42, 72, 65], backgroundColor: "#b45309", borderRadius: 4 }
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: {
+            legend: { position: "bottom", labels: { boxWidth: 12, font: { size: 11 } } },
+            tooltip: { enabled: true }
+          },
+          scales: {
+            y: { beginAtZero: true, max: 100, grid: { color: "#e7e5e4" } },
+            x: { grid: { display: false } }
+          }
+        }
+      });
+    }
+
+    document.querySelectorAll(".hw-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".hw-btn").forEach(b => b.classList.remove("filter-active"));
+        btn.classList.add("filter-active");
+        const mode = btn.dataset.hw;
+        const subtitle = document.getElementById("hwChartSubtitle");
+        if (mode === "bandwidth") {
+          subtitle.textContent = "Peak memory bandwidth (GB/s) — 15.6× span from S9 to RTX 3070.";
+          charts.hardware.data.datasets[0].data = [29.3, 28.7, 95.2, 448];
+          charts.hardware.options.plugins.tooltip.callbacks.label = ctx => `${ctx.parsed.x} GB/s (midpoint est.)`;
+        } else {
+          subtitle.textContent = "System / VRAM capacity (GB) across target platforms.";
+          charts.hardware.data.datasets[0].data = [4, 4, 16, 8];
+          charts.hardware.options.plugins.tooltip.callbacks.label = ctx => `${ctx.parsed.x} GB`;
+        }
+        charts.hardware.update();
+      });
+    });
+
+    document.querySelectorAll(".metric-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".metric-btn").forEach(b => b.classList.remove("filter-active"));
+        btn.classList.add("filter-active");
+        const m = btn.dataset.metric;
+        charts.stack.data.datasets[0].hidden = !(m === "all" || m === "compat");
+        charts.stack.data.datasets[1].hidden = !(m === "all" || m === "perf");
+        charts.stack.data.datasets[2].hidden = !(m === "all" || m === "ai");
+        charts.stack.update();
+      });
+    });
+
+    const giTiers = {
+      s7: {
+        tier: "Tier 0 — Safe Fallback",
+        method: "Emissive Flood Blur (GLES 3.0)",
+        notes: "Skips Jump Flood SDF and Radiance Cascades to respect Mali-T880 fill-rate limits. Zero compute shaders, zero Vulkan."
+      },
+      s9: {
+        tier: "Tier 1 — Primary Mobile",
+        method: "Half-Res JFA SDF + 2-Cascade GI",
+        notes: "Runs pure fragment shaders over RG16F/RGBA16F textures on GLES 3.0. Balanced for sustained ~1.8 GHz CPU clocks and LPDDR4X bandwidth."
+      },
+      deck: {
+        tier: "Tier 2 — Handheld High",
+        method: "JFA SDF + Radiance Cascades (Native Linux)",
+        notes: "Leverages 1.6 TFLOPS RDNA 2 and 88–102.4 GB/s unified memory inside the 4–15 W APU envelope at 1280×800."
+      },
+      pc: {
+        tier: "Tier 3 — Desktop Ultra",
+        method: "Full-Res JFA SDF + Multi-Bounce Radiance Cascades",
+        notes: "Runs effortlessly on RTX 3070 (448 GB/s) using OpenGL 3.3 Core, serving as the reference lighting host for PNG verification dumps."
+      }
+    };
+
+    const giTierDetail = document.getElementById("giTierDetail");
+    function renderGiTier(key) {
+      const info = giTiers[key];
+      giTierDetail.innerHTML = `
+        <div class="rounded-xl bg-stone-50 border border-stone-200 p-4">
+          <div class="text-xs font-bold uppercase tracking-wider text-teal-700">Selected Tier</div>
+          <div class="text-sm font-bold text-stone-900 mt-1">${info.tier}</div>
+        </div>
+        <div class="rounded-xl bg-stone-50 border border-stone-200 p-4">
+          <div class="text-xs font-bold uppercase tracking-wider text-amber-700">Fragment GI Pipeline</div>
+          <div class="text-sm font-bold text-stone-900 mt-1">${info.method}</div>
+        </div>
+        <div class="rounded-xl bg-teal-50 border border-teal-200 p-4">
+          <div class="text-xs font-bold uppercase tracking-wider text-teal-800">Engineering Note</div>
+          <p class="text-xs text-teal-950 mt-1 leading-relaxed">${info.notes}</p>
+        </div>
+      `;
+    }
+
+    document.querySelectorAll(".gi-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".gi-btn").forEach(b => b.classList.remove("filter-active"));
+        btn.classList.add("filter-active");
+        renderGiTier(btn.dataset.tier);
+      });
+    });
+
+    initCharts();
+    renderGiTier("s9");
+
+    const W = 180;
+    const H = 100;
+    const EMPTY = 0, ALLOY = 1, REGOLITH = 2, COOLANT = 3, PLASMA = 4, ACID = 5, STEAM = 6;
+    const grid = new Uint8Array(W * H);
+    const life = new Uint8Array(W * H);
+    const sandboxCanvas = document.getElementById("sandboxCanvas");
+    const sCtx = sandboxCanvas.getContext("2d");
+    const imgData = sCtx.createImageData(W, H);
+    const pixels = new Uint32Array(imgData.data.buffer);
+    const fpsBadge = document.getElementById("fpsBadge");
+
+    const colors = {
+      [EMPTY]: [18, 20, 24],
+      [ALLOY]: [75, 85, 99],
+      [REGOLITH]: [168, 162, 158],
+      [COOLANT]: [14, 165, 233],
+      [PLASMA]: [249, 115, 22],
+      [ACID]: [132, 204, 22],
+      [STEAM]: [203, 213, 225]
+    };
+
+    function packColor(r, g, b) {
+      return (255 << 24) | (b << 16) | (g << 8) | r;
+    }
+
+    function idx(x, y) { return y * W + x; }
+    function inBounds(x, y) { return x >= 0 && x < W && y >= 0 && y < H; }
+
+    function setCell(x, y, type) {
+      if (!inBounds(x, y)) return;
+      const i = idx(x, y);
+      grid[i] = type;
+      life[i] = type === PLASMA ? 35 + ((Math.random() * 45) | 0) : type === STEAM ? 70 + ((Math.random() * 60) | 0) : 0;
+    }
+
+    function clearGrid() {
+      grid.fill(EMPTY);
+      life.fill(0);
+    }
+
+    function seedDemoChamber() {
+      clearGrid();
+      for (let x = 20; x < 160; x++) { setCell(x, 88, ALLOY); setCell(x, 89, ALLOY); }
+      for (let x = 20; x < 75; x++) setCell(x, 52, ALLOY);
+      for (let x = 105; x < 160; x++) setCell(x, 42, ALLOY);
+      for (let y = 52; y < 88; y++) { setCell(20, y, ALLOY); setCell(159, y, ALLOY); }
+      for (let x = 24; x < 70; x++) for (let y = 40; y < 51; y++) if (Math.random() < 0.8) setCell(x, y, COOLANT);
+      for (let x = 112; x < 154; x++) for (let y = 30; y < 41; y++) if (Math.random() < 0.85) setCell(x, y, ACID);
+      for (let x = 76; x < 104; x++) for (let y = 78; y < 87; y++) if (Math.random() < 0.85) setCell(x, y, REGOLITH);
+      for (let x = 78; x < 102; x++) { setCell(x, 75, PLASMA); setCell(x, 74, PLASMA); }
+    }
+
+    let currentBrush = ALLOY;
+    let brushSize = 3;
+    let drawing = false;
+    const brushMap = { empty: EMPTY, alloy: ALLOY, regolith: REGOLITH, coolant: COOLANT, plasma: PLASMA, acid: ACID };
+
+    document.querySelectorAll(".brush-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".brush-btn").forEach(b => b.classList.remove("filter-active"));
+        btn.classList.add("filter-active");
+        currentBrush = brushMap[btn.dataset.brush];
+      });
+    });
+
+    document.getElementById("brushSize").addEventListener("input", e => { brushSize = parseInt(e.target.value, 10); });
+    document.getElementById("clearCanvasBtn").addEventListener("click", clearGrid);
+    document.getElementById("seedSceneBtn").addEventListener("click", seedDemoChamber);
+
+    function paintAtEvent(e) {
+      const rect = sandboxCanvas.getBoundingClientRect();
+      const cx = Math.floor(((e.clientX - rect.left) / rect.width) * W);
+      const cy = Math.floor(((e.clientY - rect.top) / rect.height) * H);
+      for (let dy = -brushSize; dy <= brushSize; dy++) {
+        for (let dx = -brushSize; dx <= brushSize; dx++) {
+          if (dx * dx + dy * dy <= brushSize * brushSize) {
+            if (currentBrush === EMPTY || currentBrush === ALLOY || Math.random() < 0.72) {
+              setCell(cx + dx, cy + dy, currentBrush);
+            }
+          }
+        }
+      }
+    }
+
+    sandboxCanvas.addEventListener("pointerdown", e => { drawing = true; paintAtEvent(e); });
+    window.addEventListener("pointerup", () => { drawing = false; });
+    sandboxCanvas.addEventListener("pointermove", e => { if (drawing) paintAtEvent(e); });
+
+    function swap(a, b) {
+      const t = grid[a]; grid[a] = grid[b]; grid[b] = t;
+      const l = life[a]; life[a] = life[b]; life[b] = l;
+    }
+
+    function stepSandbox() {
+      for (let y = H - 2; y >= 0; y--) {
+        const leftToRight = Math.random() < 0.5;
+        for (let step = 0; step < W; step++) {
+          const x = leftToRight ? step : W - 1 - step;
+          const i = idx(x, y);
+          const t = grid[i];
+          if (t === EMPTY || t === ALLOY) continue;
+
+          if (t === REGOLITH) {
+            const below = idx(x, y + 1);
+            if (grid[below] === EMPTY || grid[below] === COOLANT || grid[below] === ACID || grid[below] === STEAM) {
+              swap(i, below);
+            } else {
+              const dir = Math.random() < 0.5 ? -1 : 1;
+              if (inBounds(x + dir, y + 1) && grid[idx(x + dir, y + 1)] === EMPTY) swap(i, idx(x + dir, y + 1));
+            }
+          } else if (t === COOLANT || t === ACID) {
+            const below = idx(x, y + 1);
+            if (t === ACID && grid[below] === ALLOY && Math.random() < 0.04) {
+              grid[below] = EMPTY; grid[i] = EMPTY; continue;
+            }
+            if (t === COOLANT && grid[below] === PLASMA) {
+              grid[below] = STEAM; life[below] = 80;
+              grid[i] = STEAM; life[i] = 80; continue;
+            }
+            if (grid[below] === EMPTY || grid[below] === STEAM) {
+              swap(i, below);
+            } else {
+              const dir = Math.random() < 0.5 ? -1 : 1;
+              if (inBounds(x + dir, y) && grid[idx(x + dir, y)] === EMPTY) swap(i, idx(x + dir, y));
+              else if (inBounds(x - dir, y) && grid[idx(x - dir, y)] === EMPTY) swap(i, idx(x - dir, y));
+              else if (t === ACID && inBounds(x + dir, y) && grid[idx(x + dir, y)] === ALLOY && Math.random() < 0.02) {
+                grid[idx(x + dir, y)] = EMPTY; grid[i] = EMPTY;
+              }
+            }
+          }
+        }
+      }
+
+      for (let y = 1; y < H; y++) {
+        for (let x = 0; x < W; x++) {
+          const i = idx(x, y);
+          const t = grid[i];
+          if (t !== PLASMA && t !== STEAM) continue;
+          if (life[i] > 0) life[i]--;
+          else { grid[i] = EMPTY; continue; }
+          const nx = x + (((Math.random() * 3) | 0) - 1);
+          const ny = y - 1;
+          if (inBounds(nx, ny)) {
+            const target = idx(nx, ny);
+            if (t === PLASMA && grid[target] === COOLANT) {
+              grid[target] = STEAM; life[target] = 85;
+              grid[i] = STEAM; life[i] = 85;
+            } else if (grid[target] === EMPTY) {
+              swap(i, target);
+            }
+          }
+        }
+      }
+    }
+
+    function renderSandbox() {
+      for (let i = 0; i < grid.length; i++) {
+        const t = grid[i];
+        const c = colors[t];
+        const j = t === EMPTY ? 0 : (t === PLASMA ? ((Math.random() * 30) | 0) : ((i * 13) % 10) - 5);
+        const r = Math.max(0, Math.min(255, c[0] + j));
+        const g = Math.max(0, Math.min(255, c[1] + (t === PLASMA ? j >> 1 : j)));
+        const b = Math.max(0, Math.min(255, c[2] + j));
+        pixels[i] = packColor(r, g, b);
+      }
+      sCtx.putImageData(imgData, 0, 0);
+    }
+
+    let lastTime = performance.now();
+    let frames = 0;
+    function loopSandbox(now) {
+      stepSandbox();
+      renderSandbox();
+      frames++;
+      if (now - lastTime >= 500) {
+        fpsBadge.textContent = "FPS: " + Math.round((frames * 1000) / (now - lastTime));
+        frames = 0;
+        lastTime = now;
+      }
+      requestAnimationFrame(loopSandbox);
+    }
+  </script>
+</body>
+</html>
