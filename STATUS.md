@@ -2,13 +2,13 @@
 
 Last checked 2026-12-20 · [Epic 1](https://github.com/mule/neuronoita-poc/issues/1) · [Setup PR #10](https://github.com/mule/neuronoita-poc/pull/10)
 
-**Next up — #3, shared world and rule interfaces.**
+**Next up — #4 through #8, independent rules and replay.**
 
 ## Current state
 
 - The [simulation contract](docs/epic-1.md) defines the first chamber, tick order and replay checks. Rust and Cargo are confirmed. Graphics come later.
 - Added the Cargo workspace and Windows/Linux CI workflow.
-- Windows formatting, Clippy and smoke test passed. Hosted CI pending.
+- The grid and tick interfaces passed four Windows unit tests and a doc test. Hosted CI pending.
 
 ## Handoff sequence
 
