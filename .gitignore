@@ -1,0 +1,9 @@
+/target/
+**/*.rs.bk
+/.claude/settings.local.json
+/.env
+/.env.local
+/.idea/
+.vs/
+.DS_Store
+Thumbs.db
