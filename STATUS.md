@@ -2,13 +2,13 @@
 
 Last checked 2026-12-20 · [Epic 1](https://github.com/mule/neuronoita-poc/issues/1) · [Setup PR #10](https://github.com/mule/neuronoita-poc/pull/10)
 
-**Next up — [#2, bootstrap Rust and Cargo](https://github.com/mule/neuronoita-poc/issues/2).** Create the headless workspace and run a smoke test on Windows and Linux. No prerequisite issues are open for this task.
+**Next up — #3, shared world and rule interfaces.**
 
 ## Current state
 
 - The [simulation contract](docs/epic-1.md) defines the first chamber, tick order and replay checks. Rust and Cargo are confirmed. Graphics come later.
-- All eight implementation tasks are open. The only runnable prototype is the [browser sandbox](research/neuronoita-initial-research.html).
-- The native build, CI results, replay checksums and CPU baseline are still pending.
+- Added the Cargo workspace and Windows/Linux CI workflow.
+- Windows formatting, Clippy and smoke test passed. Hosted CI pending.
 
 ## Handoff sequence
 

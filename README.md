@@ -6,9 +6,21 @@ See [STATUS.md](STATUS.md) for current progress and the next task. To try the br
 
 ## Start here
 
-- [Epic 1 on GitHub](https://github.com/mule/neuronoita-poc/issues/1) tracks the headless prototype. [Bootstrap the workspace](https://github.com/mule/neuronoita-poc/issues/2) is the first task.
+- [Epic 1 on GitHub](https://github.com/mule/neuronoita-poc/issues/1) tracks the headless prototype.
 - [Simulation contract and work breakdown](docs/epic-1.md) defines the first reproducible chamber.
 - [Agent guide](AGENTS.md) covers ownership, checks and handoffs.
+
+## Build and test
+
+Install stable Rust with rustup and a native linker (MSVC Build Tools on Windows or a C toolchain on Linux). Run from the repository root. No display or GPU is required.
+
+```sh
+rustup default stable
+rustup component add rustfmt clippy
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+```
 
 ## Research decisions
 
