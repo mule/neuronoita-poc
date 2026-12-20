@@ -2,7 +2,7 @@
 
 Can coding agents build a playable sci-fi falling-sand game that runs on a Galaxy S9, Steam Deck and Windows/Linux PCs? The experiment starts with a small, reproducible simulation. The longer-term goal is to cross a damaged orbital station by manipulating its materials, for example by cooling plasma or dissolving a bulkhead.
 
-**Status** — Research and implementation plan. The native engine has yet to be built. To try the existing browser sketch, open [the interactive research report](research/neuronoita-initial-research.html) and select **Gameplay & Sandbox**. It loads external scripts and uses random updates.
+See [STATUS.md](STATUS.md) for current progress and the next task. To try the browser sketch, open [the interactive research report](research/neuronoita-initial-research.html) and select **Gameplay & Sandbox**. It loads external scripts and uses random updates.
 
 ## Start here
 
