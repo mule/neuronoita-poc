@@ -19,6 +19,18 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - name: Reject normal dependencies in sim
+        shell: pwsh
+        run: |
+          $metadata = cargo +stable metadata --format-version 1 --no-deps --locked | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw "cargo metadata failed" }
+          $sim = $metadata.packages | Where-Object name -eq sim
+          if (!$sim) { throw "Missing sim package" }
+          foreach ($dep in $sim.dependencies) {
+            if ($null -eq $dep.kind) { throw "Unexpected sim dependency: $($dep.name)" }
+          }
+      - run: cargo +stable build -p viewer --locked
+      - run: cargo +stable test -p sim --example baseline --locked
       - run: cargo +stable fmt --all -- --check
       - run: cargo +stable clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo +stable test --workspace --locked
