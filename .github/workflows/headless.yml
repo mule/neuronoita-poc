@@ -35,3 +35,15 @@ jobs:
       - run: cargo +stable clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo +stable test --workspace --locked
       - run: cargo +stable run --release --locked -p sim --example replay -- --seed 42 --ticks 600
+      - name: Draw 120 frames on Linux
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          VIEWER_CHECK_IMAGE: "1"
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth libgl1 libgl1-mesa-dri libxi6 libxkbcommon0
+          cargo +stable build --release -p viewer --locked
+          timeout 60 xvfb-run -a -s "-screen 0 1280x800x24" ./target/release/viewer --frames 120 | tee viewer.log
+          grep -Fx 'Chamber visible at frame 120' viewer.log
+          grep -Fx 'Frames: 120 (120 measured)' viewer.log
