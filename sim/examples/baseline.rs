@@ -6,36 +6,18 @@ const STEPS: usize = 120;
 const BATCHES: usize = 5;
 
 fn scene(active: bool) -> World {
+    if active {
+        return sim::scene::stress(42);
+    }
     let mut world = World::new(512, 288, 42).unwrap();
-    let mut state = world.seed();
-    for y in 0..world.height() {
+    for y in 143..world.height() {
+        let material = match y {
+            143..=214 => Coolant,
+            287 => Alloy,
+            _ => Regolith,
+        };
         for x in 0..world.width() {
-            let material = if y == 287 {
-                Alloy
-            } else if active {
-                // Use the high four bits of a wrapping LCG for a repeatable mixture.
-                state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
-                match state >> 60 {
-                    0..=2 => Alloy,
-                    3..=4 => Regolith,
-                    5..=6 => Coolant,
-                    7..=8 => Acid,
-                    9 => Plasma,
-                    10 => Steam,
-                    _ => continue,
-                }
-            } else {
-                match y {
-                    0..=142 => continue,
-                    143..=214 => Coolant,
-                    _ => Regolith,
-                }
-            };
-            let mut cell = Cell::new(material);
-            if matches!(material, Steam | Plasma) {
-                cell.life = 200;
-            }
-            world.set(x, y, cell).unwrap();
+            world.set(x, y, Cell::new(material)).unwrap();
         }
     }
     world
@@ -99,4 +81,7 @@ fn scenes_keep_their_workload_for_a_full_batch() {
         assert!(alloy_count(&active) < before, "no corrosion on step {tick}");
         assert!(active.cells().iter().any(|c| c.material == Steam));
     }
+    // Seed 42, tick 120, measured before extracting the shared scenes.
+    assert_eq!(sim::digest(&quiet), 0x6c020e7e0bb807d6);
+    assert_eq!(sim::digest(&active), 0x81e10fcc774480f1);
 }
