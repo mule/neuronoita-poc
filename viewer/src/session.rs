@@ -1,5 +1,6 @@
-//! E2.3 (#15) implements controls and world advancement.
+//! Scene lifecycle and tick scheduling.
 use crate::clock::{Clock, Ticks};
+use game::{Game, Input};
 use sim::World;
 
 /// One keyboard action, applied before frame advancement.
@@ -15,8 +16,8 @@ pub enum Control {
 
 /// Owns the world, scene constructor, pause state and clock.
 pub struct Session {
-    world: World,
-    scene: fn(u64) -> World,
+    game: Game,
+    scene: Option<fn(u64) -> World>,
     paused: bool,
     clock: Clock,
 }
@@ -25,21 +26,38 @@ impl Session {
     /// Start running at tick zero using chamber or stress as the constructor.
     pub fn new(scene: fn(u64) -> World, seed: u64) -> Self {
         Self {
-            world: scene(seed),
-            scene,
+            game: Game::without_player(scene(seed)),
+            scene: Some(scene),
             paused: false,
             clock: Clock::default(),
         }
     }
 
+    pub fn arena(seed: u64) -> Self {
+        Self {
+            game: Game::arena(seed),
+            scene: None,
+            paused: false,
+            clock: Clock::default(),
+        }
+    }
+
+    pub fn game(&self) -> &Game {
+        &self.game
+    }
+
+    pub fn step(&mut self, input: Input) {
+        self.game.step(input);
+    }
+
     /// Read the current world for rendering and status.
     pub fn world(&self) -> &World {
-        &self.world
+        self.game.world()
     }
 
     /// Allow painting between ticks, even while paused.
     pub fn world_mut(&mut self) -> &mut World {
-        &mut self.world
+        self.game.world_mut()
     }
 
     /// Report whether automatic ticking is suspended.
@@ -53,14 +71,17 @@ impl Session {
             Control::TogglePause => self.paused = !self.paused,
             Control::Step => {
                 self.paused = true;
-                self.world.step();
+                self.step(Input::default());
             }
             Control::Reset | Control::NextSeed => {
-                let mut seed = self.world.seed();
+                let mut seed = self.world().seed();
                 if action == Control::NextSeed {
                     seed = seed.wrapping_add(1);
                 }
-                self.world = (self.scene)(seed);
+                self.game = match self.scene {
+                    Some(build) => Game::without_player(build(seed)),
+                    None => Game::arena(seed),
+                };
                 self.clock = Clock::default();
             }
         }
@@ -69,17 +90,26 @@ impl Session {
     /// Run scheduled ticks for elapsed seconds, ignoring paused time.
     /// Counts exclude manual steps already applied by control.
     pub fn advance(&mut self, seconds: f64) -> Ticks {
-        if self.paused {
-            return Ticks {
-                run: 0,
-                discarded: 0,
-            };
-        }
-        let ticks = self.clock.advance(seconds);
+        let ticks = self.schedule(seconds, false);
         for _ in 0..ticks.run {
-            self.world.step();
+            self.step(Input::default());
         }
         ticks
+    }
+
+    /// Reserve ticks for the window to supply fresh input to each step.
+    pub fn schedule(&mut self, seconds: f64, single: bool) -> Ticks {
+        if single {
+            self.paused = true;
+        }
+        if self.paused {
+            Ticks {
+                run: single.into(),
+                discarded: 0,
+            }
+        } else {
+            self.clock.advance(seconds)
+        }
     }
 }
 
