@@ -11,7 +11,7 @@ This is the shared guide for Codex, Claude Code, Gemini CLI and Copilot. Read [R
 
 ## Checks
 
-Until #2 adds the Cargo workspace, check Markdown links and run `git diff --check`. After bootstrap, run from the root with stable Rust, rustfmt and Clippy installed.
+Check Markdown links and run `git diff --check`. Run from the root with stable Rust, rustfmt and Clippy installed.
 
 ```sh
 cargo fmt --all -- --check
