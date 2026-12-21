@@ -83,10 +83,7 @@ fn jet(w: &mut World, flying: &mut [Option<Flying>], owner: u8, c: &Character) {
             // beside the feet instead, unless it is covered or behind metal.
             let beside = edge + out * (inset + 1);
             let metal = |n| cell(w, edge + out * n, feet).material == Alloy;
-            if cell(w, column, row).material == Alloy
-                || (1..=inset + 1).any(metal)
-                || surface(w, beside, feet - 1, feet).is_some()
-            {
+            if (-inset..=inset + 1).any(metal) || surface(w, beside, feet - 1, feet).is_some() {
                 continue;
             }
             let Some(next) = surface(w, beside, feet, feet + REACH) else {
@@ -107,7 +104,7 @@ fn jet(w: &mut World, flying: &mut [Option<Flying>], owner: u8, c: &Character) {
 }
 
 /// Throw the surface beside the body up and outwards. Liquid touching the body
-/// stays, so that the body does not enter it a second time next tick.
+/// stays if it can, so that the body does not enter it a second time next tick.
 fn splash(w: &mut World, flying: &mut [Option<Flying>], owner: u8, c: &Character) {
     let (x, y) = (c.position.0.div_euclid(CELL), c.position.1.div_euclid(CELL));
     let feet = y + HEIGHT;
@@ -139,14 +136,85 @@ fn splash(w: &mut World, flying: &mut [Option<Flying>], owner: u8, c: &Character
                     }
                     _ => continue,
                 }
-                let source = (column as u32, row as u32);
-                let roll = scatter(w, source.0, source.1, 5);
-                // Inner cells go further out, which opens the crown.
                 let inner = SPLASH_COLUMNS - 1 - n;
-                let across = speed * (2 + inner) / 32 + (roll % 32) as i32;
-                let up = 3 * speed / 8 + ((roll >> 32) % 128) as i32;
-                if lift(w, flying, owner, source, (out * across, -up), false) {
+                if throw(w, flying, owner, (column, row), out * (2 + inner), speed) {
                     thrown[side] += 1;
+                }
+            }
+        }
+    }
+    if thrown == [0; 2] {
+        splash_below(w, flying, owner, (x, y), speed);
+    }
+}
+
+/// Throw one splash cell. Inner cells go further out, which opens the crown.
+fn throw(
+    w: &mut World,
+    flying: &mut [Option<Flying>],
+    owner: u8,
+    (x, y): (i32, i32),
+    out: i32,
+    speed: i32,
+) -> bool {
+    let source = (x as u32, y as u32);
+    let roll = scatter(w, source.0, source.1, 5);
+    let across = speed * out.abs() / 32 + (roll % 32) as i32;
+    let up = 3 * speed / 8 + ((roll >> 32) % 128) as i32;
+    lift(
+        w,
+        flying,
+        owner,
+        source,
+        (out.signum() * across, -up),
+        false,
+    )
+}
+
+/// With no liquid beside the body, as in a pool of its own width, throw up to
+/// two rows from its own columns. They pass through their owner. One column that
+/// touches the body stays whole, which keeps the body wet next tick. If every such
+/// column has a gap below, throw nothing rather than risk a second splash.
+fn splash_below(
+    w: &mut World,
+    flying: &mut [Option<Flying>],
+    owner: u8,
+    (x, y): (i32, i32),
+    speed: i32,
+) {
+    let feet = y + HEIGHT;
+    let first = (scatter(w, x as u32, y as u32, 5) & 1) as usize;
+    let sides = [first, 1 - first];
+    let column = |side: usize, inset: i32| [x + inset, x + WIDTH - 1 - inset][side];
+    let wet = |w: &World, x, y| matches!(cell(w, x, y).material, Coolant | Acid);
+    // A gap anywhere below would let the column sink out of the body.
+    let rests = |x: i32| {
+        (y..feet).find(|&y| wet(w, x, y)).is_some_and(|top| {
+            (top..)
+                .map(|y| cell(w, x, y).material)
+                .find(|m| !matches!(m, Regolith | Coolant | Acid))
+                == Some(Alloy)
+        })
+    };
+    let Some(kept) = (0..WIDTH / 2)
+        .rev()
+        .flat_map(|inset| sides.map(|side| column(side, inset)))
+        .find(|&x| rests(x))
+    else {
+        return;
+    };
+    for _ in 0..2 {
+        for inset in 0..WIDTH / 2 {
+            for side in sides {
+                let x = column(side, inset);
+                if x == kept {
+                    continue;
+                }
+                if let Some(row) = surface(w, x, y, feet + SPLASH_DEPTH)
+                    && wet(w, x, row)
+                {
+                    let out = [-1, 1][side] * (2 + inset);
+                    throw(w, flying, owner, (x, row), out, speed);
                 }
             }
         }
@@ -249,6 +317,25 @@ mod tests {
         fill(&mut w, 20, 24, 6, 4, Regolith);
         step(&mut w, &[hovering(20)], &mut f);
         assert!(f.iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn exhaust_does_not_reach_past_metal_under_the_body() {
+        for (metal, dust, beside) in [(20..22, 22, 17), (24..26, 23, 28)] {
+            let mut w = World::new(46, 40, 42).unwrap();
+            fill(&mut w, dust, 24, 1, 1, Regolith);
+            fill(&mut w, beside, 24, 1, 1, Regolith);
+            let mut f = vec![None; 32];
+            step(&mut w, &[hovering(20)], &mut f);
+            assert_eq!(sources(&f), [(beside, 24)]);
+            let mut w = World::new(46, 40, 42).unwrap();
+            fill(&mut w, metal.start, 24, 2, 1, Alloy);
+            fill(&mut w, dust, 24, 1, 1, Regolith);
+            fill(&mut w, beside, 24, 1, 1, Regolith);
+            let mut f = vec![None; 32];
+            step(&mut w, &[hovering(20)], &mut f);
+            assert_eq!(sources(&f), []);
+        }
     }
 
     #[test]
@@ -394,7 +481,7 @@ mod tests {
                         let start = (37 * CELL, (95 - drop - HEIGHT) * CELL + shift * 77);
                         let mut c = [Character::new(start, Loadout::default())];
                         let mut f = vec![None; 256];
-                        let (mut entries, mut speed, mut thrown) = (0, 0, 0);
+                        let (mut entries, mut speed, mut thrown, mut splashes) = (0, 0, 0, 0);
                         for _ in 0..150 {
                             body::step(&w, &mut c[0]);
                             let landing = c[0].movement.landing_speed;
@@ -402,19 +489,100 @@ mod tests {
                             entries += u32::from(landing >= SPLASH_SPEED);
                             let before = f.iter().flatten().count();
                             step(&mut w, &c, &mut f);
-                            thrown += f.iter().flatten().count() - before;
+                            let now = f.iter().flatten().count() - before;
+                            thrown += now;
+                            splashes += u32::from(now > 0);
                             debris::step(&mut w, &c, &mut f);
                             w.step();
                         }
                         let fast = speed >= 384;
                         let at = format!("pool {pool} drop {drop} speed {speed}");
                         assert_eq!(entries, u32::from(fast), "{at}");
-                        assert_eq!(thrown > 0, fast && pool > 6, "{at}");
+                        assert_eq!(thrown > 0, fast, "{at}");
+                        assert_eq!(splashes, u32::from(fast), "{at}");
                         assert!(thrown <= 24);
                         assert_eq!(count(&w, Coolant), pool as usize * 40, "{at}");
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn exhaust_splashes_once_in_a_pool_as_wide_as_the_body() {
+        let (mut left, mut push) = (0, 0);
+        for seed in 0..600 {
+            for speed in [382, 383, 384, 640] {
+                let mut w = World::new(40, 40, seed).unwrap();
+                let m = if seed % 2 == 0 { Coolant } else { Acid };
+                fill(&mut w, 0, 22, 40, 18, Alloy);
+                // A flat surface, then uneven ones.
+                for x in 17..23 {
+                    let r = if seed < 100 {
+                        0
+                    } else {
+                        scatter(&w, x, 0, 9) as u32 % 3
+                    };
+                    fill(&mut w, x, 22, 1, 18, Empty);
+                    fill(&mut w, x, 22 + r, 1, 14 - r, m);
+                    fill(&mut w, x, 36, 1, 4, Regolith);
+                }
+                let mut c = [Character::new(
+                    (17 * CELL + CELL / 2, 10 * CELL),
+                    Loadout::default(),
+                )];
+                c[0].velocity.1 = speed - crate::GRAVITY;
+                let mut f = vec![None; 64];
+                let (mut entries, mut splashes, mut fast) = (0, 0, false);
+                for _ in 0..60 {
+                    body::step(&w, &mut c[0]);
+                    let landing = c[0].movement.landing_speed;
+                    entries += u32::from(landing > 0);
+                    fast |= landing >= SPLASH_SPEED;
+                    let before = f.iter().flatten().count();
+                    let total = count(&w, m) + before;
+                    step(&mut w, &c, &mut f);
+                    let thrown = f.iter().flatten().count() - before;
+                    assert!(thrown <= 10);
+                    if thrown > 0 {
+                        splashes += 1;
+                        for f in f.iter().flatten() {
+                            left += i32::from(f.velocity.0 < 0);
+                            push += f.velocity.0.signum();
+                        }
+                    }
+                    debris::step(&mut w, &c, &mut f);
+                    assert_eq!(count(&w, m) + f.iter().flatten().count(), total);
+                    w.step();
+                }
+                let at = format!("seed {seed} speed {speed}");
+                assert_eq!((entries, splashes), (1, u32::from(fast)), "{at}");
+                if seed < 100 {
+                    assert_eq!(fast, speed >= 384, "{at}");
+                }
+            }
+        }
+        assert!(push.abs() * 20 < left, "{left} {push}");
+    }
+
+    #[test]
+    fn exhaust_splash_keeps_a_column_that_cannot_sink() {
+        // Every column but one has a gap further down.
+        for rests in 20..26 {
+            let mut w = World::new(46, 40, 42).unwrap();
+            fill(&mut w, 0, 22, 46, 18, Alloy);
+            fill(&mut w, 20, 22, 6, 18, Coolant);
+            fill(&mut w, 20, 30, 6, 1, Empty);
+            let mut f = vec![None; 32];
+            step(&mut w, &[landing(640)], &mut f);
+            assert_eq!(sources(&f), []);
+            w.set(rests, 30, Cell::new(Coolant)).unwrap();
+            step(&mut w, &[landing(640)], &mut f);
+            let expected: Vec<_> = (20..26)
+                .filter(|&x| x != rests)
+                .flat_map(|x| [(x, 22), (x, 23)])
+                .collect();
+            assert_eq!(sources(&f), expected);
         }
     }
 

@@ -198,7 +198,7 @@ fn settle(w: &World, landing: (u32, u32)) -> Result<(u32, u32), (u32, u32)> {
     let pick = if roll & 2 == 0 {
         0
     } else {
-        (roll >> 2) as usize % (len - ring)
+        ((roll >> 2) % (len - ring) as u64) as usize
     };
     let (dx, dy) = found[ring + pick];
     Err(((x + dx) as u32, (y + dy) as u32))
