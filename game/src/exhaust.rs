@@ -172,9 +172,9 @@ fn throw(
 }
 
 /// With no liquid beside the body, as in a pool of its own width, throw up to
-/// two rows from its own columns. They pass through their owner. One column that
-/// touches the body stays whole, which keeps the body wet next tick. If every such
-/// column has a gap below, throw nothing rather than risk a second splash.
+/// two rows from its own columns. They pass through their owner. The touched
+/// column with the deepest unbroken liquid stays whole, which usually keeps the
+/// body wet. If it still sinks into a gap, the body lands and splashes again.
 fn splash_below(
     w: &mut World,
     flying: &mut [Option<Flying>],
@@ -187,27 +187,20 @@ fn splash_below(
     let sides = [first, 1 - first];
     let column = |side: usize, inset: i32| [x + inset, x + WIDTH - 1 - inset][side];
     let wet = |w: &World, x, y| matches!(cell(w, x, y).material, Coolant | Acid);
-    // A gap anywhere below would let the column sink out of the body.
-    let rests = |x: i32| {
-        (y..feet).find(|&y| wet(w, x, y)).is_some_and(|top| {
-            (top..)
-                .map(|y| cell(w, x, y).material)
-                .find(|m| !matches!(m, Regolith | Coolant | Acid))
-                == Some(Alloy)
-        })
+    let depth = |x: i32| {
+        (y..feet)
+            .find(|&y| wet(w, x, y))
+            .map_or(0, |top| (top..).take_while(|&y| wet(w, x, y)).count())
     };
-    let Some(kept) = (0..WIDTH / 2)
-        .rev()
-        .flat_map(|inset| sides.map(|side| column(side, inset)))
-        .find(|&x| rests(x))
-    else {
-        return;
-    };
+    // The last of equals wins, which is nearest the middle.
+    let kept = (0..WIDTH / 2)
+        .flat_map(|inset| [1 - first, first].map(|side| column(side, inset)))
+        .max_by_key(|&x| depth(x));
     for _ in 0..2 {
         for inset in 0..WIDTH / 2 {
             for side in sides {
                 let x = column(side, inset);
-                if x == kept {
+                if Some(x) == kept {
                     continue;
                 }
                 if let Some(row) = surface(w, x, y, feet + SPLASH_DEPTH)
@@ -566,24 +559,70 @@ mod tests {
     }
 
     #[test]
-    fn exhaust_splash_keeps_a_column_that_cannot_sink() {
-        // Every column but one has a gap further down.
-        for rests in 20..26 {
+    fn exhaust_splashes_from_a_crest_above_a_buried_gap() {
+        for speed in [384, 512, 640] {
+            for m in [Coolant, Acid] {
+                for outfit in 0..2 {
+                    let mut w = World::new(40, 40, 42).unwrap();
+                    fill(&mut w, 0, 22, 40, 18, Alloy);
+                    fill(&mut w, 17, 22, 6, 18, Empty);
+                    fill(&mut w, 17, 24, 6, 13, m);
+                    fill(&mut w, 17, 37, 6, 3, Regolith);
+                    fill(&mut w, 19, 22, 1, 2, m);
+                    fill(&mut w, 19, 30, 1, 1, Empty);
+                    let loadout = Loadout {
+                        outfit,
+                        ..Loadout::default()
+                    };
+                    let mut c = [Character::new((17 * CELL + CELL / 2, 10 * CELL), loadout)];
+                    c[0].velocity.1 = speed - crate::GRAVITY;
+                    let mut f = vec![None; 128];
+                    let mut throws = vec![];
+                    for _ in 0..90 {
+                        body::step(&w, &mut c[0]);
+                        let before = f.iter().flatten().count();
+                        let total = count(&w, m) + before;
+                        step(&mut w, &c, &mut f);
+                        let now = f.iter().flatten().count();
+                        if now > before {
+                            throws.push(now - before);
+                        }
+                        debris::step(&mut w, &c, &mut f);
+                        assert_eq!(count(&w, m) + f.iter().flatten().count(), total);
+                        w.step();
+                    }
+                    assert_eq!(throws, [10], "{m:?} {speed} {outfit}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn exhaust_splash_below_keeps_the_touched_column_nearest_the_middle() {
+        for (touched, kept) in [
+            (&[20][..], 20),
+            (&[20, 24], 24),
+            (&[20, 22], 22),
+            (&[23, 25], 23),
+        ] {
             let mut w = World::new(46, 40, 42).unwrap();
             fill(&mut w, 0, 22, 46, 18, Alloy);
-            fill(&mut w, 20, 22, 6, 18, Coolant);
-            fill(&mut w, 20, 30, 6, 1, Empty);
+            fill(&mut w, 20, 22, 6, 2, Empty);
+            fill(&mut w, 20, 24, 6, 16, Coolant);
+            for &x in touched {
+                fill(&mut w, x, 23, 1, 1, Coolant);
+            }
             let mut f = vec![None; 32];
             step(&mut w, &[landing(640)], &mut f);
-            assert_eq!(sources(&f), []);
-            w.set(rests, 30, Cell::new(Coolant)).unwrap();
-            step(&mut w, &[landing(640)], &mut f);
-            let expected: Vec<_> = (20..26)
-                .filter(|&x| x != rests)
-                .flat_map(|x| [(x, 22), (x, 23)])
-                .collect();
-            assert_eq!(sources(&f), expected);
+            assert_eq!(f.iter().flatten().count(), 10);
+            assert!(sources(&f).iter().all(|&(x, _)| x != kept));
         }
+        // A lone falling drop has nothing to throw.
+        let mut w = World::new(46, 40, 42).unwrap();
+        fill(&mut w, 22, 23, 1, 1, Coolant);
+        let mut f = vec![None; 32];
+        step(&mut w, &[landing(640)], &mut f);
+        assert_eq!(sources(&f), []);
     }
 
     #[test]
