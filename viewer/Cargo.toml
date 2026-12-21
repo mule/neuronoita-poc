@@ -8,3 +8,4 @@ publish = false
 [dependencies]
 sim = { path = "../sim" }
 macroquad = "=0.4.16"
+game = { path = "../game" }

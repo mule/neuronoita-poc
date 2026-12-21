@@ -6,6 +6,7 @@ See [STATUS.md](STATUS.md) for current progress and the next task. To try the br
 
 ## Start here
 
+- [Epic 3 contract](docs/epic-3.md) defines the player and arena. Run `cargo test -p game --locked` for the headless checks. The viewer still opens the chamber until [Trial 1 integration](https://github.com/mule/neuronoita-poc/issues/31).
 - [Desktop viewer](docs/viewer.md) covers controls, Linux setup and performance. Run `cargo run --release -p viewer --locked -- --seed 42`, then hold the left mouse button to pour dust. Select materials with 0–6 and change the radius with the wheel.
 - [Epic 1 on GitHub](https://github.com/mule/neuronoita-poc/issues/1) tracks the headless prototype.
 - [Simulation contract and work breakdown](docs/epic-1.md) defines the first reproducible chamber.

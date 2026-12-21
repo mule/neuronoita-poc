@@ -19,7 +19,7 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
-      - name: Reject normal dependencies in sim
+      - name: Check normal dependencies of sim and game
         shell: pwsh
         run: |
           $metadata = cargo +stable metadata --format-version 1 --no-deps --locked | ConvertFrom-Json
@@ -28,6 +28,14 @@ jobs:
           if (!$sim) { throw "Missing sim package" }
           foreach ($dep in $sim.dependencies) {
             if ($null -eq $dep.kind) { throw "Unexpected sim dependency: $($dep.name)" }
+          }
+          $game = $metadata.packages | Where-Object name -eq game
+          if (!$game) { throw "Missing game package" }
+          $simPath = Split-Path -Parent $sim.manifest_path
+          foreach ($dep in $game.dependencies) {
+            if ($null -eq $dep.kind -and ($dep.name -cne 'sim' -or $dep.path -cne $simPath)) {
+              throw "Unexpected game dependency: $($dep.name)"
+            }
           }
       - run: cargo +stable build -p viewer --locked
       - run: cargo +stable test -p sim --example baseline --locked
