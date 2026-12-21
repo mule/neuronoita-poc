@@ -640,6 +640,29 @@ mod tests {
     }
 
     #[test]
+    fn legs_show_the_movement_and_the_jet_burns_below_the_feet() {
+        for size in SIZES {
+            let bodies: Vec<_> = ["stand", "run 0", "run 1", "run 3", "rise", "fall", "fly"]
+                .into_iter()
+                .map(|name| {
+                    let mut c = poses().into_iter().find(|p| p.0 == name).unwrap().1;
+                    // Strides grow with the body.
+                    c.position.0 = c.position.0 / STRIDE * (CELL * size.0 * 5 / 6);
+                    (name, layer(size, Layer::Body, &c), whole(size, &c))
+                })
+                .collect();
+            for (i, (a, first, all)) in bodies.iter().enumerate() {
+                for (b, second, _) in &bodies[..i] {
+                    let changed = differences(first, second);
+                    assert!(changed >= 5, "{a} and {b}: {changed} cells differ");
+                }
+                let below = painted(all).any(|p| p.1 >= size.1);
+                assert_eq!(below, *a == "fly", "{a}");
+            }
+        }
+    }
+
+    #[test]
     fn only_recent_damage_looks_hurt() {
         let mut c = standing();
         assert!(!hurt(&c), "a fresh character has zero ticks since damage");
