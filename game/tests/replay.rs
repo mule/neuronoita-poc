@@ -8,6 +8,7 @@ use game::{
 };
 use std::{
     fs,
+    io::{self, BufWriter, Write},
     path::PathBuf,
     sync::atomic::{AtomicUsize, Ordering},
 };
@@ -336,5 +337,137 @@ fn example_rejects_broken_binary_missing_and_corrupt_log_files() {
         assert_eq!(code, 2, "{args:?}");
         assert!(out.is_empty(), "{args:?}");
         assert!(!err.is_empty(), "{args:?}");
+    }
+}
+
+fn execute_ok(args: &[&PathBuf]) -> (u8, String) {
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = replay_example::execute(args, &mut out, &mut err);
+    assert!(err.is_empty(), "stderr: {}", String::from_utf8_lossy(&err));
+    (code, String::from_utf8(out).unwrap())
+}
+
+fn log_text(digests: &[u64], ticks: impl IntoIterator<Item = usize>) -> String {
+    ticks
+        .into_iter()
+        .map(|tick| format!("tick={tick} digest={:016x}\n", digests[tick]))
+        .collect()
+}
+
+fn chamber_recording(ticks: u64) -> Recording {
+    Recording {
+        scene: Scene::Chamber,
+        seed: 42,
+        runs: vec![(ticks, Input::default())],
+    }
+}
+
+#[test]
+fn example_reports_length_differences_for_recordings_and_logs_in_both_orders() {
+    let dir = ScratchDir::new("lengths");
+    let long = chamber_recording(6);
+    let digests = run_every_tick(&long);
+    let long_rec = dir.write("long.rec", long.encode());
+    let short_rec = dir.write("short.rec", chamber_recording(4).encode());
+    let long_log = dir.write("long.log", log_text(&digests, 0..=6));
+    let short_log = dir.write("short.log", log_text(&digests, 0..=4));
+
+    // Every pair ends after tick 4 on one side, so tick 5 is the first difference.
+    for (long, short) in [
+        (&long_rec, &short_rec),
+        (&long_rec, &short_log),
+        (&long_log, &short_rec),
+    ] {
+        let digest = format!("{:016x}", digests[5]);
+        let prefix = "diverged tick=5 grid=180x100 seed=42";
+        assert_eq!(
+            execute_ok(&[long, short]),
+            (1, format!("{prefix} expected={digest} actual=eof\n"))
+        );
+        assert_eq!(
+            execute_ok(&[short, long]),
+            (1, format!("{prefix} expected=eof actual={digest}\n"))
+        );
+    }
+}
+
+#[test]
+fn example_builds_the_scene_named_in_the_recording() {
+    let dir = ScratchDir::new("scenes");
+    for (scene, seed) in [(Scene::Arena, 42), (Scene::Chamber, 42), (Scene::Stress, 7)] {
+        let recording = Recording {
+            scene,
+            seed,
+            runs: vec![(2, Input::default())],
+        };
+        let path = dir.write("scene.rec", recording.encode());
+        let digests = run_every_tick(&recording);
+        assert_eq!(
+            execute_ok(&[&path]),
+            (0, log_text(&digests, 0..=2)),
+            "{scene:?}"
+        );
+    }
+}
+
+#[test]
+fn example_marks_an_inexact_tick_only_when_the_log_has_gaps() {
+    let dir = ScratchDir::new("gaps");
+    let recording = chamber_recording(6);
+    let path = dir.write("run.rec", recording.encode());
+    let digests = run_every_tick(&recording);
+    let mut wrong = digests.clone();
+    for digest in &mut wrong[3..] {
+        *digest ^= 1;
+    }
+    let mut wrong_start = digests.clone();
+    wrong_start[0] ^= 1;
+    let mut longer = digests.clone();
+    longer.extend([1, 2, 3]);
+
+    for (name, text, tick, inexact) in [
+        ("all.log", log_text(&wrong, 0..=6), 3, false),
+        ("sparse.log", log_text(&wrong, [0, 1, 6]), 6, true),
+        ("start.log", log_text(&wrong_start, [0, 1, 6]), 0, false),
+        ("no-start.log", log_text(&wrong, 3..=6), 3, true),
+        ("past-end.log", log_text(&longer, [0, 1, 6, 9]), 9, true),
+    ] {
+        let log = dir.write(name, text);
+        for args in [[&log, &path], [&path, &log]] {
+            let (code, out) = execute_ok(&args);
+            assert_eq!(code, 1, "{name}");
+            assert!(out.starts_with(&format!("diverged tick={tick} ")), "{out}");
+            assert_eq!(out.contains("first differing checkpoint"), inexact, "{out}");
+            assert_eq!(out.contains("--all"), inexact, "{out}");
+        }
+    }
+}
+
+struct FullDisk;
+
+impl Write for FullDisk {
+    fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+        Err(io::Error::other("disk full"))
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn example_exits_2_when_output_cannot_be_written() {
+    let dir = ScratchDir::new("full");
+    let path = dir.write("run.rec", chamber_recording(2).encode());
+    let other = dir.write("other.rec", chamber_recording(3).encode());
+    for args in [vec![&path], vec![&path, &path], vec![&path, &other]] {
+        // Short output stays in the buffer, so only the final flush can fail.
+        let mut out = BufWriter::new(FullDisk);
+        let mut err = Vec::new();
+        assert_eq!(
+            replay_example::execute(&args, &mut out, &mut err),
+            2,
+            "{args:?}"
+        );
+        assert!(String::from_utf8(err).unwrap().contains("disk full"));
     }
 }

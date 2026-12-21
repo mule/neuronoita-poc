@@ -7,13 +7,27 @@
 //! seed <u64>
 //! <ticks> <held> <aim_x> <aim_y>
 //! ```
+//! There is no end marker. A file cut exactly at a line end after the header
+//! reads as a shorter recording. Compare with a digest log to detect that.
 use crate::Input;
 use std::fmt::Write;
 
 const VERSION: u64 = 1;
-/// One hour at 60 Hz keeps corrupt counts from hanging headless or window replays.
-const MAX_TICKS: u64 = 60 * 60 * 60;
+/// Longest recording [`Recording::decode`] accepts: one hour at 60 Hz, so corrupt
+/// counts cannot hang a replay. [`Recording::push`] does not enforce it. Callers
+/// must stop recording after this many ticks, or the saved file cannot be read.
+pub const MAX_TICKS: u64 = 60 * 60 * 60;
 const MAX_BYTES: usize = 8 * 1024 * 1024;
+/// Every button bit defined by [`Input`].
+const KNOWN_HELD: u16 = Input::LEFT
+    | Input::RIGHT
+    | Input::JUMP
+    | Input::DOWN
+    | Input::FIRE
+    | Input::BLADE
+    | Input::KICK
+    | Input::NEXT_GUN
+    | Input::NEXT_OUTFIT;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scene {
@@ -30,6 +44,7 @@ pub struct Recording {
 }
 impl Recording {
     /// Called outside Game::step to append one tick, merging consecutive matches.
+    /// Stop at [`MAX_TICKS`], which this does not check.
     pub fn push(&mut self, input: Input) {
         if let Some((ticks, last)) = self.runs.last_mut()
             && *ticks > 0
@@ -145,6 +160,9 @@ impl Recording {
                 .filter(|&sum| sum <= MAX_TICKS)
                 .ok_or("tick count exceeds limit")?;
             let held = parse_u16(held).ok_or("invalid held mask")?;
+            if held & !KNOWN_HELD != 0 {
+                return Err("unknown held bits");
+            }
             let aim = (
                 parse_i16(aim_x).ok_or("invalid aim x")?,
                 parse_i16(aim_y).ok_or("invalid aim y")?,
@@ -219,7 +237,7 @@ mod tests {
                 aim: (-32767, 32767),
             },
             Input {
-                held: u16::MAX,
+                held: KNOWN_HELD,
                 aim: (32767, -32768),
             },
             Input::default(),
@@ -385,6 +403,24 @@ mod tests {
         ] {
             assert!(Recording::decode(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn decode_accepts_each_button_and_rejects_every_unknown_held_bit() {
+        for bit in 0..16 {
+            let held = 1u16 << bit;
+            for held in [held, held | Input::LEFT] {
+                let text = format!("version 1\nscene arena\nseed 42\n1 {held} 0 0\n");
+                let result = Recording::decode(&text);
+                if bit < 9 {
+                    assert_eq!(result.unwrap().runs[0].1.held, held);
+                } else {
+                    assert_eq!(result, Err("unknown held bits"), "{held}");
+                }
+            }
+        }
+        let all = "version 1\nscene arena\nseed 42\n1 65535 0 0\n";
+        assert_eq!(Recording::decode(all), Err("unknown held bits"));
     }
 
     #[test]

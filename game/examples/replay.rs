@@ -3,7 +3,7 @@
 
 use game::{
     Game, Input,
-    record::{Recording, Scene},
+    record::{MAX_TICKS, Recording, Scene},
 };
 use std::{
     ffi::OsString,
@@ -14,7 +14,6 @@ use std::{
 };
 
 const USAGE: &str = "usage: game-replay [--all] <recording> | game-replay <recording> <other>";
-const MAX_TICKS: u64 = 60 * 60 * 60;
 const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -39,12 +38,26 @@ fn main() -> ExitCode {
     let stderr = io::stderr();
     let mut out = BufWriter::new(stdout.lock());
     let mut err = stderr.lock();
-    let code = execute(std::env::args_os().skip(1), &mut out, &mut err);
-    let _ = out.flush();
-    ExitCode::from(code)
+    ExitCode::from(execute(std::env::args_os().skip(1), &mut out, &mut err))
 }
 
+/// Exit code: 0 for success or a match, 1 for a divergence, 2 for bad input or
+/// output that cannot be written.
 pub fn execute<I, S>(args: I, out: &mut impl Write, err: &mut impl Write) -> u8
+where
+    I: IntoIterator<Item = S>,
+    S: Into<OsString>,
+{
+    let code = run(args, out, err);
+    // Buffered output can fail only here, after the command itself succeeded.
+    if let Err(message) = out.flush() {
+        let _ = writeln!(err, "cannot write output: {message}");
+        return 2;
+    }
+    code
+}
+
+fn run<I, S>(args: I, out: &mut impl Write, err: &mut impl Write) -> u8
 where
     I: IntoIterator<Item = S>,
     S: Into<OsString>,
@@ -414,6 +427,18 @@ fn compare_recordings(
     }
 }
 
+/// A log with gaps shows only the first differing checkpoint.
+fn note_checkpoint(out: &mut impl Write, tick: u64, skipped_ticks: bool) -> Result<bool, String> {
+    if skipped_ticks {
+        writeln!(
+            out,
+            "note: tick {tick} is the first differing checkpoint, not the exact tick; compare with a log made with --all to find it"
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(false)
+}
+
 fn compare_with_log(
     recording: &Recording,
     log: &[Checkpoint],
@@ -447,6 +472,7 @@ fn compare_with_log(
             )
         };
 
+    let mut last_checked = None;
     if let Some(entry) = entries.peek().copied()
         && entry.tick == 0
     {
@@ -454,14 +480,18 @@ fn compare_with_log(
         if d0 != entry.digest {
             return emit_mismatch(out, 0, Some(d0), Some(entry.digest));
         }
+        last_checked = Some(0);
         entries.next();
     }
 
     let mut rec_inputs = inputs(recording);
     let mut tick = 0u64;
     while let Some(entry) = entries.peek().copied() {
+        // Without the previous tick in the log, an earlier difference is unseen.
+        let skipped_ticks = last_checked.is_none_or(|checked| entry.tick > checked + 1);
         if entry.tick > last {
-            return emit_mismatch(out, entry.tick, None, Some(entry.digest));
+            emit_mismatch(out, entry.tick, None, Some(entry.digest))?;
+            return note_checkpoint(out, entry.tick, skipped_ticks);
         }
         while tick < entry.tick {
             let input = rec_inputs.next().expect("entry.tick <= last");
@@ -470,8 +500,10 @@ fn compare_with_log(
         }
         let digest = game.digest();
         if digest != entry.digest {
-            return emit_mismatch(out, tick, Some(digest), Some(entry.digest));
+            emit_mismatch(out, tick, Some(digest), Some(entry.digest))?;
+            return note_checkpoint(out, tick, skipped_ticks);
         }
+        last_checked = Some(tick);
         entries.next();
     }
 
