@@ -2,6 +2,7 @@
 //! each frame, including taps that are already up. No macroquad here.
 use crate::frame::Viewport;
 use game::{Character, Input};
+use sim::World;
 
 #[derive(Default)]
 pub struct Controls {
@@ -18,6 +19,7 @@ impl Controls {
         &mut self,
         _viewport: Viewport,
         _pointer: (f32, f32),
+        _world: &World,
         _player: &Character,
     ) -> Input {
         Input::default()

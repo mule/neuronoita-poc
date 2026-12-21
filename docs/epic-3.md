@@ -51,7 +51,7 @@ Without characters, only step 5 runs.
 
 | Slot | Items, **start** |
 | --- | --- |
-| Ranged | **Pulse pistol:** 20 damage, a shot every 12 ticks, range 160. **Scatter gun:** 5 pellets of 8 damage in a fixed fan, a shot every 30 ticks, range 45, recoil 0.75 cells per tick. |
+| Ranged | **Pulse pistol:** 20 damage, a shot every 12 ticks, range 160. **Scatter gun:** 5 pellets of 8 damage evenly spaced in a fixed 24° fan (±12° from aim, **start**), a shot every 30 ticks, range 45, recoil 0.75 cells per tick. |
 | Melee | **Arc blade:** values under Attacks |
 | Outfit | **Runner:** values under Movement. **Lift rig:** jet thrust 0.156, battery 140 ticks, run speed 0.94. |
 | Armour | **None. Plate:** half damage, 85% run speed. One dummy wears it. |

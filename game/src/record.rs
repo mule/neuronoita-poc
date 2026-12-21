@@ -7,6 +7,7 @@ pub enum Scene {
     Chamber,
     Stress,
 }
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Recording {
     pub scene: Scene,
     pub seed: u64,

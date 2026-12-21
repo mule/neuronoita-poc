@@ -31,9 +31,10 @@ fn equipment_changes_only_on_edges_and_dummies_receive_no_input() {
         }
     }
     game.step(Input::default());
+    game.characters[0].energy = items::OUTFITS[1].capacity;
     game.step(input);
     assert_eq!(game.characters()[0].loadout, Loadout::default());
-    assert!(game.characters()[0].energy <= items::OUTFITS[0].capacity);
+    assert_eq!(game.characters()[0].energy, items::OUTFITS[0].capacity);
 }
 
 #[test]

@@ -69,6 +69,7 @@ pub struct Character {
     pub facing_right: bool,
     /// 60 units per point. Health resolves pending hits after the world step.
     pub health: u16,
+    /// Pre-armour units, including any odd unit carried over by plate.
     pub pending_damage: u16,
     pub ticks_since_damage: u16,
     pub respawn_ticks: u8,

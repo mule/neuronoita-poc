@@ -24,7 +24,7 @@ cargo tree -p sim -e normal --locked
 cargo tree -p game -e normal --locked
 ```
 
-The only normal dependency of `game` is `sim`, which has none. Keep Cargo.lock tracked. Avoid platform dependencies, unsafe code and per-tick allocations in the core. Test edges, collisions and conservation. Explain any expected state digest change with a minimal before/after fixture. Never update a golden file just to clear CI.
+The only normal dependency of `game` is `sim`, which has none. Keep Cargo.lock tracked. Avoid platform dependencies, unsafe code and per-tick allocations in the core. #32 may put its allocation counter in a standalone doctest in `game/src/debris.rs` so allocator instrumentation stays outside the library. Test edges, collisions and conservation. Explain any expected state digest change with a minimal before/after fixture. Never update a golden file just to clear CI.
 
 ## Handoff
 
