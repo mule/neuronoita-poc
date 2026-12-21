@@ -2,7 +2,7 @@
 
 Last updated 2026-12-21 · [Epic 3](https://github.com/mule/neuronoita-poc/issues/25) · [Game contract](docs/epic-3.md)
 
-**Next up** — On 2026-12-21 the owner [approved the Trial 1 settings and merging PR #42](docs/viewer.md#owner-verdict-and-final-numbers). #33 and #34 can start once #31 and #32 merge. If #32 changes the movement checkpoints, the second PR to merge must explain and regenerate them. [Hardware checks](https://github.com/mule/neuronoita-poc/issues/36) remain open.
+**Next up** — On 2026-12-21 the owner [approved the Trial 1 settings and merging PR #42](docs/viewer.md#owner-verdict-and-final-numbers). #33 and #34 can start once [PR #43](https://github.com/mule/neuronoita-poc/pull/43) for #32 merges. [Hardware checks](https://github.com/mule/neuronoita-poc/issues/36) remain open.
 
 ## Implemented
 
@@ -10,11 +10,13 @@ Last updated 2026-12-21 · [Epic 3](https://github.com/mule/neuronoita-poc/issue
 - E2.1–E2.4 (#13–#16) share scenes and digest, convert cells to pixels, schedule ticks and display either scene in a resizable window with keyboard controls.
 - E2.5 (#17) adds mouse painting while running or paused, material keys, wheel sizing and a brush preview.
 - E3.1 (#26) adds the headless arena, equipment tables, input edges, fixed pools and game digest.
-- E3.2–E3.6 (#27–#31) add movement, health, controls, sprites and input replay. The viewer opens the arena with a playable 6×12 character. Attacks remain inactive.
+- E3.2–E3.6 (#27–#31) add movement, health, controls, sprites and input replay. The viewer opens the arena with a playable 6×12 character.
+- E3.7 (#32) adds flying cells, jet exhaust and landing splashes. Attacks remain inactive until #33 and #34.
 
 ## Verification and limits
 
-- On Windows the viewer and headless tool agreed on seed 42 at tick 737 (`cdc710a2fae3fb38`) and on a live recording ending at tick 535 (`719f8536eaaf2c9b`). Both body sizes passed a window check. One of two [arena runs](docs/viewer.md#trial-build-timings-2026-12-21) missed the frame interval target.
+- E3.7 changes the movement checkpoints at tick 600 (`1c222b404dbce135`) and 737 (`b11cd8559ba4ac6b`). The first difference is at tick 151, when the jet lifts six coolant cells. At 306 the acid landing throws 24. The character dies and respawns one tick earlier. The recorded input is unchanged.
+- Before E3.7, on Windows the viewer and headless tool agreed on seed 42 at tick 737 (`cdc710a2fae3fb38`) and on a live recording ending at tick 535 (`719f8536eaaf2c9b`). Both body sizes passed a window check. One of two [arena runs](docs/viewer.md#trial-build-timings-2026-12-21) missed the frame interval target.
 
 - E3.1 on Windows verified four clear spawns, both lined pools through 3,600 idle ticks and matching game and simulation digests of `e21a9531ecc60cbd` for the seed 42 chamber at tick 600. The CI dependency check rejected a temporary normal dependency on `glam`.
 - On 2026-12-21 the owner tried painting on Windows and said “feels ok, lets try adding a player next”. They reported nothing wrong and gave no separate feedback on the materials or edge stop.
