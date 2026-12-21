@@ -1,5 +1,32 @@
 //! Pixel conversion and window coordinates.
-use sim::{Material, World};
+use sim::World;
+
+// Browser palette in sim::Material ID order. Empty space has no grain.
+const COLOURS: [[[u8; 4]; 8]; 7] = [
+    [[18, 20, 24, 255]; 8],
+    shades([75, 85, 99]),    // Alloy
+    shades([168, 162, 158]), // Regolith
+    shades([14, 165, 233]),  // Coolant
+    shades([249, 115, 22]),  // Plasma
+    shades([132, 204, 22]),  // Acid
+    shades([203, 213, 225]), // Steam
+];
+
+const fn shades([r, g, b]: [u8; 3]) -> [[u8; 4]; 8] {
+    let mut colours = [[0; 4]; 8];
+    let mut i = 0;
+    while i < colours.len() {
+        let offset = i as i8 - 4;
+        colours[i] = [
+            r.saturating_add_signed(offset),
+            g.saturating_add_signed(offset),
+            b.saturating_add_signed(offset),
+            255,
+        ];
+        i += 1;
+    }
+    colours
+}
 
 /// Write row-major opaque RGBA8 pixels, returning the required byte count
 /// as an error if the buffer length differs.
@@ -11,23 +38,9 @@ pub fn rgba(world: &World, pixels: &mut [u8]) -> Result<(), usize> {
 
     let (pixels, _) = pixels.as_chunks_mut::<4>();
     for (i, (cell, pixel)) in world.cells().iter().zip(pixels).enumerate() {
-        // The browser sketch's palette, with a uniform background.
-        let rgb: [u8; 3] = match cell.material {
-            Material::Empty => {
-                *pixel = [18, 20, 24, 255];
-                continue;
-            }
-            Material::Alloy => [75, 85, 99],
-            Material::Regolith => [168, 162, 158],
-            Material::Coolant => [14, 165, 233],
-            Material::Plasma => [249, 115, 22],
-            Material::Acid => [132, 204, 22],
-            Material::Steam => [203, 213, 225],
-        };
         // Use the high three bits of a multiplicative hash for fixed grain (-4..=3).
-        let shade = ((i as u32).wrapping_mul(0x9e37_79b9) >> 29) as i8 - 4;
-        let [r, g, b] = rgb.map(|channel| channel.saturating_add_signed(shade));
-        *pixel = [r, g, b, 255];
+        let shade = (i as u32).wrapping_mul(0x9e37_79b9) >> 29;
+        *pixel = COLOURS[cell.material as usize][shade as usize];
     }
     Ok(())
 }
@@ -125,6 +138,20 @@ mod tests {
     }
 
     #[test]
+    fn stationary_grain_survives_a_tick() {
+        let mut world = World::new(4, 1, 42).unwrap();
+        for x in 0..world.width() {
+            world.set(x, 0, Cell::new(Alloy)).unwrap();
+        }
+        let mut before = [0; 16];
+        let mut after = [0; 16];
+        rgba(&world, &mut before).unwrap();
+        world.step();
+        rgba(&world, &mut after).unwrap();
+        assert_eq!(before, after);
+    }
+
+    #[test]
     fn wrong_length_leaves_buffer_untouched() {
         let world = World::new(4, 2, 42).unwrap();
         let mut pixels = [7; 33];
@@ -139,6 +166,7 @@ mod tests {
         let world = World::new(4, 2, 42).unwrap();
         for (w, h, x, y, scale) in [
             (12., 5., 1., 0., 2.5),
+            (13., 5., 1.5, 0., 2.5),
             (10., 8., 0., 1.5, 2.5),
             (1., 1., 0., 0.25, 0.25),
         ] {
