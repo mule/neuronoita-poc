@@ -8,15 +8,21 @@ cargo run --release -p viewer --locked -- --seed 42
 
 On Ubuntu, install the runtime libraries with `sudo apt-get install libgl1 libgl1-mesa-dri libxi6 libxkbcommon0`. The window tries X11 first and falls back to Wayland. Resize it to fit the chamber. The bars preserve square cells and the header shows run state, seed, tick and FPS.
 
-| Key | Action |
+| Input | Action |
 | --- | --- |
 | Space | Pause or resume without catching up |
 | Period (`.`) | Pause and advance one tick per press |
 | R | Restart with the same seed, keeping the pause state |
 | N | Restart with the next seed, keeping the pause state |
+| 0–3 | Empty (erase), Hull Alloy, Regolith (default), Coolant |
+| 4–6 | Plasma, Nano-Acid, Steam |
+| Mouse wheel | Increase or decrease radius by one cell per notch, from 0 to 12 (default 3) |
+| Left mouse button | Hold to pour or drag to paint, even while paused |
 | Esc | Quit |
 
-The default scene is the 180×100 chamber. Use `--scene stress` for the busy 512×288 grid. The seed is an unsigned 64-bit integer and defaults to 42. Painting comes in [#17](https://github.com/mule/neuronoita-poc/issues/17).
+The header shows the selected material and radius. The circle previews the brush. Radius 0 paints one cell. Each stroke replaces everything under it, including alloy. Release the button or move outside the image to end a stroke. To set up a reaction, pause, paint coolant just above plasma and press period to step.
+
+The default scene is the 180×100 chamber. Use `--scene stress` for the busy 512×288 grid. The seed is an unsigned 64-bit integer and defaults to 42.
 
 The viewer requests vsync and schedules 60 ticks per second. A frame within 0.5 ms of 1/60 second counts as exactly one tick. At steady rates between about 58 and 62 Hz the simulation therefore follows the display, at most about 3% off and 0.1% slow at 59.94 Hz. After a stall it runs at most four scheduled ticks and drops any remaining whole ticks.
 
@@ -26,7 +32,7 @@ The viewer requests vsync and schedules 60 ticks per second. A frame within 0.5 
 cargo run --release -p viewer --locked -- --scene stress --frames 720
 ```
 
-`--frames` takes a positive frame count and exits after reporting timings. Runs longer than 120 frames skip the first 120 samples. Shorter runs and the 120-frame smoke test report all samples. In a bounded stress run the viewer rebuilds the scene every 120 ticks with the same seed. A frame crossing that boundary replays the excess ticks on the fresh scene.
+`--frames` disables the brush, takes a positive frame count and exits after reporting timings. Runs longer than 120 frames skip the first 120 samples. Shorter runs and the 120-frame smoke test report all samples. In a bounded stress run the viewer rebuilds the scene every 120 ticks with the same seed. A frame crossing that boundary replays the excess ticks on the fresh scene.
 
 CPU timing covers controls, ticks, any rebuild and RGBA conversion. It stops before texture upload. Frame intervals include upload, drawing and the wait for the next frame. Both p95 values use nearest rank.
 
@@ -41,4 +47,18 @@ CPU timing covers controls, ticks, any rebuild and RGBA conversion. It stops bef
 | Frames over 25 ms | ≤ 1% | 52/600 (8.667%) | 55/600 (9.167%) |
 | Discarded ticks | 0 | 0 | 0 |
 
-Both runs missed the frame interval and long-frame thresholds. The 60 Hz trial remains open. Repeat on a 60 Hz display and agree on the next step before #17. The owner’s Windows check and a Linux desktop trial also remain open.
+Both runs missed the frame interval and long-frame thresholds. The [PR 23 review](https://github.com/mule/neuronoita-poc/pull/23#pullrequestreview-6439831536) confirmed a 60 fps driver cap on the Sunshine virtual display. A minimal macroquad loop without viewer or simulation code also showed the earlier slow frames. The trigger was not isolated.
+
+Later, the unchanged E2.4 build met all four targets in 10 of 10 runs on that display. Frame interval p95 ranged from 16.74 to 16.93 ms, CPU p95 from 3.0 to 3.5 ms, and 0–2 frames per run exceeded 25 ms. No ticks were discarded. No physical 60 Hz display has been measured.
+
+On 2026-12-21 the owner opened the E2.4 window on this Windows PC, streamed through Vibepollo, and said it looked smooth.
+
+## Owner trial
+
+- Falling dust
+- Spreading liquid
+- Coolant on plasma
+- Acid on alloy
+- What feels right
+- What feels wrong
+- Recommended next epic
