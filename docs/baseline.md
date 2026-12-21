@@ -37,11 +37,23 @@ cargo test --workspace --locked
 
 ## CPU timing
 
-Run `cargo run --release -p sim --example baseline`. Results from one run on 2026-12-20 with an AMD Ryzen 5 3600, Windows 11 Pro Insider Preview, Rust 1.95.0 x86_64 MSVC, single simulation thread.
+Run from the workspace root. The first command checks the workload outside the timed run.
+
+```sh
+cargo test --release --example baseline --locked
+cargo run --release -p sim --example baseline
+```
+
+Measured on 2026-12-21 on an AMD Ryzen 5 3600, Windows 11 Pro Insider Preview, Rust 1.95.0 x86_64 MSVC, single simulation thread.
 
 | 512×288 scene | Median | p95 |
 | --- | ---: | ---: |
-| Quiet | 0.509 ms | 0.792 ms |
-| Active | 0.805 ms | 1.210 ms |
+| Quiet | 1.532 ms | 2.181 ms |
+| Active | 3.085 ms | 4.394 ms |
 
-Both use seed 42 and an alloy floor. The active scene fills half the upper 144 rows with equal parts dust, coolant and acid. Each scene warms up for 120 steps, then runs five fresh 120-step batches to keep material moving. The 600 samples measure individual steps using nearest-rank percentiles. Scene setup, rendering and checksumming are excluded. Results vary with host load and do not predict mobile performance.
+Both [scenes](../sim/examples/baseline.rs) use seed 42 and an alloy floor.
+
+- Quiet has 72 full rows of coolant over 72 full rows of dust. All cells remain unchanged.
+- Active fills the 287 rows above the floor in row order. Starting at 42, advance a wrapping u64 state by multiplying by 6364136223846793005 and adding 1 per cell. The high four bits select alloy (0–2), dust (3–4), coolant (5–6), acid (7–8), plasma (9), steam (10) or empty (11–15). Both gases start with life 200. Every step has blocked dust moving diagonally, acid consuming alloy and steam present.
+
+Each scene warms up for 120 steps, then runs five fresh 120-step batches. The 600 individual step times use nearest-rank percentiles (sorted samples 300 and 570, counting from 1). Setup, workload checks, rendering and checksumming are excluded. Results vary with host load and do not predict mobile performance.
