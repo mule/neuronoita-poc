@@ -103,7 +103,7 @@ The owner reported nothing wrong and gave no separate comments on falling dust, 
 
 ## Trial 1
 
-Owner to try about ten minutes streamed and, if possible, directly at the PC. Compare the default 6×12 body with a separate build changing only `WIDTH` and `HEIGHT` in `game/src/state.rs` to 8 and 16.
+### Trial questions
 
 1. Are run, jump and fall too slow, too fast or right?
 2. Which outfit has the better jetpack, and does it recharge at the right speed? Should jump and jet share a key?
@@ -116,4 +116,19 @@ Owner to try about ten minutes streamed and, if possible, directly at the PC. Co
 9. Does the hurt flash make the character hard to see?
 10. Does hovering by tapping the jet in the Lift rig last too long?
 
-**Owner verdict and final numbers**
+### Owner verdict and final numbers
+
+On 2026-12-21, after receiving the 6×12 build, the 8×16 build and a build with [PR #43’s exhaust and splashes](https://github.com/mule/neuronoita-poc/pull/43), the owner said “looks ok”. Asked whether to keep the current run and jump speeds, both jetpacks and the 6×12 body and merge [PR #42](https://github.com/mule/neuronoita-poc/pull/42), the owner said “yes, merge it”.
+
+The settings stay unchanged. Both outfits use a 6×12-cell body and a jump speed of 361/256 (about 1.41) cells per tick upward before gravity. In air, gravity adds 0.0625 cells per tick to downward speed each tick, up to 2.5 cells per tick.
+
+| Setting at 60 ticks per second | Runner | Lift rig |
+| --- | ---: | ---: |
+| Run speed (cells per tick) | 1.25 | 241/256 (about 0.94) |
+| Jet thrust (cells per tick²) | 0.125 | 0.15625 |
+| Maximum jet rise (cells per tick) | 1.25 | 1.25 |
+| Full battery (jet ticks) | 100 | 140 |
+| Recharge on ground with jet off (jet ticks per tick) | 4 | 4 |
+| Recharge in air with jet off (jet ticks per tick) | 0.5 | 0.5 |
+
+The owner did not answer the ten questions individually. Revisit the shared jump and jet key, short movement taps, hurt flash, Lift rig hover and arena size in Trial 2.

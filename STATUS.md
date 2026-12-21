@@ -2,7 +2,7 @@
 
 Last updated 2026-12-21 · [Epic 3](https://github.com/mule/neuronoita-poc/issues/25) · [Game contract](docs/epic-3.md)
 
-**Next up** — The owner plays both body sizes and records the [Trial 1 verdict](docs/viewer.md#trial-1). #33 and #34 wait for that verdict and #32. If #32 changes the movement checkpoints, the second PR to merge must explain and regenerate them. [Hardware checks](https://github.com/mule/neuronoita-poc/issues/36) remain open.
+**Next up** — On 2026-12-21 the owner [approved the Trial 1 settings and merging PR #42](docs/viewer.md#owner-verdict-and-final-numbers). #33 and #34 can start once #31 and #32 merge. If #32 changes the movement checkpoints, the second PR to merge must explain and regenerate them. [Hardware checks](https://github.com/mule/neuronoita-poc/issues/36) remain open.
 
 ## Implemented
 
