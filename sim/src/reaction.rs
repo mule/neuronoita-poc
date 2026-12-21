@@ -20,6 +20,7 @@ pub(crate) fn react(world: &mut World, i: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::react;
+    use crate::world::Mark::{Free, Locked};
     use crate::{Cell, Material::*, World};
 
     #[test]
@@ -45,7 +46,7 @@ mod tests {
             world.cells(),
             [steam, Cell::default(), steam, Cell::default()]
         );
-        assert_eq!(world.locked, [true, false, true, false]);
+        assert_eq!(world.marks, [Locked, Free, Locked, Free]);
     }
 
     #[test]
@@ -68,7 +69,7 @@ mod tests {
                 Cell::new(Acid)
             ]
         );
-        assert_eq!(world.locked, [true, false, true, false]);
+        assert_eq!(world.marks, [Locked, Free, Locked, Free]);
     }
 
     #[test]
@@ -78,7 +79,7 @@ mod tests {
         world.cells[2] = Cell::new(Alloy);
         assert_eq!(world.choice(0, 2) % 100, 4);
         assert!(!react(&mut world, 0));
-        assert_eq!(world.locked, [false; 4]);
+        assert_eq!(world.marks, [Free; 4]);
         world.step();
         assert_eq!(world.cells()[1], Cell::new(Acid));
     }
@@ -100,9 +101,9 @@ mod tests {
         world
             .cells
             .copy_from_slice(&[Cell::new(Coolant), Cell::new(Plasma)]);
-        world.locked[1] = true;
+        world.marks[1] = Locked;
         assert!(!react(&mut world, 0));
-        world.locked[1] = false;
+        world.marks[1] = Free;
         world.cells[1] = Cell::new(Coolant);
         assert!(!react(&mut world, 1));
     }

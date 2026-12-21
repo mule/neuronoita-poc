@@ -97,3 +97,43 @@ fn corrosion_consumes_only_the_contact_pair() {
     assert_eq!(counts(&w), [2, 1, 0, 0, 0, 0, 0]);
     assert_eq!(w.get(0, 2), Some(Cell::new(Alloy)));
 }
+
+#[test]
+fn columns_fall_one_row_per_actor_per_tick() {
+    for material in [Regolith, Coolant, Acid] {
+        let mut w = World::new(5, 14, 42).unwrap();
+        for y in 0..8 {
+            w.set(
+                2,
+                y,
+                Cell {
+                    variation: y as u8,
+                    ..Cell::new(material)
+                },
+            )
+            .unwrap();
+        }
+        let initial = w.cells().to_vec();
+        for tick in 1..=5 {
+            w.step();
+            let mut expected = initial.clone();
+            expected.rotate_right(5 * tick);
+            assert_eq!(w.cells(), expected, "{material:?}, tick {tick}");
+        }
+    }
+}
+
+#[test]
+fn a_fall_does_not_open_a_side_or_diagonal_target() {
+    for material in [Coolant, Regolith] {
+        let mut w = World::new(2, 3, 42).unwrap();
+        w.set(1, 1, Cell::new(Acid)).unwrap();
+        w.set(0, 2, Cell::new(Alloy)).unwrap();
+        w.set(0, 1, Cell::new(Alloy)).unwrap();
+        let y = if material == Coolant { 1 } else { 0 };
+        w.set(0, y, Cell::new(material)).unwrap();
+        w.step();
+        assert_eq!(w.get(0, y), Some(Cell::new(material)));
+        assert_eq!(w.get(1, 1), Some(Cell::default()));
+    }
+}

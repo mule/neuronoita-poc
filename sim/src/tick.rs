@@ -1,3 +1,4 @@
+use crate::world::Mark::*;
 use crate::{Cell, Material::*, World, gas, liquid, powder, reaction};
 
 impl World {
@@ -22,7 +23,7 @@ impl World {
         }
     }
 
-    /// Only unlocked, in-bounds destinations are visible to rule hooks.
+    /// Only the actor directly above can follow a straight fall.
     pub(crate) fn neighbor(&self, i: usize, dx: isize, dy: isize) -> Option<usize> {
         let w = self.width as usize;
         let x = (i % w).checked_add_signed(dx)?;
@@ -31,25 +32,34 @@ impl World {
             return None;
         }
         let j = y * w + x;
-        (!self.locked[j]).then_some(j)
+        (self.marks[j] == Free || (dx == 0 && dy == 1 && self.marks[j] == VacatedByFall))
+            .then_some(j)
     }
 
     pub(crate) fn pair(&mut self, i: usize, j: usize, a: Cell, b: Cell) {
-        debug_assert!(!self.locked[i] && !self.locked[j] && i != j);
+        debug_assert!(self.marks[i] == Free && self.marks[j] == Free && i != j);
         self.cells[i] = a;
         self.cells[j] = b;
-        self.locked[i] = true;
-        self.locked[j] = true;
+        self.marks[i] = Locked;
+        self.marks[j] = Locked;
     }
 
     pub(crate) fn swap(&mut self, i: usize, j: usize) {
-        self.pair(i, j, self.cells[j], self.cells[i]);
+        if j == i + self.width as usize && self.cells[j].material == Empty {
+            debug_assert_eq!(self.marks[i], Free);
+            debug_assert_ne!(self.marks[j], Locked);
+            self.cells.swap(i, j);
+            self.marks[i] = VacatedByFall;
+            self.marks[j] = Locked;
+        } else {
+            self.pair(i, j, self.cells[j], self.cells[i]);
+        }
     }
 
-    /// Advance one tick. Successful pairs lock both sites across both passes.
+    /// Advance one tick. Only straight falls leave a vacancy for the next row.
     /// Stationary liquids can still be displaced by powder above them.
     pub fn step(&mut self) {
-        self.locked.fill(false);
+        self.marks.fill(Free);
         let w = self.width as usize;
         for rising in [false, true] {
             for row in 0..self.height {
@@ -58,7 +68,7 @@ impl World {
                 let reverse = self.choice(start, 0) & 1 != 0;
                 for x in 0..w {
                     let i = start + if reverse { w - 1 - x } else { x };
-                    if self.locked[i] {
+                    if self.marks[i] != Free {
                         continue;
                     }
                     match (rising, self.cells[i].material) {
@@ -94,12 +104,12 @@ mod tests {
         let mut w = World::new(3, 1, 0).unwrap();
         w.swap(0, 1);
         assert_eq!(w.neighbor(2, -1, 0), None);
-        assert_eq!(w.locked, [true, true, false]);
+        assert_eq!(w.marks, [Locked, Locked, Free]);
         w.step();
-        assert_eq!(w.locked, [false; 3]);
+        assert_eq!(w.marks, [Free; 3]);
         w.pair(1, 2, Cell::new(Alloy), Cell::new(Alloy));
-        assert_eq!(w.locked, [false, true, true]);
+        assert_eq!(w.marks, [Free, Locked, Locked]);
         w.step();
-        assert_eq!(w.locked, [false; 3]);
+        assert_eq!(w.marks, [Free; 3]);
     }
 }

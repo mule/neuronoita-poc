@@ -1,5 +1,12 @@
 use crate::Cell;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Mark {
+    Free,
+    Locked,
+    VacatedByFall,
+}
+
 /// A sealed rectangular grid. Coordinates start at the upper left.
 ///
 /// ```
@@ -15,7 +22,7 @@ pub struct World {
     pub(crate) seed: u64,
     pub(crate) tick: u64,
     pub(crate) cells: Vec<Cell>,
-    pub(crate) locked: Vec<bool>,
+    pub(crate) marks: Vec<Mark>,
 }
 
 impl World {
@@ -26,18 +33,18 @@ impl World {
             return None;
         }
         let mut cells = Vec::new();
-        let mut locked = Vec::new();
+        let mut marks = Vec::new();
         cells.try_reserve_exact(len).ok()?;
-        locked.try_reserve_exact(len).ok()?;
+        marks.try_reserve_exact(len).ok()?;
         cells.resize(len, Cell::default());
-        locked.resize(len, false);
+        marks.resize(len, Mark::Free);
         Some(Self {
             width,
             height,
             seed,
             tick: 0,
             cells,
-            locked,
+            marks,
         })
     }
     pub fn width(&self) -> u32 {
