@@ -2,26 +2,38 @@
 
 mod cli;
 
-use cli::Options;
+use cli::{Options, Tape};
+use game::{Input, items, record::Scene};
 use macroquad::input::utils::{register_input_subscriber, repeat_all_miniquad_input};
 use macroquad::miniquad::conf::{LinuxBackend, Platform};
 use macroquad::miniquad::{EventHandler, KeyMods};
 use macroquad::prelude::*;
-use sim::{Material, World, scene};
+use sim::{Material, scene};
 use std::time::{Duration, Instant};
 use viewer::brush::paint;
 use viewer::frame::{Viewport, rgba};
+use viewer::input::Controls;
 use viewer::session::{Control, Session};
 
 fn main() {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let Some(options) = Options::parse(args.iter().map(|arg| arg.to_str().unwrap_or_default()))
+    if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
+        println!(
+            "viewer [--seed N] [--scene arena|chamber|stress] [--record FILE | --replay FILE] [--frames N]\nA/D run, Space/W jump or hold for jet, S sink, Q gun, T outfit. Attacks inactive.\nP pause, . step, R reset, N next seed, Esc quit. B paint, 0-6 material, wheel radius, left drag."
+        );
+        return;
+    }
+    let Some(mut options) = Options::parse(args.iter().map(|arg| arg.to_str().unwrap_or_default()))
     else {
         eprintln!(
-            "Usage: viewer [--seed <u64>] [--scene chamber|stress] [--frames <positive integer>]"
+            "Usage: viewer [--seed <u64>] [--scene arena|chamber|stress] [--record FILE | --replay FILE] [--frames <positive integer>]"
         );
         std::process::exit(2);
     };
+    let tape = Tape::open(&mut options).unwrap_or_else(|err| {
+        eprintln!("{err}");
+        std::process::exit(2);
+    });
     let config = Conf {
         window_title: "NeuroNoita".into(),
         window_width: 1080,
@@ -34,45 +46,215 @@ fn main() {
         },
         ..Default::default()
     };
-    macroquad::Window::from_config(config, run(options));
+    macroquad::Window::from_config(config, run(options, tape));
 }
 
-fn update(
-    session: &mut Session,
-    seconds: f64,
-    pressed: impl Fn(KeyCode) -> bool,
-    cycle: bool,
-) -> u64 {
-    // The elapsed interval belongs to the state before this frame's input.
-    let elapsed = if session.paused() { 0.0 } else { seconds };
-    for (key, action) in [
-        (KeyCode::R, Control::Reset),
-        (KeyCode::N, Control::NextSeed),
-        (KeyCode::Space, Control::TogglePause),
-        (KeyCode::Period, Control::Step),
+#[derive(Default)]
+struct Focus {
+    away: bool,
+    lost: bool,
+    unknown: bool,
+    taps: Vec<KeyCode>,
+}
+impl EventHandler for Focus {
+    fn update(&mut self) {}
+    fn draw(&mut self) {}
+    // Some injected Windows keys supply a character but no scan code.
+    // Only fall back for unknown keys so layout-independent bindings win.
+    fn key_down_event(&mut self, key: KeyCode, _: KeyMods, repeat: bool) {
+        self.unknown = key == KeyCode::Unknown && !repeat;
+    }
+    fn char_event(&mut self, ch: char, _: KeyMods, repeat: bool) {
+        if !std::mem::take(&mut self.unknown) || repeat {
+            return;
+        }
+        self.taps.push(match ch.to_ascii_lowercase() {
+            'a' => KeyCode::A,
+            'd' => KeyCode::D,
+            'w' => KeyCode::W,
+            's' => KeyCode::S,
+            ' ' => KeyCode::Space,
+            'b' => KeyCode::B,
+            'p' => KeyCode::P,
+            '.' => KeyCode::Period,
+            'q' => KeyCode::Q,
+            't' => KeyCode::T,
+            'r' => KeyCode::R,
+            'n' => KeyCode::N,
+            'e' => KeyCode::E,
+            'f' => KeyCode::F,
+            _ => return,
+        });
+    }
+    fn window_minimized_event(&mut self) {
+        self.away = true;
+        self.lost = true;
+    }
+    fn window_restored_event(&mut self) {
+        self.away = false;
+    }
+}
+impl Focus {
+    fn active(&mut self) -> bool {
+        !std::mem::take(&mut self.lost) && !self.away
+    }
+}
+
+fn keys(down: impl Fn(KeyCode) -> bool, mouse: impl Fn(MouseButton) -> bool) -> u16 {
+    use KeyCode::*;
+    let mut bits = 0;
+    for (key, bit) in [
+        (A, Input::LEFT),
+        (D, Input::RIGHT),
+        (W, Input::JUMP),
+        (Space, Input::JUMP),
+        (S, Input::DOWN),
+        (E, Input::BLADE),
+        (F, Input::KICK),
+        (Q, Input::NEXT_GUN),
+        (T, Input::NEXT_OUTFIT),
     ] {
-        if pressed(key) {
-            session.control(action);
+        if down(key) {
+            bits |= bit;
         }
     }
-    let ticks = session.advance(elapsed);
-    if cycle && session.world().tick() >= 120 {
-        // Preserve the clock fraction and carry any ticks past the boundary
-        // into the new batch, even on a multi-tick frame.
-        let mut fresh = scene::stress(session.world().seed());
-        for _ in 120..session.world().tick() {
-            fresh.step();
-        }
-        *session.world_mut() = fresh;
+    if mouse(MouseButton::Left) {
+        bits |= Input::FIRE;
     }
-    ticks.discarded
+    if mouse(MouseButton::Right) {
+        bits |= Input::BLADE;
+    }
+    bits
 }
 
+struct Frame {
+    view: Viewport,
+    pointer: (f32, f32),
+    held: u16,
+    pressed: u16,
+    focused: bool,
+}
+
+#[derive(Default)]
+struct Play {
+    controls: Controls,
+    tape: Tape,
+    painting: bool,
+    benchmark: bool,
+    cycle_stress: bool,
+}
+
+// A run across the dust, a swim, a flight and a change of equipment.
+fn scripted(tick: u64) -> Input {
+    let held = match tick % 737 {
+        0..=73 => Input::RIGHT,
+        110 => Input::JUMP,
+        135..=146 => Input::DOWN,
+        150..=211 => Input::RIGHT | Input::JUMP,
+        212..=270 => Input::RIGHT,
+        300 => Input::NEXT_GUN | Input::NEXT_OUTFIT,
+        341 => Input::JUMP,
+        372..=386 => Input::DOWN,
+        _ => 0,
+    };
+    Input {
+        held,
+        aim: (30, -4),
+    }
+}
+
+impl Play {
+    fn mouse_attacks(&mut self, brush: &mut Brush, toggle: bool) -> bool {
+        if toggle {
+            self.painting = !self.painting;
+            brush.stop();
+            self.controls.pending &= !(Input::FIRE | Input::BLADE);
+            self.controls.held &= !(Input::FIRE | Input::BLADE);
+        }
+        !self.painting && !toggle
+    }
+
+    fn update(
+        &mut self,
+        session: &mut Session,
+        seconds: f64,
+        pressed: impl Fn(KeyCode) -> bool,
+        frame: Frame,
+    ) -> u64 {
+        let elapsed = if session.paused() { 0.0 } else { seconds };
+        let live = !self.tape.replaying() && !self.benchmark;
+        let reset = live && (pressed(KeyCode::R) || pressed(KeyCode::N));
+        if reset {
+            self.tape.stop(session.game(), "reset");
+            session.control(if pressed(KeyCode::N) {
+                Control::NextSeed
+            } else {
+                Control::Reset
+            });
+        }
+        self.controls
+            .frame(frame.held, frame.pressed, frame.focused && !reset);
+        if pressed(KeyCode::P) {
+            session.control(Control::TogglePause);
+            if !session.paused() {
+                self.controls.pending = 0;
+            }
+        }
+        let ticks = session.schedule(elapsed, pressed(KeyCode::Period));
+        for _ in 0..ticks.run {
+            if self.tape.finished() {
+                break;
+            }
+            let mut input = Input::default();
+            if let Some(player) = session.game().characters().first() {
+                input = self
+                    .controls
+                    .tick(frame.view, frame.pointer, session.world(), player);
+                if self.benchmark {
+                    input = scripted(session.world().tick());
+                }
+            }
+            session.step(self.tape.input(input));
+            self.tape.after_tick(session.game());
+            if self.cycle_stress && session.world().tick() == 120 {
+                *session.world_mut() = scene::stress(session.world().seed());
+            }
+        }
+        ticks.discarded
+    }
+}
 #[derive(Default)]
 struct Timings {
     cpu: Vec<Duration>,
     intervals: Vec<Duration>,
     discarded: u64,
+}
+
+// Time the same seed and tick twice outside the frame loop. The core
+// exposes no inner timer, so this paired difference includes timing noise.
+fn estimate_overhead(seed: u64, frames: usize) {
+    let mut game = game::Game::arena(seed);
+    let mut baseline = game::Game::arena(seed);
+    let mut samples = Vec::new();
+    for i in 0..frames {
+        let input = scripted(i as u64);
+        let start = Instant::now();
+        game.step(input);
+        let full = start.elapsed();
+        let start = Instant::now();
+        baseline.world_mut().step();
+        let world = start.elapsed();
+        if frames <= 120 || i >= 120 {
+            samples.push(full.saturating_sub(world));
+        }
+    }
+    std::hint::black_box((&game, &baseline));
+    samples.sort_unstable();
+    let p95 = samples[(95 * samples.len()).div_ceil(100) - 1];
+    println!(
+        "Game minus world p95 (estimate): {:.3} ms",
+        p95.as_secs_f64() * 1000.
+    );
 }
 
 impl Timings {
@@ -163,7 +345,9 @@ fn wheel_units() -> f32 {
 // intermediate trips onto a bar and all but the last wheel delta.
 struct Painter<'a> {
     brush: &'a mut Brush,
-    world: &'a mut World,
+    session: &'a mut Session,
+    tape: &'a mut Tape,
+    enabled: bool,
     view: Viewport,
     dpi: f32,
     units: f32,
@@ -173,13 +357,20 @@ struct Painter<'a> {
 impl Painter<'_> {
     fn sample(&mut self, x: f32, y: f32) {
         let b = &mut self.brush;
-        let cell = if b.down {
-            self.view.cell(self.world, x, y)
+        let cell = if self.enabled && b.down {
+            self.view.cell(self.session.world(), x, y)
         } else {
             None
         };
         if let Some(to) = cell {
-            paint(self.world, b.last.unwrap_or(to), to, b.material, b.radius);
+            self.tape.stop(self.session.game(), "paint");
+            paint(
+                self.session.world_mut(),
+                b.last.unwrap_or(to),
+                to,
+                b.material,
+                b.radius,
+            );
         }
         b.last = cell;
         // ClipCursor is queued. A press and an outside release can race
@@ -197,14 +388,20 @@ impl EventHandler for Painter<'_> {
     fn update(&mut self) {}
     fn draw(&mut self) {}
     fn key_down_event(&mut self, key: KeyCode, _: KeyMods, repeat: bool) {
-        if !repeat && let Some(&(_, material, _)) = MATERIALS.iter().find(|m| m.0.contains(&key)) {
+        if self.enabled
+            && !repeat
+            && let Some(&(_, material, _)) = MATERIALS.iter().find(|m| m.0.contains(&key))
+        {
             self.brush.material = material;
         }
     }
     // A numpad or injected digit may arrive only as a character. Selection
     // is idempotent when the same press also produced a scan code.
     fn char_event(&mut self, ch: char, _: KeyMods, repeat: bool) {
-        if !repeat && let '0'..='6' = ch {
+        if self.enabled
+            && !repeat
+            && let '0'..='6' = ch
+        {
             let material = MATERIALS[ch as usize - '0' as usize].1;
             if self.brush.material != material {
                 self.brush.material = material;
@@ -213,13 +410,15 @@ impl EventHandler for Painter<'_> {
     }
 
     fn mouse_wheel_event(&mut self, _: f32, y: f32) {
-        self.brush.scroll(y, self.units);
+        if self.enabled {
+            self.brush.scroll(y, self.units);
+        }
     }
     fn mouse_motion_event(&mut self, x: f32, y: f32) {
         self.sample(x / self.dpi, y / self.dpi);
     }
     fn mouse_button_down_event(&mut self, button: MouseButton, x: f32, y: f32) {
-        if button == MouseButton::Left {
+        if self.enabled && button == MouseButton::Left {
             self.brush.down = true;
             self.brush.last = None;
             self.mouse_motion_event(x, y);
@@ -236,7 +435,7 @@ impl EventHandler for Painter<'_> {
     }
 }
 
-fn draw(session: &Session, texture: &Texture2D, view: Viewport, brush: &Brush, interactive: bool) {
+fn draw(session: &Session, texture: &Texture2D, view: Viewport, brush: &Brush, play: &Play) {
     let world = session.world();
     clear_background(BLACK);
     draw_texture_ex(
@@ -250,7 +449,9 @@ fn draw(session: &Session, texture: &Texture2D, view: Viewport, brush: &Brush, i
         },
     );
     let (mx, my) = mouse_position();
-    if interactive && let Some((x, y)) = view.cell(world, mx, my) {
+    if play.painting
+        && let Some((x, y)) = view.cell(world, mx, my)
+    {
         let scale = view.width / world.width() as f32;
         draw_circle_lines(
             view.x + (x as f32 + 0.5) * scale,
@@ -261,19 +462,40 @@ fn draw(session: &Session, texture: &Texture2D, view: Viewport, brush: &Brush, i
         );
     }
     draw_rectangle(0.0, 0.0, screen_width(), HEADER, BLACK);
-    let state = if session.paused() {
+    let state = if play.tape.finished() {
+        "Stopped"
+    } else if session.paused() {
         "Paused"
     } else {
         "Running"
     };
-    let status = format!(
-        "{state}   Seed {}   Tick {}   {} FPS   {}   Radius {}",
+    let mut status = format!(
+        "{state}   Seed {}   Tick {}   {} FPS",
         world.seed(),
         world.tick(),
-        get_fps(),
-        MATERIALS[brush.material as usize].2,
-        brush.radius
+        get_fps()
     );
+    if let Some(p) = session.game().characters().first() {
+        let outfit = &items::OUTFITS[p.loadout.outfit as usize];
+        status += &format!(
+            "   HP {}   Jet {}/{}   {}   {}",
+            p.health.div_ceil(60),
+            p.energy / 2,
+            outfit.capacity / 2,
+            items::GUNS[p.loadout.ranged as usize].name,
+            outfit.name
+        );
+    }
+    if play.painting {
+        status += &format!(
+            "   {}   Radius {}",
+            MATERIALS[brush.material as usize].2, brush.radius
+        );
+    } else if !play.tape.replaying() && !play.benchmark {
+        status += "   B paint";
+    }
+    status += "   ";
+    status += &play.tape.status;
     let width = measure_text(&status, None, 24, 1.0).width;
     let scale = ((screen_width() - 24.0) / width).clamp(0.0, 1.0);
     if scale > 0.0 {
@@ -290,22 +512,34 @@ fn draw(session: &Session, texture: &Texture2D, view: Viewport, brush: &Brush, i
     }
 }
 
-async fn run(options: Options) {
-    let scene = if options.stress {
-        scene::stress
-    } else {
-        scene::chamber
+async fn run(options: Options, tape: Tape) {
+    let mut session = match options.scene {
+        Scene::Arena => Session::arena(options.seed),
+        Scene::Chamber => Session::new(scene::chamber, options.seed),
+        Scene::Stress => Session::new(scene::stress, options.seed),
     };
-    let mut session = Session::new(scene, options.seed);
+    let benchmark = options.frames.is_some() && !tape.replaying();
+    let interactive = !benchmark && !tape.replaying();
+    let mut play = Play {
+        tape,
+        benchmark,
+        cycle_stress: benchmark && options.scene == Scene::Stress,
+        painting: interactive && options.scene != Scene::Arena,
+        ..Play::default()
+    };
+    if play.tape.finished() {
+        play.tape.after_tick(session.game());
+    }
+    let mut focus = Focus::default();
+    let events = (!benchmark).then(register_input_subscriber);
     let world = session.world();
     let mut image = Image::gen_image_color(world.width() as u16, world.height() as u16, BLACK);
     let texture = Texture2D::from_image(&image);
     texture.set_filter(FilterMode::Nearest);
     let mut timings = Timings::default();
     let mut brush = Brush::default();
-    let subscriber = options.frames.is_none().then(register_input_subscriber);
+    let subscriber = interactive.then(register_input_subscriber);
     let units = wheel_units();
-    #[cfg(windows)]
     if subscriber.is_some() {
         // Handle close ourselves so the backend can process the final unclip.
         prevent_quit();
@@ -324,57 +558,71 @@ async fn run(options: Options) {
         }
         // Macroquad excludes OS auto-repeat from is_key_pressed.
         let cpu = Instant::now();
-        let discarded = update(
-            &mut session,
-            elapsed.as_secs_f64(),
-            is_key_pressed,
-            options.stress && options.frames.is_some(),
-        );
         let mut view = Viewport::fit(
             session.world(),
             screen_width(),
             (screen_height() - HEADER).max(0.0),
         );
         view.y += HEADER;
+        if let Some(id) = events {
+            focus.taps.clear();
+            repeat_all_miniquad_input(&mut focus, id);
+        }
+        let focused = focus.active();
+        let pressed =
+            |key| !benchmark && focused && (is_key_pressed(key) || focus.taps.contains(&key));
+        let toggle = interactive && pressed(KeyCode::B);
+        let mouse = interactive && play.mouse_attacks(&mut brush, toggle);
+        let frame_input = Frame {
+            view,
+            pointer: mouse_position(),
+            focused,
+            held: keys(is_key_down, |b| mouse && is_mouse_button_down(b)),
+            pressed: keys(pressed, |b| mouse && is_mouse_button_pressed(b)),
+        };
+        let discarded = play.update(&mut session, elapsed.as_secs_f64(), pressed, frame_input);
         if let Some(id) = subscriber {
-            if is_key_pressed(KeyCode::R) || is_key_pressed(KeyCode::N) {
-                brush.last = None;
+            if pressed(KeyCode::R) || pressed(KeyCode::N) {
+                brush.stop();
             }
             let mut painter = Painter {
                 brush: &mut brush,
-                world: session.world_mut(),
+                session: &mut session,
+                tape: &mut play.tape,
+                enabled: play.painting && focused,
                 view,
                 dpi: macroquad::miniquad::window::dpi_scale(),
                 units,
                 clip: cfg!(windows).then(|| vec2(screen_width(), screen_height())),
             };
             repeat_all_miniquad_input(&mut painter, id);
-            // Also pour on stationary frames and honour window leave events.
-            let held = is_mouse_button_down(MouseButton::Left);
-            // Windows can miss button-up outside the client. A stale held
-            // flag must never restart a stroke cancelled at the border.
-            painter.brush.down = held && (painter.clip.is_none() || painter.brush.down);
+            // Never revive a cancelled stroke from a stale held flag.
+            painter.brush.down &= is_mouse_button_down(MouseButton::Left);
             let (x, y) = mouse_position();
             painter.sample(x, y);
-            // Windows provides neither leave events nor mouse capture. Keep
-            // releases inside the client. Macroquad queues an ungrab each
-            // frame, so renew only while held, without enabling relative input.
             #[cfg(windows)]
             macroquad::miniquad::window::set_cursor_grab(brush.down);
         }
         rgba(session.world(), &mut image.bytes).expect("image matches scene dimensions");
+        viewer::sprite::draw(session.game(), &mut image.bytes);
         let cost = cpu.elapsed();
         texture.update(&image);
-        draw(&session, &texture, view, &brush, subscriber.is_some());
+        draw(&session, &texture, view, &brush, &play);
         if options.frames == Some(frame) && std::env::var_os("VIEWER_CHECK_IMAGE").is_some() {
             // Read the actual framebuffer. Bars and status alone cannot pass.
             let screen = get_screen_data();
             let (pixels, _) = screen.bytes.as_chunks::<4>();
             assert!(
                 pixels.iter().any(|p| p[2] > 200 && p[0] < 40) && pixels.iter().any(|p| p[2] < 50),
-                "blank chamber"
+                "blank scene"
             );
-            println!("Chamber visible at frame {frame}");
+            if options.scene == Scene::Arena && benchmark && frame == 120 {
+                assert!(
+                    pixels.iter().any(|p| p[..3] == [255, 45, 175]),
+                    "missing player"
+                );
+            }
+            println!("{:?} visible at frame {frame}", options.scene);
         }
         next_frame().await;
         let now = Instant::now();
@@ -388,23 +636,57 @@ async fn run(options: Options) {
             }
             if frame == limit {
                 timings.report(frame);
+                if benchmark && options.scene == Scene::Arena {
+                    estimate_overhead(options.seed, frame);
+                }
                 break;
             }
         }
+    }
+    play.tape.stop(session.game(), "quit");
+    if play.tape.failed {
+        std::process::exit(1);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sim::World;
+    fn update(
+        session: &mut Session,
+        seconds: f64,
+        key: impl Fn(KeyCode) -> bool,
+        cycle_stress: bool,
+    ) -> u64 {
+        let view = Viewport::fit(session.world(), 320., 180.);
+        Play {
+            cycle_stress,
+            ..Play::default()
+        }
+        .update(
+            session,
+            seconds,
+            key,
+            Frame {
+                view,
+                held: 0,
+                pressed: 0,
+                pointer: (0., 0.),
+                focused: true,
+            },
+        )
+    }
 
     #[test]
     fn focus_loss_or_clipped_edge_cancels_drag_until_a_new_press() {
-        let mut world = World::new(9, 3, 42).unwrap();
+        let world = World::new(9, 3, 42).unwrap();
         let view = Viewport::fit(&world, 9.0, 3.0);
         let mut brush = Brush::default();
         let mut p = Painter {
-            world: &mut world,
+            session: &mut Session::new(|_| World::new(9, 3, 42).unwrap(), 42),
+            tape: &mut Tape::default(),
+            enabled: true,
             brush: &mut brush,
             view,
             dpi: 1.0,
@@ -417,7 +699,10 @@ mod tests {
         p.mouse_motion_event(8.0, 1.0);
         assert!(!p.brush.down);
         assert_eq!(p.brush.last, None);
-        assert_eq!(p.world.get(8, 1).unwrap().material, Material::Empty);
+        assert_eq!(
+            p.session.world().get(8, 1).unwrap().material,
+            Material::Empty
+        );
 
         p.clip = Some(vec2(9.0, 3.0));
         p.mouse_button_down_event(MouseButton::Left, 1.0, 1.0);
@@ -425,9 +710,15 @@ mod tests {
         // No release event. Moving back across the window must not draw.
         p.mouse_motion_event(8.0, 1.0);
         assert!(!p.brush.down);
-        assert_eq!(p.world.get(8, 1).unwrap().material, Material::Empty);
+        assert_eq!(
+            p.session.world().get(8, 1).unwrap().material,
+            Material::Empty
+        );
         p.mouse_button_down_event(MouseButton::Left, 7.0, 1.0);
-        assert_eq!(p.world.get(8, 1).unwrap().material, Material::Regolith);
+        assert_eq!(
+            p.session.world().get(8, 1).unwrap().material,
+            Material::Regolith
+        );
     }
 
     #[test]
@@ -449,14 +740,16 @@ mod tests {
 
     #[test]
     fn bars_and_release_break_strokes_and_holding_pours() {
-        let mut world = World::new(9, 3, 42).unwrap();
+        let world = World::new(9, 3, 42).unwrap();
         let view = Viewport::fit(&world, 9.0, 5.0);
         let mut brush = Brush {
             radius: 0,
             ..Brush::default()
         };
         let mut p = Painter {
-            world: &mut world,
+            session: &mut Session::new(|_| World::new(9, 3, 42).unwrap(), 42),
+            tape: &mut Tape::default(),
+            enabled: true,
             brush: &mut brush,
             view,
             dpi: 1.0,
@@ -485,7 +778,8 @@ mod tests {
         p.char_event('2', KeyMods::default(), false);
         p.mouse_button_down_event(MouseButton::Left, 4.0, 0.0);
         assert!(
-            p.world
+            p.session
+                .world()
                 .cells()
                 .iter()
                 .all(|c| c.material == Material::Empty)
@@ -497,14 +791,17 @@ mod tests {
         p.mouse_button_down_event(MouseButton::Left, 8.0, 1.0);
         for x in 0..9 {
             assert_eq!(
-                p.world.get(x, 0).unwrap().material == Material::Regolith,
+                p.session.world().get(x, 0).unwrap().material == Material::Regolith,
                 x % 4 == 0
             );
         }
-        p.world.step();
+        p.session.world_mut().step();
         p.sample(8.0, 1.0);
         for y in 0..=1 {
-            assert_eq!(p.world.get(8, y).unwrap().material, Material::Regolith);
+            assert_eq!(
+                p.session.world().get(8, y).unwrap().material,
+                Material::Regolith
+            );
         }
     }
 
@@ -525,12 +822,188 @@ mod tests {
     #[test]
     fn step_pauses_and_resume_ignores_stall() {
         let mut session = Session::new(scene::chamber, 42);
-        for key in [Some(KeyCode::Period), None, Some(KeyCode::Space)] {
+        for key in [Some(KeyCode::Period), None, Some(KeyCode::P)] {
             assert_eq!(update(&mut session, 1.0, |k| Some(k) == key, false), 0);
             assert_eq!(session.world().tick(), 1);
         }
         assert!(!session.paused());
         update(&mut session, 1.0 / 60.0, |_| false, false);
         assert_eq!(session.world().tick(), 2);
+    }
+    fn frame(session: &Session, held: u16, pressed: u16) -> Frame {
+        Frame {
+            view: Viewport::fit(session.world(), 320., 180.),
+            pointer: (200., 100.),
+            held,
+            pressed,
+            focused: true,
+        }
+    }
+
+    #[test]
+    fn injected_taps_do_not_duplicate_or_remap_physical_keys() {
+        let mut focus = Focus::default();
+        for (code, repeat) in [
+            (KeyCode::A, false),
+            (KeyCode::Unknown, true),
+            (KeyCode::Unknown, false),
+        ] {
+            focus.key_down_event(code, KeyMods::default(), repeat);
+            focus.char_event('P', KeyMods::default(), repeat);
+        }
+        assert_eq!(focus.taps, [KeyCode::P]);
+        assert_eq!(keys(|k| k == KeyCode::Space, |_| false), Input::JUMP);
+    }
+
+    #[test]
+    fn paused_taps_step_but_only_held_keys_resume() {
+        let mut s = Session::arena(42);
+        let mut play = Play::default();
+        for (key, held, pressed) in [
+            (Some(KeyCode::P), 0, 0),
+            (None, 0, Input::NEXT_GUN),
+            (Some(KeyCode::Period), 0, 0),
+            (None, Input::RIGHT, Input::RIGHT | Input::NEXT_OUTFIT),
+            (Some(KeyCode::P), Input::RIGHT, 0),
+            (None, Input::RIGHT, 0),
+        ] {
+            let f = frame(&s, held, pressed);
+            play.update(&mut s, 1. / 60., |k| Some(k) == key, f);
+        }
+        assert_eq!(s.world().tick(), 2);
+        let p = s.game().characters()[0];
+        assert_eq!(
+            (p.loadout.ranged, p.loadout.outfit, p.input.held),
+            (1, 0, Input::RIGHT)
+        );
+    }
+
+    #[test]
+    fn multi_tick_frame_reaims_and_consumes_taps_once() {
+        let mut s = Session::arena(42);
+        let mut play = Play::default();
+        let f = frame(&s, Input::JUMP, Input::JUMP);
+        play.update(&mut s, 0., |_| false, f);
+        let f = frame(&s, 0, 0);
+        play.update(&mut s, 3. / 60., |_| false, f);
+        let mut expected = game::Game::arena(42);
+        for held in [Input::JUMP, 0, 0] {
+            let (x, y) = expected.characters()[0].centre();
+            expected.step(Input {
+                held,
+                aim: ((200 - x / game::CELL) as i16, (100 - y / game::CELL) as i16),
+            });
+        }
+        assert_eq!(s.game().digest(), expected.digest());
+    }
+
+    #[test]
+    fn loss_and_return_between_frames_and_resets_release_controls() {
+        let mut focus = Focus::default();
+        focus.window_minimized_event();
+        focus.window_restored_event();
+        for key in [None, Some(KeyCode::R), Some(KeyCode::N)] {
+            let mut s = Session::arena(42);
+            let mut play = Play::default();
+            play.controls
+                .frame(Input::RIGHT, Input::JUMP | Input::RIGHT, true);
+            let mut f = frame(&s, Input::RIGHT, 0);
+            f.focused = focus.active();
+            play.update(&mut s, 0., |k| Some(k) == key, f);
+            assert_eq!((play.controls.pending, play.controls.held), (0, 0));
+            assert_eq!(
+                s.world().seed(),
+                if key == Some(KeyCode::N) { 43 } else { 42 }
+            );
+        }
+    }
+
+    #[test]
+    fn paint_toggle_cancels_both_mouse_actions_and_drag() {
+        let mut play = Play::default();
+        let mut brush = Brush::default();
+        let buttons = keys(|_| false, |_| true);
+        assert_eq!(buttons, Input::FIRE | Input::BLADE);
+        play.controls.frame(buttons, buttons, true);
+        assert!(!play.mouse_attacks(&mut brush, true));
+        assert!(!play.mouse_attacks(&mut brush, false));
+        assert_eq!((play.controls.pending, play.controls.held), (0, 0));
+        brush.down = true;
+        brush.last = Some((1, 1));
+        assert!(!play.mouse_attacks(&mut brush, true));
+        assert!(!brush.down && brush.last.is_none());
+        assert!(play.mouse_attacks(&mut brush, false));
+    }
+
+    #[test]
+    fn recording_stops_before_paint_and_replay_ignores_live_input() {
+        let path = std::env::temp_dir().join(format!("viewer-{}-paint.rec", std::process::id()));
+        let path = path.to_str().unwrap();
+        let mut options = Options::parse(["--record", path]).unwrap();
+        let mut play = Play {
+            tape: Tape::open(&mut options).unwrap(),
+            ..Play::default()
+        };
+        let mut s = Session::arena(42);
+        let f = frame(&s, Input::RIGHT, Input::RIGHT);
+        play.update(&mut s, 2. / 60., |_| false, f);
+        let digest = s.game().digest();
+        let view = frame(&s, 0, 0).view;
+        let mut painter = Painter {
+            session: &mut s,
+            tape: &mut play.tape,
+            brush: &mut Brush::default(),
+            enabled: true,
+            view,
+            dpi: 1.,
+            units: 1.,
+            clip: None,
+        };
+        painter.mouse_button_down_event(MouseButton::Left, 40., 50.);
+        assert_ne!(s.game().digest(), digest);
+        assert_eq!(play.tape.status, "Saved (paint)");
+        let mut duplicate = Tape::open(&mut options).unwrap();
+        duplicate.input(Input::default());
+        duplicate.stop(s.game(), "reset");
+        assert!(duplicate.failed);
+        let mut options = Options::parse(["--replay", path]).unwrap();
+        for mismatch in [false, true] {
+            if mismatch {
+                std::fs::write(format!("{path}.digest"), "tick=2 digest=0000000000000000\n")
+                    .unwrap();
+            }
+            let mut replay = Play {
+                tape: Tape::open(&mut options).unwrap(),
+                ..Play::default()
+            };
+            let mut s = Session::arena(42);
+            for key in [KeyCode::Period, KeyCode::P, KeyCode::N, KeyCode::R] {
+                let f = frame(&s, Input::LEFT, Input::LEFT);
+                replay.update(&mut s, 4. / 60., |k| k == key, f);
+                if key == KeyCode::Period {
+                    assert_eq!(s.world().tick(), 1);
+                }
+            }
+            assert!(replay.tape.finished());
+            assert_eq!(replay.tape.failed, mismatch);
+            assert_eq!(s.game().digest(), digest);
+        }
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_file(format!("{path}.digest")).unwrap();
+    }
+
+    #[test]
+    fn benchmark_follows_fixed_recording() {
+        let rec =
+            game::record::Recording::decode(include_str!("../../game/tests/fixtures/movement.rec"))
+                .unwrap();
+        let mut tick = 0;
+        for (n, input) in rec.runs {
+            for _ in 0..n {
+                assert_eq!(scripted(tick), input);
+                tick += 1;
+            }
+        }
+        assert_eq!(tick, 737);
     }
 }

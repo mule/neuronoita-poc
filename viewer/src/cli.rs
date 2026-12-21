@@ -1,6 +1,17 @@
+use game::{
+    Game, Input,
+    record::{MAX_TICKS, Recording, Scene},
+};
+use std::{
+    fs::File,
+    io::{self, Read, Write},
+};
+
 pub struct Options {
     pub seed: u64,
-    pub stress: bool,
+    pub scene: Scene,
+    pub record: Option<String>,
+    pub replay: Option<String>,
     pub frames: Option<usize>,
 }
 
@@ -8,18 +19,28 @@ impl Options {
     pub fn parse<'a>(args: impl IntoIterator<Item = &'a str>) -> Option<Self> {
         let mut options = Self {
             seed: 42,
-            stress: false,
+            scene: Scene::Arena,
+            record: None,
+            replay: None,
             frames: None,
         };
+        let mut explicit = false;
         let mut args = args.into_iter();
         while let Some(flag) = args.next() {
             let value = args.next()?;
+            if value.is_empty() || value.starts_with("--") {
+                return None;
+            }
+            explicit |= matches!(flag, "--scene" | "--seed");
             match flag {
+                "--record" if options.record.is_none() => options.record = Some(value.into()),
+                "--replay" if options.replay.is_none() => options.replay = Some(value.into()),
                 "--seed" => options.seed = value.parse().ok()?,
                 "--scene" => {
-                    options.stress = match value {
-                        "chamber" => false,
-                        "stress" => true,
+                    options.scene = match value {
+                        "arena" => Scene::Arena,
+                        "chamber" => Scene::Chamber,
+                        "stress" => Scene::Stress,
                         _ => return None,
                     }
                 }
@@ -29,7 +50,137 @@ impl Options {
                 _ => return None,
             }
         }
+        if options.replay.is_some() && (explicit || options.record.is_some())
+            || options.frames.is_some() && options.record.is_some()
+        {
+            return None;
+        }
         Some(options)
+    }
+}
+
+#[derive(Default)]
+pub struct Tape {
+    recording: Option<(String, Recording)>,
+    playback: Option<std::vec::IntoIter<Input>>,
+    expected: Option<String>,
+    pub status: String,
+    pub failed: bool,
+}
+
+fn checkpoint(game: &Game) -> String {
+    format!("tick={} digest={:016x}", game.world().tick(), game.digest())
+}
+
+fn read(path: &str) -> io::Result<String> {
+    let mut text = String::new();
+    File::open(path)?
+        .take(8 * 1024 * 1024 + 1)
+        .read_to_string(&mut text)?;
+    Ok(text)
+}
+
+impl Tape {
+    pub fn open(options: &mut Options) -> Result<Self, String> {
+        let mut tape = Self::default();
+        if let Some(path) = &options.replay {
+            let text = read(path).map_err(|e| format!("{path}: {e}"))?;
+            let recording = Recording::decode(&text)?;
+            options.scene = recording.scene;
+            options.seed = recording.seed;
+            tape.playback = Some(
+                recording
+                    .runs
+                    .into_iter()
+                    .flat_map(|(n, input)| std::iter::repeat_n(input, n as usize))
+                    .collect::<Vec<_>>()
+                    .into_iter(),
+            );
+            tape.expected = match read(&format!("{path}.digest")) {
+                Ok(log) => Some(log.lines().last().unwrap_or_default().into()),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+                Err(e) => return Err(format!("{path}.digest: {e}")),
+            };
+            tape.status = "Replay".into();
+        }
+        if let Some(path) = &options.record {
+            tape.recording = Some((
+                path.clone(),
+                Recording {
+                    scene: options.scene,
+                    seed: options.seed,
+                    runs: vec![],
+                },
+            ));
+            tape.status = "Record ready".into();
+        }
+        Ok(tape)
+    }
+    pub fn replaying(&self) -> bool {
+        self.playback.is_some()
+    }
+    pub fn finished(&self) -> bool {
+        self.playback.as_ref().is_some_and(|it| it.len() == 0)
+    }
+
+    pub fn input(&mut self, live: Input) -> Input {
+        if let Some(inputs) = &mut self.playback {
+            return inputs.next().expect("checked replay length");
+        }
+        if let Some((_, rec)) = &mut self.recording {
+            if rec.runs.is_empty() {
+                self.status = "Recording".into();
+            }
+            rec.push(live);
+        }
+        live
+    }
+    pub fn after_tick(&mut self, game: &Game) {
+        if self.finished() {
+            let actual = checkpoint(game);
+            self.status = match &self.expected {
+                Some(expected) if *expected != actual => {
+                    self.failed = true;
+                    eprintln!("Replay differs: expected {expected}, actual {actual}");
+                    "Replay differs".into()
+                }
+                Some(_) => "Replay matched".into(),
+                None => "Replay ended (unchecked)".into(),
+            };
+            println!("{} {actual}", self.status);
+        }
+        if game.world().tick() == MAX_TICKS {
+            self.stop(game, "limit");
+        }
+    }
+    pub fn stop(&mut self, game: &Game, reason: &str) {
+        let Some((path, rec)) = self.recording.take() else {
+            return;
+        };
+        if rec.runs.is_empty() {
+            self.status = format!("No ticks ({reason})");
+            return;
+        }
+        let last = checkpoint(game);
+        let save = || -> io::Result<()> {
+            let mut file = File::create_new(&path)?;
+            file.write_all(rec.encode().as_bytes())?;
+            file.sync_all()?;
+            let mut log = File::create_new(format!("{path}.digest"))?;
+            writeln!(log, "{last}")?;
+            log.sync_all()
+        };
+        match save() {
+            Ok(()) => {
+                self.status = format!("Saved ({reason})");
+                println!("{} {last}", self.status);
+            }
+            Err(e) => {
+                self.failed = true;
+                self.status = "Save failed".into();
+                eprintln!("Save failed for {path} or its .digest: {e}");
+            }
+        }
     }
 }
 
@@ -38,11 +189,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn stop_exactly_at_decoder_limit() {
+        let path = std::env::temp_dir().join(format!("viewer-{}-limit.rec", std::process::id()));
+        let mut options = Options::parse(["--record", path.to_str().unwrap()]).unwrap();
+        let mut tape = Tape::open(&mut options).unwrap();
+        let mut game = Game::without_player(sim::World::new(1, 1, 42).unwrap());
+        for _ in 0..=MAX_TICKS {
+            game.step(tape.input(Input::default()));
+            tape.after_tick(&game);
+        }
+        assert_eq!(tape.status, "Saved (limit)");
+        let saved = Recording::decode(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved.runs, [(MAX_TICKS, Input::default())]);
+        std::fs::remove_file(path.with_extension("rec.digest")).unwrap();
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn defaults_and_overrides() {
         let defaults = Options::parse([]).unwrap();
         assert_eq!(
-            (defaults.seed, defaults.stress, defaults.frames),
-            (42, false, None)
+            (defaults.seed, defaults.scene, defaults.frames),
+            (42, Scene::Arena, None)
         );
         let options = Options::parse([
             "--scene",
@@ -54,10 +222,13 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(
-            (options.seed, options.stress, options.frames),
-            (u64::MAX, true, Some(720))
+            (options.seed, options.scene, options.frames),
+            (u64::MAX, Scene::Stress, Some(720))
         );
-        assert!(!Options::parse(["--scene", "chamber"]).unwrap().stress);
+        assert_eq!(
+            Options::parse(["--scene", "chamber"]).unwrap().scene,
+            Scene::Chamber
+        );
     }
 
     #[test]
@@ -69,6 +240,9 @@ mod tests {
             &["--scene", "unknown"],
             &["--frames", "0"],
             &["--frames", "1.5"],
+            &["--record", "a", "--replay", "b"],
+            &["--seed", "3", "--replay", "b"],
+            &["--record", ""],
             &["--bad", "42"],
         ] {
             assert!(Options::parse(args.iter().copied()).is_none(), "{args:?}");
