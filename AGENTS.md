@@ -4,7 +4,7 @@ This is the shared guide for Codex, Claude Code, Gemini CLI and Copilot. Read [R
 
 ## Pick up one task
 
-1. Read [STATUS.md](STATUS.md), then check [the epic](https://github.com/mule/neuronoita-poc/issues/1), native blockers and existing PRs. GitHub is authoritative for live task state. Base implementation on the merged prerequisites.
+1. Read [STATUS.md](STATUS.md) and the [viewer contract](docs/epic-2.md), then check [Epic 2](https://github.com/mule/neuronoita-poc/issues/12), native blockers and existing PRs. GitHub is authoritative for live task state. Base implementation on the merged prerequisites.
 2. Use a separate branch or worktree per issue, for example `agent/4-regolith`. Inspect `git status -sb` before editing. Preserve unrelated work.
 3. Stay within the issue's owned paths. If a shared interface must change, document the proposed signature and affected tasks on the epic before dependent work proceeds. Keep common module wiring with #3 for Epic 1. For Epic 2, #13 wires the viewer modules. #14 owns frame.rs, #15 owns clock.rs and session.rs, #16 connects the window and #17 adds brush.rs behavior and mouse input. Only viewer/src/main.rs may use macroquad.
 4. Add a small failing example for new behavior, implement it, then run focused and full checks. Use fixed seeds. Keep tests independent of display, network and wall-clock timing.
@@ -26,6 +26,6 @@ The normal dependency tree must contain only `sim`. Keep Cargo.lock tracked. Avo
 
 ## Handoff
 
-At each phase change, the integrating agent updates [STATUS.md](STATUS.md) with the date, verified results, blockers and next action. For Epic 1, the owners of #2, #3 and #9 handle these updates in their PRs. Parallel agents on #4–#8 report progress in their issues and PRs to avoid conflicting edits.
+At each phase change in [Epic 2](https://github.com/mule/neuronoita-poc/issues/12), the integrating agent updates [STATUS.md](STATUS.md) with the date, verified results against the [viewer contract](docs/epic-2.md), blockers and next action. The owners of #13, #16 and #17 handle these updates in their PRs. Parallel agents on #14, #15 and #18 report progress in their issues and PRs and leave STATUS.md unchanged.
 
 Use the PR template. Link one closing issue, list the commands actually run and note any skipped platforms. For a divergence, include dimensions, seed, first failing tick and expected versus actual state. Keep generated binaries and local agent settings out of commits. Update this guide when commands or ownership rules change.

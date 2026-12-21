@@ -7,7 +7,9 @@ use sim::World;
 pub enum Control {
     TogglePause,
     Step,
+    /// R rebuilds with the same seed and keeps the paused state.
     Reset,
+    /// N rebuilds with the next seed and keeps the paused state.
     NextSeed,
 }
 

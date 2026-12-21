@@ -51,7 +51,7 @@ Measured on 2026-12-21 on an AMD Ryzen 5 3600, Windows 11 Pro Insider Preview, R
 | Quiet | 1.532 ms | 2.181 ms |
 | Active | 3.085 ms | 4.394 ms |
 
-Both [scenes](../sim/examples/baseline.rs) use seed 42 and an alloy floor.
+The [quiet scene](../sim/examples/baseline.rs) and [active scene](../sim/src/scene.rs) both use seed 42 and an alloy floor.
 
 - Quiet has 72 full rows of coolant over 72 full rows of dust. All cells remain unchanged.
 - Active fills the 287 rows above the floor in row order. Starting at 42, advance a wrapping u64 state by multiplying by 6364136223846793005 and adding 1 per cell. The high four bits select alloy (0–2), dust (3–4), coolant (5–6), acid (7–8), plasma (9), steam (10) or empty (11–15). Both gases start with life 200. Every step has blocked dust moving diagonally, acid consuming alloy and steam present.
