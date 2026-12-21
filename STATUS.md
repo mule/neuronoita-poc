@@ -12,6 +12,6 @@ Last updated 2026-12-21 · [Epic 2](https://github.com/mule/neuronoita-poc/issue
 
 ## Verification and limits
 
-- Windows with Rust 1.95 passed formatting, Clippy, both viewer builds, 64 workspace tests and the separate baseline test. Seed 42 still gives `e21a9531ecc60cbd` at tick 600. The normal dependency tree contains only sim.
-- On Windows, simulated drags poured regolith and scrolling changed the radius. Both scenes passed framebuffer checks. The E2.5 stress run met all four thresholds, though a separate run with framebuffer capture missed two. See the [earlier measurements and follow-up](docs/viewer.md#windows-measurements-2026-12-21) for variation on the virtual display.
+- Windows with Rust 1.95 passed formatting, Clippy, both viewer builds, 65 workspace tests and the separate baseline test. Seed 42 still gives `e21a9531ecc60cbd` at tick 600. The normal dependency tree contains only sim.
+- On Windows, simulated drags poured regolith and scrolling changed the radius. Both scenes passed framebuffer checks. Timing still varies between runs on the [virtual display](docs/viewer.md#windows-measurements-2026-12-21). In the [PR 24 review](https://github.com/mule/neuronoita-poc/pull/24#pullrequestreview-6440286348), 11 of 12 plain stress runs met all four targets. The other missed both frame interval targets.
 - Ubuntu under WSL drew 120 frames in Xvfb. The smoke step rejected an abort, a 60-second timeout and a blank framebuffer. See GitHub for hosted CI and merge status.

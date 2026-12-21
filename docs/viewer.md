@@ -20,7 +20,9 @@ On Ubuntu, install the runtime libraries with `sudo apt-get install libgl1 libgl
 | Left mouse button | Hold to pour or drag to paint, even while paused |
 | Esc | Quit |
 
-The header shows the selected material and radius. The circle previews the brush. Radius 0 paints one cell. Each stroke replaces everything under it, including alloy. Release the button or move outside the image to end a stroke. To set up a reaction, pause, paint coolant just above plasma and press period to step.
+Use the number row or keypad to select a material. The header shows the selected material and radius. The circle previews the brush. Radius 0 paints one cell. Each stroke replaces everything under it, including alloy. Release the button or move outside the image to end a stroke. On Windows, reaching the outermost pixel of the window’s drawing area also ends the drag. Press again to resume painting.
+
+To set up a reaction, pause, paint coolant just above plasma and press period to step.
 
 The default scene is the 180×100 chamber. Use `--scene stress` for the busy 512×288 grid. The seed is an unsigned 64-bit integer and defaults to 42.
 
