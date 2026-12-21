@@ -1,5 +1,5 @@
 //! E2.3 (#15) implements controls and world advancement.
-use crate::clock::Ticks;
+use crate::clock::{Clock, Ticks};
 use sim::World;
 
 /// One keyboard action, applied before frame advancement.
@@ -15,38 +15,153 @@ pub enum Control {
 
 /// Owns the world, scene constructor, pause state and clock.
 pub struct Session {
-    _private: (),
+    world: World,
+    scene: fn(u64) -> World,
+    paused: bool,
+    clock: Clock,
 }
 
 impl Session {
     /// Start running at tick zero using chamber or stress as the constructor.
-    pub fn new(_scene: fn(u64) -> World, _seed: u64) -> Self {
-        todo!("E2.3")
+    pub fn new(scene: fn(u64) -> World, seed: u64) -> Self {
+        Self {
+            world: scene(seed),
+            scene,
+            paused: false,
+            clock: Clock::default(),
+        }
     }
 
     /// Read the current world for rendering and status.
     pub fn world(&self) -> &World {
-        todo!("E2.3")
+        &self.world
     }
 
     /// Allow painting between ticks, even while paused.
     pub fn world_mut(&mut self) -> &mut World {
-        todo!("E2.3")
+        &mut self.world
     }
 
     /// Report whether automatic ticking is suspended.
     pub fn paused(&self) -> bool {
-        todo!("E2.3")
+        self.paused
     }
 
     /// Apply immediately. Step pauses and runs one tick here.
-    pub fn control(&mut self, _action: Control) {
-        todo!("E2.3")
+    pub fn control(&mut self, action: Control) {
+        match action {
+            Control::TogglePause => self.paused = !self.paused,
+            Control::Step => {
+                self.paused = true;
+                self.world.step();
+            }
+            Control::Reset | Control::NextSeed => {
+                let mut seed = self.world.seed();
+                if action == Control::NextSeed {
+                    seed = seed.wrapping_add(1);
+                }
+                self.world = (self.scene)(seed);
+                self.clock = Clock::default();
+            }
+        }
     }
 
     /// Run scheduled ticks for elapsed seconds, ignoring paused time.
     /// Counts exclude manual steps already applied by control.
-    pub fn advance(&mut self, _seconds: f64) -> Ticks {
-        todo!("E2.3")
+    pub fn advance(&mut self, seconds: f64) -> Ticks {
+        if self.paused {
+            return Ticks {
+                run: 0,
+                discarded: 0,
+            };
+        }
+        let ticks = self.clock.advance(seconds);
+        for _ in 0..ticks.run {
+            self.world.step();
+        }
+        ticks
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sim::{digest, scene};
+
+    #[test]
+    fn pause_ignores_elapsed_time_and_step_is_immediate() {
+        let mut session = Session::new(scene::chamber, 42);
+        assert!(!session.paused());
+        session.advance(1.0 / 120.0);
+        session.control(Control::TogglePause);
+        assert_eq!(
+            session.advance(2.0),
+            Ticks {
+                run: 0,
+                discarded: 0
+            }
+        );
+        assert_eq!(session.world().tick(), 0);
+        session.control(Control::TogglePause);
+        assert_eq!(session.advance(1.0 / 120.0).run, 1);
+        for tick in [2, 3] {
+            session.control(Control::Step);
+            assert!(session.paused());
+            assert_eq!(session.world().tick(), tick);
+            assert_eq!(
+                session.advance(2.0),
+                Ticks {
+                    run: 0,
+                    discarded: 0
+                }
+            );
+        }
+        session.control(Control::TogglePause);
+        assert_eq!(session.advance(0.0).run, 0);
+        assert_eq!(session.world().tick(), 3);
+    }
+
+    #[test]
+    fn rebuilds_restore_tick_zero_and_preserve_pause() {
+        for paused in [false, true] {
+            let mut session = Session::new(scene::chamber, u64::MAX);
+            let initial = digest(session.world());
+            session.advance(1.5 / 60.0);
+            if paused {
+                session.control(Control::TogglePause);
+            }
+            session.control(Control::Reset);
+            assert_eq!(session.paused(), paused);
+            assert_eq!(digest(session.world()), initial);
+            if !paused {
+                assert_eq!(session.advance(0.5 / 60.0).run, 0);
+            }
+            session.control(Control::NextSeed);
+            assert_eq!(session.paused(), paused);
+            assert_eq!(digest(session.world()), digest(&scene::chamber(0)));
+        }
+    }
+
+    #[test]
+    fn next_seed_rebuilds_the_selected_scene_after_paused_edits() {
+        let mut session = Session::new(scene::stress, 42);
+        session.control(Control::TogglePause);
+        let cell = sim::Cell::new(sim::Material::Steam);
+        session.world_mut().set(0, 0, cell).unwrap();
+        assert_eq!(session.world().get(0, 0), Some(cell));
+        session.control(Control::NextSeed);
+        assert_eq!(digest(session.world()), digest(&scene::stress(43)));
+    }
+
+    #[test]
+    fn chamber_matches_headless_replay() {
+        for fps in [30, 144] {
+            let mut session = Session::new(scene::chamber, 42);
+            for _ in 0..10 * fps {
+                session.advance(1.0 / f64::from(fps));
+            }
+            assert_eq!(session.world().tick(), 600);
+            assert_eq!(digest(session.world()), 0xe21a9531ecc60cbd);
+        }
     }
 }
