@@ -1,10 +1,8 @@
 #[path = "../examples/support/cli.rs"]
 mod cli;
-#[path = "../examples/support/mod.rs"]
-mod support;
 
 use sim::{Cell, Material::*, World};
-use support::{chamber, digest};
+use sim::{digest, scene::chamber};
 
 #[test]
 fn chamber_matches_browser_geometry() {

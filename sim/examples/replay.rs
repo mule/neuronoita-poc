@@ -1,6 +1,5 @@
 #[path = "support/cli.rs"]
 mod cli;
-mod support;
 
 fn main() -> std::process::ExitCode {
     let args: Vec<_> = std::env::args().skip(1).collect();
@@ -11,14 +10,14 @@ fn main() -> std::process::ExitCode {
             return std::process::ExitCode::from(2);
         }
     };
-    let mut world = support::chamber(seed);
+    let mut world = sim::scene::chamber(seed);
     for tick in cli::checkpoints(last) {
         while world.tick() < tick {
             world.step();
         }
         println!(
             "tick={tick} digest={:016x} counts={:?}",
-            support::digest(&world),
+            sim::digest(&world),
             cli::counts(&world)
         );
     }

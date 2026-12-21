@@ -1,17 +1,16 @@
 # NeuroNoita project status
 
-Last updated 2026-12-21 · [Epic 1](https://github.com/mule/neuronoita-poc/issues/1) · [Live milestone](https://github.com/mule/neuronoita-poc/milestone/1)
+Last updated 2026-12-21 · [Epic 2](https://github.com/mule/neuronoita-poc/issues/12) · [Viewer contract](docs/epic-2.md)
 
-**Next up — review the headless simulation and its Windows/Linux CI results.** Check the [baseline](docs/baseline.md) before changing any material rule.
+**Next up** — Once #13 merges, #14 (pixels and layout), #15 (timing and controls) and #18 (Epic 1 cleanup) can proceed independently. The working window (#16) needs #14 and #15. Painting (#17) follows #16.
 
 ## Implemented
 
-- Rust workspace, eight-byte cells, deterministic two-pass grid and headless CI (#2–#3).
-- Dust, liquid and gas movement, quenching, corrosion and expiry (#4–#7).
-- Seeded chamber, replay CLI, per-tick regression fixture and CPU benchmarks (#8–#9).
+- Epic 1 (#2–#9) provides the deterministic headless chamber, replay fixtures and [CPU baseline](docs/baseline.md).
+- E2.1 (#13) shares both seeded scenes and the digest through `sim`, adds a macroquad viewer entry point and declares the four viewer interfaces. Their operations still panic until implemented.
 
 ## Verification and limits
 
-- Windows desktop passed formatting, Clippy and 34 tests including seeds 42 and 7 through tick 600. The separate benchmark test verified both workloads across all 120 steps. See the [README](README.md) for commands.
-- Use GitHub for live PR checks and merge status. No mobile measurements yet.
-- The Rust prototype has no window. The [research sandbox](research/neuronoita-initial-research.html) is a separate browser sketch. Rendering, chunking and gameplay remain future work.
+- Windows with Rust 1.95 passed formatting, Clippy, the viewer build, 34 workspace tests and the separate baseline test. Both replay fixtures are unchanged. Seed 42 still gives `e21a9531ecc60cbd` at tick 600.
+- The CI dependency check rejected a temporary normal dependency locally. See GitHub for Windows and Linux CI results and merge status.
+- No desktop window trial or viewer timings yet. The [research sandbox](research/neuronoita-initial-research.html) remains a separate browser sketch.

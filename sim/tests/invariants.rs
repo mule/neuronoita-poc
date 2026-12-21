@@ -1,10 +1,7 @@
 use sim::{Cell, Material::*, World};
 
-#[path = "../examples/support/mod.rs"]
-mod support;
-
 fn replay(seed: u64) -> impl Iterator<Item = String> {
-    let mut world = support::chamber(seed);
+    let mut world = sim::scene::chamber(seed);
     (0..=600).map(move |tick| {
         if tick != 0 {
             world.step();
@@ -12,7 +9,7 @@ fn replay(seed: u64) -> impl Iterator<Item = String> {
         if seed == 7 && tick == 60 {
             assert_eq!(counts(&world)[Steam as usize], 2);
         }
-        format!("{tick} {:016x}", support::digest(&world))
+        format!("{tick} {:016x}", sim::digest(&world))
     })
 }
 
