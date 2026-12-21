@@ -1,0 +1,14 @@
+[package]
+name = "game"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+[dependencies]
+sim = { path = "../sim" }
+
+# Build a test harness in workspace tests to avoid sharing sim's replay output.
+[[example]]
+name = "replay"
+test = true

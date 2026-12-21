@@ -111,6 +111,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "game"
+version = "0.1.0"
+dependencies = [
+ "sim",
+]
+
+[[package]]
 name = "glam"
 version = "0.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -279,6 +286,7 @@ dependencies = [
 name = "viewer"
 version = "0.1.0"
 dependencies = [
+ "game",
  "macroquad",
  "sim",
 ]
