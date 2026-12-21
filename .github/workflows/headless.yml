@@ -43,6 +43,8 @@ jobs:
       - run: cargo +stable clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo +stable test --workspace --locked
       - run: cargo +stable run --release --locked -p sim --example replay -- --seed 42 --ticks 600
+      - name: Compare arena movement checkpoints
+        run: cargo +stable run --release --locked -p game --example game-replay -- game/tests/fixtures/movement.rec.digest game/tests/fixtures/movement.rec
       - name: Draw 120 frames on Linux
         if: runner.os == 'Linux'
         shell: bash
@@ -52,6 +54,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y xvfb xauth libgl1 libgl1-mesa-dri libxi6 libxkbcommon0
           cargo +stable build --release -p viewer --locked
-          timeout 60 xvfb-run -a -s "-screen 0 1280x800x24" ./target/release/viewer --frames 120 | tee viewer.log
-          grep -Fx 'Chamber visible at frame 120' viewer.log
-          grep -Fx 'Frames: 120 (120 measured)' viewer.log
+          for scene in Arena Chamber; do
+            timeout 60 xvfb-run -a -s "-screen 0 1280x800x24" ./target/release/viewer --scene "${scene,,}" --frames 120 | tee viewer.log
+            grep -Fx "$scene visible at frame 120" viewer.log
+            grep -Fx 'Frames: 120 (120 measured)' viewer.log
+          done
