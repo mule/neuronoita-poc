@@ -57,10 +57,8 @@ On 2026-12-21 the owner opened the E2.4 window on this Windows PC, streamed thro
 
 ## Owner trial
 
-- Falling dust
-- Spreading liquid
-- Coolant on plasma
-- Acid on alloy
-- What feels right
-- What feels wrong
-- Recommended next epic
+On 2026-12-21 the owner tried painting on this Windows PC. Their full verdict was “feels ok, lets try adding a player next”.
+
+The owner reported nothing wrong and gave no separate comments on falling dust, spreading liquid, coolant on plasma, acid on alloy or the Windows edge stop.
+
+**Recommended next epic** — A player character. The owner wants a cyberpunk character distinct from Noita’s, with a jetpack and a weapon instead of a wand. They want both a melee weapon attack, such as a sword strike, and a kick, with more elaborate melee and interaction options than Noita offers.
