@@ -157,10 +157,9 @@ async fn run(options: Options) {
         if options.frames == Some(frame) && std::env::var_os("VIEWER_CHECK_IMAGE").is_some() {
             // Read the actual framebuffer. Bars and status alone cannot pass.
             let screen = get_screen_data();
-            let pixels = screen.bytes.chunks_exact(4);
+            let (pixels, _) = screen.bytes.as_chunks::<4>();
             assert!(
-                pixels.clone().any(|p| p[2] > 200 && p[0] < 40)
-                    && pixels.clone().any(|p| p[2] < 50),
+                pixels.iter().any(|p| p[2] > 200 && p[0] < 40) && pixels.iter().any(|p| p[2] < 50),
                 "blank chamber"
             );
             println!("Chamber visible at frame {frame}");
