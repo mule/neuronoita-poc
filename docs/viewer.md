@@ -1,0 +1,44 @@
+# Desktop viewer
+
+Run from the repository root with stable Rust, a native linker and a desktop display.
+
+```sh
+cargo run --release -p viewer --locked -- --seed 42
+```
+
+On Ubuntu, install the runtime libraries with `sudo apt-get install libgl1 libgl1-mesa-dri libxi6 libxkbcommon0`. The window tries X11 first and falls back to Wayland. Resize it to fit the chamber. The bars preserve square cells and the header shows run state, seed, tick and FPS.
+
+| Key | Action |
+| --- | --- |
+| Space | Pause or resume without catching up |
+| Period (`.`) | Pause and advance one tick per press |
+| R | Restart with the same seed, keeping the pause state |
+| N | Restart with the next seed, keeping the pause state |
+| Esc | Quit |
+
+The default scene is the 180×100 chamber. Use `--scene stress` for the busy 512×288 grid. The seed is an unsigned 64-bit integer and defaults to 42. Painting comes in [#17](https://github.com/mule/neuronoita-poc/issues/17).
+
+The viewer requests vsync and schedules 60 ticks per second. A frame within 0.5 ms of 1/60 second counts as exactly one tick. At steady rates between about 58 and 62 Hz the simulation therefore follows the display, at most about 3% off and 0.1% slow at 59.94 Hz. After a stall it runs at most four scheduled ticks and drops any remaining whole ticks.
+
+## Measuring a run
+
+```sh
+cargo run --release -p viewer --locked -- --scene stress --frames 720
+```
+
+`--frames` takes a positive frame count and exits after reporting timings. Runs longer than 120 frames skip the first 120 samples. Shorter runs and the 120-frame smoke test report all samples. In a bounded stress run the viewer rebuilds the scene every 120 ticks with the same seed. A frame crossing that boundary replays the excess ticks on the fresh scene.
+
+CPU timing covers controls, ticks, any rebuild and RGBA conversion. It stops before texture upload. Frame intervals include upload, drawing and the wait for the next frame. Both p95 values use nearest rank.
+
+### Windows measurements, 2026-12-21
+
+[Reference desktop](baseline.md), Ryzen 5 3600, Windows 11 Pro Insider Preview, Rust 1.95.0 x86_64 MSVC. Windows reported 1920×1080 at **240 Hz** on the active Sunshine virtual display. The viewer used a 1080×636 window. Each release run above used seed 42 and measured 600 frames after warm-up.
+
+| Measure | [60 Hz target](epic-2.md#performance-target) | Run 1 | Run 2 |
+| --- | ---: | ---: | ---: |
+| Ticks and colour conversion p95 | ≤ 8.3 ms | 5.854 ms | 5.856 ms |
+| Frame interval p95 | ≤ 18 ms | 30.033 ms | 29.875 ms |
+| Frames over 25 ms | ≤ 1% | 52/600 (8.667%) | 55/600 (9.167%) |
+| Discarded ticks | 0 | 0 | 0 |
+
+Both runs missed the frame interval and long-frame thresholds. The 60 Hz trial remains open. Repeat on a 60 Hz display and agree on the next step before #17. The owner’s Windows check and a Linux desktop trial also remain open.

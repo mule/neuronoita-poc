@@ -6,6 +6,7 @@ See [STATUS.md](STATUS.md) for current progress and the next task. To try the br
 
 ## Start here
 
+- [Desktop viewer](docs/viewer.md) covers controls, Linux setup and performance. Run `cargo run --release -p viewer --locked -- --seed 42` to watch the chamber.
 - [Epic 1 on GitHub](https://github.com/mule/neuronoita-poc/issues/1) tracks the headless prototype.
 - [Simulation contract and work breakdown](docs/epic-1.md) defines the first reproducible chamber.
 - [Agent guide](AGENTS.md) covers ownership, checks and handoffs.
