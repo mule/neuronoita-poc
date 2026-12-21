@@ -54,6 +54,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn nonpositive_and_nan_frames_leave_the_fraction_alone() {
+        for seconds in [-1.0 / 120.0, 0.0, f64::NAN] {
+            let mut clock = Clock::default();
+            assert_eq!(clock.advance(1.0 / 120.0).run, 0);
+            assert_eq!(clock.advance(seconds).run, 0);
+            assert_eq!(clock.advance(1.0 / 120.0).run, 1);
+        }
+    }
+
+    #[test]
+    fn clock_recovers_after_infinite_or_huge_frames() {
+        for seconds in [f64::INFINITY, f64::MAX] {
+            let mut clock = Clock::default();
+            assert_eq!(clock.advance(seconds).run, 4);
+            // Use an unsnapped frame so the clock must read its stored fraction.
+            assert_eq!(clock.advance(1.0 / 30.0).run, 2);
+        }
+    }
+
+    #[test]
+    fn snapped_frame_preserves_the_fraction() {
+        let mut clock = Clock::default();
+        assert_eq!(clock.advance(1.0 / 120.0).run, 0);
+        assert_eq!(clock.advance(1.0 / 60.0 + 0.0003).run, 1);
+        assert_eq!(clock.advance(1.0 / 120.0).run, 1);
+    }
+
+    #[test]
     fn refresh_rates_keep_sixty_ticks_each_second() {
         for fps in [30, 60, 75, 120, 144, 165, 240] {
             let mut clock = Clock::default();

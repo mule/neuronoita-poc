@@ -89,6 +89,59 @@ mod tests {
     use sim::{digest, scene};
 
     #[test]
+    fn paused_frames_cannot_contribute_a_fraction_on_resume() {
+        let mut session = Session::new(scene::chamber, 42);
+        session.control(Control::TogglePause);
+        session.advance(2.0 + 1.0 / 120.0);
+        session.control(Control::TogglePause);
+        assert_eq!(session.advance(1.0 / 120.0).run, 0);
+    }
+
+    #[test]
+    fn step_preserves_the_running_fraction() {
+        let mut session = Session::new(scene::chamber, 42);
+        session.advance(1.0 / 120.0);
+        session.control(Control::Step);
+        session.control(Control::TogglePause);
+        assert_eq!(session.advance(1.0 / 120.0).run, 1);
+        assert_eq!(session.world().tick(), 2);
+    }
+
+    #[test]
+    fn next_seed_clears_the_running_fraction() {
+        let mut session = Session::new(scene::chamber, 42);
+        session.advance(1.0 / 120.0);
+        session.control(Control::NextSeed);
+        assert_eq!(session.advance(1.0 / 120.0).run, 0);
+    }
+
+    #[test]
+    fn running_strokes_replay_at_the_same_ticks_across_frame_rates() {
+        fn replay(fps: u32) -> u64 {
+            let mut session = Session::new(scene::chamber, 42);
+            for (tick, material) in [(2, sim::Material::Alloy), (4, sim::Material::Regolith)] {
+                for _ in 0..fps / 30 {
+                    session.advance(1.0 / f64::from(fps));
+                }
+                assert_eq!(session.world().tick(), tick);
+                let before = digest(session.world());
+                for x in 80..85 {
+                    session
+                        .world_mut()
+                        .set(x, 20, sim::Cell::new(material))
+                        .unwrap();
+                }
+                assert_ne!(digest(session.world()), before);
+            }
+            session.advance(1.0 / 60.0);
+            assert_eq!(session.world().tick(), 5);
+            digest(session.world())
+        }
+
+        assert_eq!(replay(30), replay(120));
+    }
+
+    #[test]
     fn pause_ignores_elapsed_time_and_step_is_immediate() {
         let mut session = Session::new(scene::chamber, 42);
         assert!(!session.paused());
