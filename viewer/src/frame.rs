@@ -9,16 +9,12 @@ pub fn rgba(world: &World, pixels: &mut [u8]) -> Result<(), usize> {
         return Err(required);
     }
 
-    for (i, (cell, pixel)) in world
-        .cells()
-        .iter()
-        .zip(pixels.chunks_exact_mut(4))
-        .enumerate()
-    {
+    let (pixels, _) = pixels.as_chunks_mut::<4>();
+    for (i, (cell, pixel)) in world.cells().iter().zip(pixels).enumerate() {
         // The browser sketch's palette, with a uniform background.
         let rgb: [u8; 3] = match cell.material {
             Material::Empty => {
-                pixel.copy_from_slice(&[18, 20, 24, 255]);
+                *pixel = [18, 20, 24, 255];
                 continue;
             }
             Material::Alloy => [75, 85, 99],
@@ -31,7 +27,7 @@ pub fn rgba(world: &World, pixels: &mut [u8]) -> Result<(), usize> {
         // Use the high three bits of a multiplicative hash for fixed grain (-4..=3).
         let shade = ((i as u32).wrapping_mul(0x9e37_79b9) >> 29) as i8 - 4;
         let [r, g, b] = rgb.map(|channel| channel.saturating_add_signed(shade));
-        pixel.copy_from_slice(&[r, g, b, 255]);
+        *pixel = [r, g, b, 255];
     }
     Ok(())
 }
@@ -113,7 +109,8 @@ mod tests {
             [203, 213, 225],
             [249, 115, 22],
         ];
-        for (pixel, rgb) in pixels.chunks_exact(4).zip(expected) {
+        let (colours, _) = pixels.as_chunks::<4>();
+        for (pixel, rgb) in colours.iter().zip(expected) {
             assert_eq!(pixel[3], 255);
             for (&channel, base) in pixel.iter().zip(rgb) {
                 assert!(channel.abs_diff(base) <= 4);
