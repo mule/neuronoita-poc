@@ -1,5 +1,19 @@
-//! #30 stubs. The viewer and replay example own file I/O.
+//! Versioned run-length input recordings. The viewer and replay example own file I/O.
+//!
+//! Format (UTF-8 with uniform `\n` or `\r\n` endings and a final newline):
+//! ```text
+//! version 1
+//! scene <arena|chamber|stress>
+//! seed <u64>
+//! <ticks> <held> <aim_x> <aim_y>
+//! ```
 use crate::Input;
+use std::fmt::Write;
+
+const VERSION: u64 = 1;
+/// One hour at 60 Hz keeps corrupt counts from hanging headless or window replays.
+const MAX_TICKS: u64 = 60 * 60 * 60;
+const MAX_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scene {
@@ -15,14 +29,379 @@ pub struct Recording {
     pub runs: Vec<(u64, Input)>,
 }
 impl Recording {
-    /// No-op until #30. Called outside Game::step to append one tick.
-    pub fn push(&mut self, _input: Input) {}
-    /// No-op until #30. Produce versioned run-length text.
-    pub fn encode(&self) -> String {
-        String::new()
+    /// Called outside Game::step to append one tick, merging consecutive matches.
+    pub fn push(&mut self, input: Input) {
+        if let Some((ticks, last)) = self.runs.last_mut()
+            && *ticks > 0
+            && *last == input
+            && let Some(next) = ticks.checked_add(1)
+        {
+            *ticks = next;
+            return;
+        }
+        self.runs.push((1, input));
     }
-    /// Always fails until #30. Reject malformed or unsupported recordings.
-    pub fn decode(_text: &str) -> Result<Self, &'static str> {
-        Err("recording unavailable")
+
+    /// Produce canonical `\n`-terminated versioned run-length text.
+    pub fn encode(&self) -> String {
+        let scene = match self.scene {
+            Scene::Arena => "arena",
+            Scene::Chamber => "chamber",
+            Scene::Stress => "stress",
+        };
+        let mut out = String::with_capacity(32 + self.runs.len().saturating_mul(12));
+        let _ = writeln!(out, "version {VERSION}\nscene {scene}\nseed {}", self.seed);
+        for &(ticks, input) in &self.runs {
+            let _ = writeln!(
+                out,
+                "{ticks} {} {} {}",
+                input.held, input.aim.0, input.aim.1
+            );
+        }
+        out
+    }
+
+    /// Parse versioned run-length text, rejecting malformed or oversized inputs.
+    pub fn decode(text: &str) -> Result<Self, &'static str> {
+        if text.is_empty() {
+            return Err("truncated recording");
+        }
+        if text.len() > MAX_BYTES {
+            return Err("recording too large");
+        }
+        if !text.ends_with('\n') {
+            return if text.contains('\r') {
+                Err("invalid line ending")
+            } else {
+                Err("truncated recording")
+            };
+        }
+        let body = &text[..text.len() - 1];
+        let crlf = body.ends_with('\r');
+        let mut raw_lines = body.split('\n');
+        let mut next_line = || -> Result<Option<&str>, &'static str> {
+            let Some(raw) = raw_lines.next() else {
+                return Ok(None);
+            };
+            let line = if crlf {
+                raw.strip_suffix('\r').ok_or("inconsistent line endings")?
+            } else {
+                raw
+            };
+            if line.contains('\r') {
+                return Err("invalid line ending");
+            }
+            Ok(Some(line))
+        };
+
+        let version_line = next_line()?.ok_or("truncated recording")?;
+        let (key, ver_str) = pair(version_line).ok_or("invalid version header")?;
+        if key != "version" {
+            return Err("invalid version header");
+        }
+        let version = parse_unsigned(ver_str).ok_or("invalid recording version")?;
+        if version != VERSION {
+            return Err("unsupported recording version");
+        }
+
+        let scene_line = next_line()?.ok_or("truncated recording")?;
+        let (key, scene_str) = pair(scene_line).ok_or("invalid scene header")?;
+        if key != "scene" {
+            return Err("invalid scene header");
+        }
+        let scene = match scene_str {
+            "arena" => Scene::Arena,
+            "chamber" => Scene::Chamber,
+            "stress" => Scene::Stress,
+            _ => return Err("unknown scene"),
+        };
+
+        let seed_line = next_line()?.ok_or("truncated recording")?;
+        let (key, seed_str) = pair(seed_line).ok_or("invalid seed header")?;
+        if key != "seed" {
+            return Err("invalid seed header");
+        }
+        let seed = parse_unsigned(seed_str).ok_or("invalid seed")?;
+
+        let mut runs = Vec::new();
+        let mut total_ticks = 0u64;
+        while let Some(line) = next_line()? {
+            let mut parts = line.split(' ');
+            let (Some(ticks), Some(held), Some(aim_x), Some(aim_y), None) = (
+                parts.next(),
+                parts.next(),
+                parts.next(),
+                parts.next(),
+                parts.next(),
+            ) else {
+                return Err("invalid run line");
+            };
+            let ticks = parse_unsigned(ticks).ok_or("invalid tick count")?;
+            if ticks == 0 {
+                return Err("zero tick count");
+            }
+            total_ticks = total_ticks
+                .checked_add(ticks)
+                .filter(|&sum| sum <= MAX_TICKS)
+                .ok_or("tick count exceeds limit")?;
+            let held = parse_u16(held).ok_or("invalid held mask")?;
+            let aim = (
+                parse_i16(aim_x).ok_or("invalid aim x")?,
+                parse_i16(aim_y).ok_or("invalid aim y")?,
+            );
+            runs.push((ticks, Input { held, aim }));
+        }
+        Ok(Self { scene, seed, runs })
+    }
+}
+
+fn pair(line: &str) -> Option<(&str, &str)> {
+    let mut parts = line.split(' ');
+    let first = parts.next()?;
+    let second = parts.next()?;
+    if parts.next().is_some() || first.is_empty() || second.is_empty() {
+        return None;
+    }
+    Some((first, second))
+}
+
+fn parse_unsigned(token: &str) -> Option<u64> {
+    if token.is_empty()
+        || (token.len() > 1 && token.starts_with('0'))
+        || !token.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    token.parse().ok()
+}
+
+fn parse_u16(token: &str) -> Option<u16> {
+    u16::try_from(parse_unsigned(token)?).ok()
+}
+
+fn parse_i16(token: &str) -> Option<i16> {
+    if let Some(rest) = token.strip_prefix('-') {
+        if rest.is_empty() || rest.starts_with('0') || !rest.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        token.parse().ok()
+    } else {
+        i16::try_from(parse_unsigned(token)?).ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn expand(rec: &Recording) -> Vec<Input> {
+        rec.runs
+            .iter()
+            .flat_map(|&(n, input)| (0..n).map(move |_| input))
+            .collect()
+    }
+
+    #[test]
+    fn push_coalesces_identical_ticks_and_round_trips_all_scenes_and_bounds() {
+        let sequence = [
+            Input::default(),
+            Input::default(),
+            Input {
+                held: Input::LEFT | Input::JUMP,
+                aim: (-32768, 32767),
+            },
+            Input {
+                held: Input::LEFT | Input::JUMP,
+                aim: (-32768, 32767),
+            },
+            Input {
+                held: Input::LEFT | Input::JUMP,
+                aim: (-32767, 32767),
+            },
+            Input {
+                held: u16::MAX,
+                aim: (32767, -32768),
+            },
+            Input::default(),
+        ];
+        for (scene, seed) in [
+            (Scene::Arena, 0),
+            (Scene::Chamber, 42),
+            (Scene::Stress, u64::MAX),
+        ] {
+            let mut rec = Recording {
+                scene,
+                seed,
+                runs: Vec::new(),
+            };
+            let empty_text = rec.encode();
+            assert_eq!(Recording::decode(&empty_text), Ok(rec.clone()));
+
+            for input in sequence {
+                rec.push(input);
+            }
+            assert_eq!(rec.runs.len(), 5);
+            let encoded = rec.encode();
+            let decoded = Recording::decode(&encoded).unwrap();
+            assert_eq!(decoded, rec);
+            assert_eq!(expand(&decoded), sequence);
+
+            let crlf = encoded.replace('\n', "\r\n");
+            assert_eq!(Recording::decode(&crlf), Ok(rec));
+        }
+    }
+
+    #[test]
+    fn push_splits_instead_of_overflowing_at_u64_max() {
+        let input = Input {
+            held: Input::RIGHT,
+            aim: (4, -2),
+        };
+        let mut rec = Recording {
+            scene: Scene::Arena,
+            seed: 1,
+            runs: vec![(u64::MAX, input)],
+        };
+        rec.push(input);
+        assert_eq!(rec.runs, vec![(u64::MAX, input), (1, input)]);
+    }
+
+    #[test]
+    fn decode_rejects_every_non_boundary_truncation() {
+        let mut rec = Recording {
+            scene: Scene::Arena,
+            seed: 42,
+            runs: Vec::new(),
+        };
+        rec.push(Input::default());
+        rec.push(Input {
+            held: Input::FIRE,
+            aim: (12, -34),
+        });
+        let encoded = rec.encode();
+        let valid_boundaries: Vec<usize> = encoded
+            .match_indices('\n')
+            .skip(2)
+            .map(|(idx, _)| idx + 1)
+            .collect();
+        assert_eq!(valid_boundaries.len(), 3);
+
+        for cut in 0..encoded.len() {
+            let prefix = &encoded[..cut];
+            let result = Recording::decode(prefix);
+            if valid_boundaries.contains(&cut) {
+                assert!(result.is_ok(), "expected boundary {cut} to decode");
+            } else {
+                assert!(
+                    result.is_err(),
+                    "expected truncation at {cut} to fail: {prefix:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn decode_rejects_wrong_versions_headers_and_scenes() {
+        for bad in [
+            "version 0\nscene arena\nseed 42\n",
+            "version 2\nscene arena\nseed 42\n",
+            "version 99\nscene arena\nseed 42\n",
+            "version 18446744073709551616\nscene arena\nseed 42\n",
+            "version -1\nscene arena\nseed 42\n",
+            "version 01\nscene arena\nseed 42\n",
+            "version +1\nscene arena\nseed 42\n",
+            "version 1.0\nscene arena\nseed 42\n",
+            "version one\nscene arena\nseed 42\n",
+            "version 1 extra\nscene arena\nseed 42\n",
+            "v 1\nscene arena\nseed 42\n",
+            "scene arena\nversion 1\nseed 42\n",
+            "version 1\nscene Arena\nseed 42\n",
+            "version 1\nscene unknown\nseed 42\n",
+            "version 1\nmap arena\nseed 42\n",
+            "version 1\nscene arena\nrng 42\n",
+        ] {
+            assert!(Recording::decode(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn decode_rejects_zero_and_huge_counts_and_oversized_inputs() {
+        let exact = "version 1\nscene arena\nseed 7\n200000 0 0 0\n16000 1 0 0\n";
+        assert_eq!(
+            Recording::decode(exact).unwrap().runs.len(),
+            2,
+            "exact 1-hour limit must pass"
+        );
+
+        for bad in [
+            "version 1\nscene arena\nseed 7\n0 0 0 0\n",
+            "version 1\nscene arena\nseed 7\n216001 0 0 0\n",
+            "version 1\nscene arena\nseed 7\n200000 0 0 0\n16001 1 0 0\n",
+            "version 1\nscene arena\nseed 7\n4294967295 0 0 0\n",
+            "version 1\nscene arena\nseed 7\n18446744073709551615 0 0 0\n",
+            "version 1\nscene arena\nseed 7\n18446744073709551616 0 0 0\n",
+            "version 1\nscene arena\nseed 7\n99999999999999999999999999999 0 0 0\n",
+        ] {
+            assert!(Recording::decode(bad).is_err(), "{bad:?}");
+        }
+
+        let oversized = "a".repeat(MAX_BYTES + 1);
+        assert_eq!(Recording::decode(&oversized), Err("recording too large"));
+    }
+
+    #[test]
+    fn decode_rejects_bad_numbers_and_malformed_whitespace() {
+        for bad in [
+            "version 1\nscene arena\nseed -1\n",
+            "version 1\nscene arena\nseed +42\n",
+            "version 1\nscene arena\nseed 042\n",
+            "version 1\nscene arena\nseed 18446744073709551616\n",
+            "version 1\nscene arena\nseed 0x2a\n",
+            "version 1\nscene arena\nseed 42\n1 -1 0 0\n",
+            "version 1\nscene arena\nseed 42\n1 65536 0 0\n",
+            "version 1\nscene arena\nseed 42\n1 +1 0 0\n",
+            "version 1\nscene arena\nseed 42\n1 01 0 0\n",
+            "version 1\nscene arena\nseed 42\n1 0x1 0 0\n",
+            "version 1\nscene arena\nseed 42\n1 0 32768 0\n",
+            "version 1\nscene arena\nseed 42\n1 0 -32769 0\n",
+            "version 1\nscene arena\nseed 42\n1 0 0 32768\n",
+            "version 1\nscene arena\nseed 42\n1 0 0 -32769\n",
+            "version 1\nscene arena\nseed 42\n1 0 -0 0\n",
+            "version 1\nscene arena\nseed 42\n1 0 +0 0\n",
+            "version 1\nscene arena\nseed 42\n1 0 +5 0\n",
+            "version 1\nscene arena\nseed 42\n1 0 -05 0\n",
+            "version 1\nscene arena\nseed 42\n1 0 - 0\n",
+            "version 1\nscene arena\nseed 42\n1 0 1.5 0\n",
+            "version 1\nscene arena\nseed 42\n1 0 0 0 0\n",
+            "version 1\nscene arena\nseed 42\n1  0 0 0\n",
+            "version 1\nscene arena\nseed 42\n 1 0 0 0\n",
+            "version 1\nscene arena\nseed 42\n1 0 0 0 \n",
+            "version 1\nscene arena\nseed 42\n1\t0\t0\t0\n",
+            "version\t1\nscene arena\nseed 42\n",
+            "version  1\nscene arena\nseed 42\n",
+            "version 1\nscene arena\nseed 42\n\n",
+            "version 1\nscene arena\nseed 42\n1 0 0 0\n\n",
+            "version 1\nscene arena\nseed 42\n1 0\0 0 0\n",
+        ] {
+            assert!(Recording::decode(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn decode_rejects_wrong_or_mixed_line_endings() {
+        for bad in [
+            "version 1\rscene arena\rseed 42\r",
+            "version 1\rscene arena\rseed 42\r1 0 0 0\r",
+            "version 1\r\r\nscene arena\r\r\nseed 42\r\r\n",
+            "version 1\n\rscene arena\n\rseed 42\n\r",
+            "version 1\n\rscene arena\n\rseed 42\n",
+            "version 1\r\nscene arena\nseed 42\n",
+            "version 1\nscene arena\r\nseed 42\r\n",
+            "version 1\nscene arena\nseed 42\n1 0 0 0\r\n",
+            "version 1\r\nscene arena\r\nseed 42\r\n1 0 0 0\n",
+            "version 1\nscene arena\nseed 42\n1 0\r 0 0\n",
+        ] {
+            assert!(Recording::decode(bad).is_err(), "{bad:?}");
+        }
     }
 }
