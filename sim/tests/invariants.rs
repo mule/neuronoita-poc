@@ -3,19 +3,48 @@ use sim::{Cell, Material::*, World};
 #[path = "../examples/support/mod.rs"]
 mod support;
 
-#[test]
-fn chamber_matches_every_tick() {
-    let mut world = support::chamber(42);
-    let mut expected = include_str!("fixtures/seed42.txt").lines();
-    for tick in 0..=600 {
+fn replay(seed: u64) -> impl Iterator<Item = String> {
+    let mut world = support::chamber(seed);
+    (0..=600).map(move |tick| {
         if tick != 0 {
             world.step();
         }
-        let line = expected.next().expect("missing replay tick");
-        let actual = format!("{tick} {:016x}", support::digest(&world));
-        assert_eq!(actual, line, "first divergence at tick {tick}, seed 42");
+        if seed == 7 && tick == 60 {
+            assert_eq!(counts(&world)[Steam as usize], 2);
+        }
+        format!("{tick} {:016x}", support::digest(&world))
+    })
+}
+
+#[test]
+fn chamber_matches_every_tick() {
+    for (seed, fixture) in [
+        (42, include_str!("fixtures/seed42.txt")),
+        (7, include_str!("fixtures/seed7.txt")),
+    ] {
+        let mut expected = fixture.lines();
+        for (tick, actual) in replay(seed).enumerate() {
+            assert_eq!(
+                Some(actual.as_str()),
+                expected.next(),
+                "first divergence at tick {tick}, seed {seed}"
+            );
+        }
+        assert!(expected.next().is_none());
     }
-    assert!(expected.next().is_none());
+}
+
+#[test]
+#[ignore = "rewrites reviewed replay fixtures"]
+fn regenerate_fixtures() {
+    for seed in [42, 7] {
+        let lines = replay(seed).collect::<Vec<_>>().join("\n");
+        std::fs::write(
+            format!("tests/fixtures/seed{seed}.txt"),
+            format!("{lines}\n"),
+        )
+        .unwrap();
+    }
 }
 
 fn counts(w: &World) -> [usize; 7] {
@@ -136,4 +165,60 @@ fn a_fall_does_not_open_a_side_or_diagonal_target() {
         assert_eq!(w.get(0, y), Some(Cell::new(material)));
         assert_eq!(w.get(1, 1), Some(Cell::default()));
     }
+}
+
+fn gas(material: sim::Material, life: u8) -> Cell {
+    Cell {
+        life,
+        ..Cell::new(material)
+    }
+}
+
+#[test]
+fn contract_gas_scans_top_down() {
+    let mut w = World::new(1, 2, 42).unwrap();
+    w.set(0, 0, gas(Steam, 1)).unwrap();
+    w.set(0, 1, gas(Steam, 9)).unwrap();
+    w.step();
+    assert_eq!(w.cells(), &[gas(Steam, 8), Cell::default()]);
+}
+
+#[test]
+fn contract_plasma_cannot_trade_places_with_dust_or_acid() {
+    for material in [Regolith, Acid] {
+        let mut w = World::new(1, 2, 42).unwrap();
+        w.set(0, 0, Cell::new(material)).unwrap();
+        w.set(0, 1, gas(Plasma, 9)).unwrap();
+        w.step();
+        assert_eq!(w.cells(), &[Cell::new(material), gas(Plasma, 8)]);
+    }
+}
+
+#[test]
+fn contract_dust_diagonals_require_empty_space() {
+    let mut w = World::new(3, 2, 42).unwrap();
+    let cells = [Alloy, Regolith, Alloy, Coolant, Alloy, Coolant].map(Cell::new);
+    for (i, c) in cells.iter().enumerate() {
+        w.set(i as u32 % 3, i as u32 / 3, *c).unwrap();
+    }
+    w.step();
+    assert_eq!(w.cells(), &cells);
+}
+
+#[test]
+fn contract_liquid_cannot_push_steam_sideways() {
+    let mut w = World::new(3, 3, 42).unwrap();
+    for x in 0..3 {
+        for y in [0, 2] {
+            w.set(x, y, Cell::new(Alloy)).unwrap();
+        }
+    }
+    w.set(0, 1, gas(Steam, 9)).unwrap();
+    w.set(1, 1, Cell::new(Coolant)).unwrap();
+    w.set(2, 1, gas(Steam, 9)).unwrap();
+    w.step();
+    assert_eq!(
+        &w.cells()[3..6],
+        &[gas(Steam, 8), Cell::new(Coolant), gas(Steam, 8)]
+    );
 }
