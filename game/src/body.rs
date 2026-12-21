@@ -13,6 +13,10 @@ const SWIM_LIMIT: i32 = 3 * CELL / 4;
 const JUMP_WINDOW: u8 = 6;
 const JET_HOLD: u16 = 10;
 const ESCAPE_RADIUS: i32 = 8;
+/// A body at rest sits here within its cell, equally far from both sides.
+/// Moving bodies never stop on fraction 0, so mirroring f to CELL - f is exact
+/// and 0 only marks a body that was just placed.
+const MIDDLE: i32 = CELL / 2;
 /// Battery units are half jet ticks, so air recharge is half a tick per tick.
 const JET_COST: u16 = 2;
 const GROUND_RECHARGE: u16 = 8;
@@ -84,11 +88,19 @@ fn traverse(w: &World, x: i32, y: i32, dir: i32, walking: bool) -> Option<i32> {
 }
 
 fn horizontal(w: &World, c: &mut Character, walking: bool, buried: bool) {
-    let target = c.position.0 + c.velocity.0;
     let dir = c.velocity.0.signum();
+    if dir == 0 {
+        return;
+    }
+    let mut target = c.position.0 + c.velocity.0;
+    // A move that ends on a cell boundary crosses it, whichever way it goes.
+    if target % CELL == 0 {
+        target += dir;
+    }
+    let goal = target.div_euclid(CELL);
     let mut x = c.position.0 / CELL;
-    // Probe fractional rightward contact too, but step up only on entering the column.
-    while dir != 0 && (target - x * CELL).signum() == dir {
+    // Also probe the column after the goal, so pushing on a wall gives no speed.
+    loop {
         let y = c.position.1 / CELL;
         let mut step = traverse(w, x, y, dir, walking && supported(w, x, y));
         // Shallow dust is a step. A deeply buried body wades through instead.
@@ -96,11 +108,12 @@ fn horizontal(w: &World, c: &mut Character, walking: bool, buried: bool) {
             step = traverse(w, x, y, dir, false);
         }
         let Some(top) = step else {
+            // Stopped in column x. The end of step centres it.
             c.velocity.0 = 0;
             c.position.0 = x * CELL;
             return;
         };
-        if x == target.div_euclid(CELL) {
+        if x == goal {
             break;
         }
         if top != y {
@@ -171,11 +184,6 @@ fn accelerate(c: &mut Character, ground: bool, swimming: bool) {
         c.movement.jump_held = JET_HOLD;
         c.movement.early_jump = JUMP_WINDOW;
     } else {
-        // Landing with a dead battery restarts the hold, so the feet stay
-        // planted while it recharges instead of spending every unit on a hop.
-        if ground && !c.movement.jet && c.movement.jump_held >= JET_HOLD {
-            c.movement.jump_held = 0;
-        }
         c.movement.jump_held = if held & Input::JUMP != 0 {
             c.movement.jump_held.saturating_add(1)
         } else {
@@ -217,10 +225,15 @@ pub fn step(w: &World, c: &mut Character) {
         c.position = (x * CELL, y * CELL);
         c.velocity = (0, 0);
     }
+    // Spawns and rescues place the body on the cell edge. Centre it before it moves.
+    if c.position.0 % CELL == 0 {
+        c.position.0 += MIDDLE;
+    }
     let wet = liquid(w, x, y);
     let swimming = wet >= SWIM_CELLS;
     let ground = c.velocity.1 >= 0 && supported(w, x, y);
     accelerate(c, ground, swimming);
+    let airborne = !c.movement.grounded;
 
     // Dust passes through the torso. Lift at most one row when it reaches the soles.
     let buried = dust(w, x, y + HEIGHT - 1) && c.velocity.1 >= 0;
@@ -248,7 +261,14 @@ pub fn step(w: &World, c: &mut Character) {
         c.velocity.1 = 0;
         if c.movement.early_jump > 0 {
             launch(c);
+        } else if !c.movement.jet && (airborne || c.movement.jump_held >= JET_HOLD) {
+            // Landing restarts the hold unless the jet is carrying the body. So does
+            // an empty battery, which must recharge before the feet leave the ground.
+            c.movement.jump_held = 0;
         }
+    }
+    if c.velocity.0 == 0 {
+        c.position.0 = x * CELL + MIDDLE;
     }
     // The press tick is free, then the stored jump lasts JUMP_WINDOW more ticks.
     if c.pressed & Input::JUMP == 0 {
@@ -264,6 +284,10 @@ mod tests {
 
     fn actor(x: i32, y: i32) -> Character {
         Character::new((x * CELL, y * CELL), Loadout::default())
+    }
+    /// Where a body at rest in column x keeps its left edge.
+    fn mid(x: i32) -> i32 {
+        x * CELL + MIDDLE
     }
     fn tick(w: &World, c: &mut Character, held: u16) {
         c.pressed = held & !c.input.held;
@@ -286,7 +310,7 @@ mod tests {
             tick(&w, &mut c, Input::RIGHT);
             assert_eq!(c.velocity, ((24 * i).min(320), 0));
         }
-        assert_eq!(c.position, (7624, 48 * CELL));
+        assert_eq!(c.position, (MIDDLE + 7624, 48 * CELL));
         tick(&w, &mut c, Input::JUMP);
         assert_eq!(c.velocity, (296, -345));
         let mut top = c.position.1;
@@ -319,8 +343,10 @@ mod tests {
                 assert!(c.position.0 > 24 * CELL);
                 assert_eq!(c.position.1, 24 * CELL);
             } else {
-                assert_eq!(c.position, (24 * CELL, 28 * CELL));
-                tick(&w, &mut c, Input::LEFT);
+                assert_eq!(c.position, (mid(24), 28 * CELL));
+                for _ in 0..3 {
+                    tick(&w, &mut c, Input::LEFT);
+                }
                 assert!(c.position.0 < 24 * CELL && !c.facing_right);
             }
         }
@@ -335,7 +361,7 @@ mod tests {
             for _ in 0..30 {
                 tick(&w, &mut c, dir | Input::JUMP);
             }
-            assert_eq!(c.position, (x * CELL, ceiling * CELL));
+            assert_eq!(c.position, (mid(x), ceiling * CELL));
             assert_eq!(c.velocity, (0, 0));
             tick(&w, &mut c, 0);
             assert!(c.position.1 > ceiling * CELL);
@@ -363,7 +389,7 @@ mod tests {
             for _ in 0..300 {
                 tick(&w, &mut c, 0);
                 if grains == 2 {
-                    assert_eq!((c.position, c.velocity), (c.spawn, (0, 0)));
+                    assert_eq!((c.position, c.velocity), ((mid(10), 35 * CELL), (0, 0)));
                 }
                 w.step();
             }
@@ -414,7 +440,7 @@ mod tests {
                         "{thickness} {shaft} {t}"
                     );
                     if t < 70 - thickness {
-                        assert_eq!(c.position, c.spawn);
+                        assert_eq!(c.position, (mid(19), 60 * CELL));
                     }
                     w.step();
                 }
@@ -450,8 +476,10 @@ mod tests {
         c.position = (20 * CELL, 20 * CELL);
         c.energy = 0;
         fill(&mut w, 22, 25, 1, 1, Alloy);
+        c.velocity = (300, -300);
         tick(&w, &mut c, 0);
-        assert_eq!(c.position.0, 23 * CELL);
+        assert_eq!(c.velocity, (0, GRAVITY));
+        assert_eq!(c.position.0, mid(23));
         fill(&mut w, 15, 12, 22, 28, Alloy);
         tick(&w, &mut c, 0);
         assert_eq!((c.position, c.energy), (c.spawn, 200));
@@ -509,7 +537,7 @@ mod tests {
             let mut c = actor(start, 28);
             c.velocity.0 = vx;
             tick(&w, &mut c, 0);
-            assert_eq!(c.position, (end * CELL, 28 * CELL));
+            assert_eq!(c.position, (mid(end), 28 * CELL));
             assert_eq!(c.velocity, (0, 0));
         }
     }
@@ -605,6 +633,325 @@ mod tests {
         }
     }
 
+    /// The same body seen in a mirror. Column x becomes width - WIDTH - x and
+    /// fraction f becomes CELL - f, so the middle maps to itself.
+    fn mirrored(w: &World, c: &Character) -> ((i32, i32), (i32, i32)) {
+        let edge = (w.width() as i32 - WIDTH + 1) * CELL;
+        (
+            (edge - c.position.0, c.position.1),
+            (-c.velocity.0, c.velocity.1),
+        )
+    }
+    fn flip(w: &World) -> World {
+        let mut m = World::new(w.width(), w.height(), 42).unwrap();
+        for y in 0..w.height() {
+            for x in 0..w.width() {
+                m.set(w.width() - 1 - x, y, w.get(x, y).unwrap()).unwrap();
+            }
+        }
+        m
+    }
+    fn swap(held: u16) -> u16 {
+        let sides = Input::LEFT | Input::RIGHT;
+        held & !sides
+            | if held & Input::LEFT != 0 {
+                Input::RIGHT
+            } else {
+                0
+            }
+            | if held & Input::RIGHT != 0 {
+                Input::LEFT
+            } else {
+                0
+            }
+    }
+    /// Step a body and its mirror image together and compare them exactly.
+    /// The material rules have their own left and right order, so the second
+    /// grid is a fresh flip of the first one, not a second simulation.
+    fn mirror_run(
+        w: &mut World,
+        mut c: Character,
+        ticks: u32,
+        sand: bool,
+        mut script: impl FnMut(u32) -> (u16, i32),
+    ) -> Character {
+        let mut m = c;
+        m.spawn.0 = (w.width() as i32 - WIDTH) * CELL - c.spawn.0;
+        m.position = m.spawn;
+        m.facing_right = !c.facing_right;
+        let mut other = flip(w);
+        for t in 0..ticks {
+            let (held, push) = script(t);
+            c.velocity.0 += push;
+            m.velocity.0 -= push;
+            tick(w, &mut c, held);
+            tick(&other, &mut m, swap(held));
+            assert_eq!((m.position, m.velocity), mirrored(w, &c), "tick {t}");
+            assert_eq!(
+                m.position.0.div_euclid(CELL),
+                w.width() as i32 - WIDTH - c.position.0.div_euclid(CELL),
+                "drawn cell, tick {t}"
+            );
+            assert_eq!(m.facing_right, !c.facing_right);
+            assert_eq!(m.energy, c.energy);
+            assert_eq!(
+                format!("{:?}", m.movement),
+                format!("{:?}", c.movement),
+                "tick {t}"
+            );
+            if sand {
+                w.step();
+                other = flip(w);
+            }
+        }
+        c
+    }
+
+    #[test]
+    fn every_scene_mirrors_exactly() {
+        let mut seen = [false; 5];
+        for scene in 0..6 {
+            let sand = matches!(scene, 2 | 3);
+            for seed in 0..if sand { 6 } else { 24_u32 } {
+                let mut w = World::new(90, 70, 42).unwrap();
+                match scene {
+                    // Steps, a low ledge and a pillar between the world edges.
+                    1 => {
+                        fill(&mut w, 20, 67, 20, 3, Alloy);
+                        fill(&mut w, 25, 63, 9, 4, Alloy);
+                        fill(&mut w, 55, 48, 14, 1, Alloy);
+                        fill(&mut w, 75, 40, 1, 30, Alloy);
+                    }
+                    // A settling dust pile, and dust falling on the body.
+                    2 => fill(&mut w, 38, 45, 17, 25, Regolith),
+                    3 => fill(&mut w, 0, 5, 90, 20, Regolith),
+                    4 => fill(&mut w, 0, 40, 90, 30, Coolant),
+                    // A tight shaft with walls on both sides.
+                    5 => {
+                        fill(&mut w, 38, 0, 1, 70, Alloy);
+                        fill(&mut w, 47, 20, 1, 50, Alloy);
+                    }
+                    _ => {}
+                }
+                let start = [40, 0, 84][seed as usize % 3];
+                let mut c = actor(start, if seed % 2 == 0 { 58 } else { 30 });
+                if scene == 1 && seed % 3 == 0 || scene == 2 {
+                    c = actor(start, 10);
+                }
+                c.loadout.outfit = (seed / 2 % 2) as u8;
+                c.loadout.armour = (seed / 4 % 2) as u8;
+                let mut random = seed * 7919 + scene + 1;
+                let mut held = 0;
+                let end = mirror_run(&mut w, c, 200, sand, |t| {
+                    random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    if t % 7 == 0 {
+                        held = (random >> 20) as u16
+                            & (Input::LEFT | Input::RIGHT | Input::JUMP | Input::DOWN);
+                    }
+                    // Rare shoves, also before the very first step.
+                    let push = (random >> 16) as i32 % 1200 - 600;
+                    (held, if t % 53 == 0 { push } else { 0 })
+                });
+                seen[0] |= end.movement.grounded;
+                seen[1] |= end.movement.submerged;
+                seen[2] |= !end.movement.grounded && !end.movement.submerged;
+                seen[3] |= end.position.0 == mid(0) || end.position.0 == mid(84);
+                seen[4] |= dust(&w, end.position.0 / CELL, end.position.1 / CELL + HEIGHT);
+            }
+        }
+        assert_eq!(seen, [true; 5]);
+    }
+
+    #[test]
+    fn a_boundary_landing_crosses_both_ways() {
+        // 128 units from the middle end exactly on the boundary.
+        let w = World::new(60, 40, 42).unwrap();
+        for (held, push, x) in [(Input::RIGHT, 104, 21), (Input::LEFT, -104, 19)] {
+            let mut c = actor(20, 28);
+            c.velocity.0 = push;
+            tick(&w, &mut c, held);
+            assert_eq!(c.position.0, 20 * CELL + if x > 20 { 257 } else { -1 });
+            assert_eq!(c.position.0.div_euclid(CELL), x);
+        }
+    }
+
+    #[test]
+    fn both_sides_start_together_and_clear_the_same_ledge() {
+        for held in [Input::LEFT, Input::RIGHT] {
+            // A spawn, a rescue and a coast to a stop all start alike.
+            let w = World::new(120, 80, 42).unwrap();
+            for case in 0..3 {
+                let mut c = actor(57, 68);
+                match case {
+                    1 => {
+                        let mut painted = World::new(120, 80, 42).unwrap();
+                        fill(&mut painted, 57, 79, 6, 1, Alloy);
+                        tick(&painted, &mut c, 0);
+                        assert_eq!(c.position, (mid(57), 67 * CELL));
+                        c.position.1 = 68 * CELL;
+                    }
+                    2 => {
+                        c.velocity.0 = 100;
+                        for _ in 0..10 {
+                            tick(&w, &mut c, 0);
+                        }
+                    }
+                    _ => {}
+                }
+                let x = c.position.0.div_euclid(CELL);
+                let first = (1..9).find(|_| {
+                    tick(&w, &mut c, held);
+                    c.position.0.div_euclid(CELL) != x
+                });
+                assert_eq!(first, Some(3), "case {case}");
+            }
+            for (rows, cleared) in [(16, true), (17, false)] {
+                let mut w = World::new(120, 80, 42).unwrap();
+                fill(&mut w, 0, 70, 120, 10, Alloy);
+                let left = if held == Input::LEFT { 0 } else { 63 };
+                fill(&mut w, left, 70 - rows, 57, rows, Alloy);
+                let mut c = actor(57, 58);
+                for t in 0..60 {
+                    tick(&w, &mut c, held | if t == 0 { Input::JUMP } else { 0 });
+                }
+                let top = if cleared { 58 - rows as i32 } else { 58 };
+                assert_eq!(c.position.1, top * CELL, "{rows}");
+            }
+        }
+    }
+
+    #[test]
+    fn any_single_ceiling_column_stops_the_head() {
+        for column in 0..6 {
+            let mut w = World::new(40, 60, 42).unwrap();
+            fill(&mut w, 10 + column, 44, 1, 1, Alloy);
+            let mut c = actor(10, 48);
+            for _ in 0..3 {
+                tick(&w, &mut c, Input::JUMP);
+            }
+            assert_eq!((c.position.1, c.velocity.1), (45 * CELL, 0), "{column}");
+        }
+    }
+
+    #[test]
+    fn steps_need_ground_underfoot() {
+        // Jumping at a step rises freely instead of being placed on top of it.
+        let mut w = World::new(60, 40, 42).unwrap();
+        fill(&mut w, 26, 36, 20, 4, Alloy);
+        let mut c = actor(20, 28);
+        c.velocity.0 = 320;
+        tick(&w, &mut c, Input::RIGHT | Input::JUMP);
+        assert_eq!(c.position, (mid(20), 28 * CELL - 345));
+        // Shoved across a gap, the body meets the far side as a wall.
+        let mut w = World::new(80, 60, 42).unwrap();
+        fill(&mut w, 0, 40, 20, 1, Alloy);
+        fill(&mut w, 40, 36, 40, 1, Alloy);
+        let mut c = actor(10, 28);
+        c.velocity.0 = 40 * CELL;
+        tick(&w, &mut c, 0);
+        assert_eq!(c.position.0, mid(34));
+        assert!(!c.movement.grounded);
+    }
+
+    #[test]
+    fn jumping_out_of_dust_is_not_held_back() {
+        let mut w = World::new(60, 60, 42).unwrap();
+        fill(&mut w, 0, 30, 60, 30, Regolith);
+        let mut c = actor(10, 38);
+        tick(&w, &mut c, Input::JUMP);
+        assert_eq!((c.position.1, c.velocity.1), (38 * CELL - 345, -345));
+        assert!(!c.movement.grounded);
+        tick(&w, &mut c, 0);
+        assert_eq!(c.velocity.1, -329);
+    }
+
+    #[test]
+    fn swim_stroke_recharge_and_plate_in_air() {
+        let mut w = World::new(40, 90, 42).unwrap();
+        fill(&mut w, 0, 0, 40, 90, Coolant);
+        let mut c = actor(10, 50);
+        c.energy = 0;
+        tick(&w, &mut c, Input::JUMP);
+        assert_eq!((c.velocity.1, c.energy), (-353, AIR_RECHARGE));
+
+        let w = World::new(90, 400, 42).unwrap();
+        let mut c = actor(0, 20);
+        c.loadout.armour = crate::items::PLATE;
+        for _ in 0..40 {
+            tick(&w, &mut c, Input::RIGHT);
+        }
+        assert_eq!((c.velocity.0, c.movement.grounded), (272, false));
+    }
+
+    #[test]
+    fn rescue_order_radius_and_respawn_loadout() {
+        // Separate free spots around the painted body, as offsets from it.
+        for (spots, expected) in [
+            (vec![(-7, 0), (7, 0), (0, -7), (0, 7)], Some((0, -7))),
+            (vec![(-7, 0), (7, 0), (0, 7)], Some((-7, 0))),
+            (vec![(7, 0), (0, 7)], Some((7, 0))),
+            (vec![(0, 8)], Some((0, 8))),
+            (vec![(1, 8)], None),
+        ] {
+            let mut w = World::new(80, 60, 42).unwrap();
+            fill(&mut w, 0, 0, 50, 60, Alloy);
+            for &(dx, dy) in &spots {
+                let (x, y) = (20 + dx, 20 + dy);
+                fill(&mut w, x as u32, y as u32, 6, 12, Empty);
+            }
+            let mut c = actor(60, 48);
+            c.loadout.outfit = 1;
+            c.loadout.armour = 1;
+            let loadout = c.loadout;
+            c.position = (20 * CELL + 77, 20 * CELL + 99);
+            c.velocity = (300, -300);
+            tick(&w, &mut c, 0);
+            assert_eq!(c.loadout, loadout);
+            match expected {
+                Some((dx, dy)) => {
+                    assert_eq!(c.position.0, mid(20 + dx), "{spots:?}");
+                    assert_eq!(c.position.1 / CELL, 20 + dy, "{spots:?}");
+                    assert_eq!(c.velocity.0, 0);
+                    assert!(c.velocity.1 >= 0);
+                }
+                None => assert_eq!((c.position, c.energy), (c.spawn, 280)),
+            }
+        }
+    }
+
+    #[test]
+    fn every_landing_restarts_the_hold_except_under_thrust() {
+        // One row of headroom lands the body long before the tenth held tick.
+        let mut w = World::new(30, 60, 42).unwrap();
+        fill(&mut w, 0, 46, 30, 1, Alloy);
+        let mut c = actor(0, 48);
+        let mut landed = 0;
+        for t in 1..=30 {
+            tick(&w, &mut c, Input::JUMP);
+            if c.movement.grounded && landed == 0 {
+                assert!(t < 10);
+                assert_eq!(c.movement.jump_held, 0);
+                landed = t;
+            }
+            if c.movement.jet {
+                assert_eq!(t, landed + 10);
+                break;
+            }
+        }
+        assert!(landed > 0 && c.movement.jet);
+
+        // A jet that is still slowing the fall carries on through the landing.
+        let w = World::new(30, 60, 42).unwrap();
+        let mut c = actor(0, 47);
+        c.velocity.1 = 400;
+        c.movement.jump_held = JET_HOLD;
+        c.input.held = Input::JUMP;
+        tick(&w, &mut c, Input::JUMP);
+        assert!(c.movement.grounded && c.movement.jet);
+        tick(&w, &mut c, Input::JUMP);
+        assert!(c.movement.jet && c.velocity.1 < 0);
+    }
+
     #[test]
     fn deeply_buried_body_wades_sideways() {
         let mut w = World::new(60, 60, 42).unwrap();
@@ -614,7 +961,7 @@ mod tests {
             tick(&w, &mut c, Input::RIGHT);
             assert_eq!((c.velocity.0, c.position.1), (24 * i, (30 - i) * CELL));
         }
-        assert_eq!(c.position.0, 10 * CELL + 24 * 36);
+        assert_eq!(c.position.0, mid(10) + 24 * 36);
     }
 
     #[test]
@@ -625,7 +972,7 @@ mod tests {
             let mut c = actor(50, 28);
             c.position.0 = 20 * CELL;
             tick(&w, &mut c, 0);
-            assert_eq!(c.position.0, if freed { 28 } else { 50 } * CELL);
+            assert_eq!(c.position.0, if freed { mid(28) } else { 50 * CELL });
         }
     }
 
@@ -671,13 +1018,16 @@ mod tests {
         c.energy = 0;
         c.input.held = Input::JUMP;
         c.movement.jump_held = JET_HOLD;
-        // The dead hold restarts on contact and then follows the normal rule.
+        // The jet spent its last units on the landing tick, so the feet are down
+        // with the hold still armed. It restarts now and then counts as usual.
+        c.movement.grounded = true;
+        tick(&w, &mut c, Input::JUMP);
         for t in 1..=JET_HOLD {
             tick(&w, &mut c, Input::JUMP);
             assert_eq!(c.movement.jet, t == JET_HOLD, "tick {t}");
             assert_eq!(c.position.1 < c.spawn.1, t == JET_HOLD);
         }
-        assert_eq!(c.energy, 9 * GROUND_RECHARGE - JET_COST);
+        assert_eq!(c.energy, JET_HOLD * GROUND_RECHARGE - JET_COST);
     }
 
     #[test]
