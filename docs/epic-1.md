@@ -22,7 +22,7 @@ After #3 merges, #4 through #8 can proceed in separate worktrees. Each rule owns
 - One Rust library named `sim`. Store a flat row-major array indexed by `y * width + x`. Origin is top left. Reject zero or overflowing dimensions. Outside is sealed. No row wrapping.
 - Use explicit IDs in chamber order. Empty 0, Hull Alloy 1, Regolith 2, Coolant 3, Plasma 4, Nano-Acid 5, Steam 6. Keep cells at eight bytes with material, signed 16-bit temperature, lifetime, flags, color variation and two signed velocity bytes. Test size. Keep update marks separate from persistent state.
 - Expose checked construction with a u64 seed, cell access and replacement, dimensions, row-major cells, tick number and a single-step operation. Tick 0 is the initial state. Publish exact Rust signatures in #3.
-- Use a documented integer function of seed, tick, coordinates and decision kind for tie breaks and corrosion. Specify wrapping arithmetic, fixed-width inputs and test vectors. Keep chamber fill choices independent of movement.
+- Use a documented integer function of seed, tick, coordinates and decision kind for tie breaks and corrosion. During the step from tick N to N+1, `choice` uses N in both passes. Specify wrapping arithmetic, fixed-width inputs and test vectors. Keep chamber fill choices independent of movement.
 - Scan bottom to top for powder and liquids, then top to bottom for gases, including boundary rows. Choose each row's horizontal direction deterministically. Skip already processed cells. A successful move, swap or reaction locks both sites for the rest of the tick with one exception. When dust, coolant or acid falls straight down into empty space, only dust, coolant or acid directly above its source may enter that vacancy by falling straight down in the same tick. This can repeat up a mixed column. Each destination stays locked and each actor moves at most once. Displacement, diagonal and sideways moves, gas moves and reactions leave no such vacancy. An unmoved actor finishes its turn once. Clear marks before the next tick.
 
 ## Rule order
@@ -32,7 +32,7 @@ These are simplified decisions for the first implementation. The [browser sandbo
 1. Empty and alloy have no active turn. Dust swaps downward with empty, coolant, acid or steam. Otherwise try both empty downward diagonals in seeded order.
 2. Before liquid movement, inspect the unlocked cell immediately below. Coolant over plasma becomes two steam cells of life 80. Acid over alloy consumes both into empty cells when the seeded roll in 0..99 is below 4. No other contacts react.
 3. If no reaction occurs, liquids fall into empty or swap down with steam. Otherwise try both empty horizontal neighbors in seeded order.
-4. Eligible gas with life 0 or 1 expires into empty. Otherwise decrement life once and try empty cells directly above, then both upward diagonals in seeded order. Blocked gas still ages. A displaced or newly created gas waits until the next tick.
+4. Eligible gas with life 0 or 1 expires into empty without locking the cell. Another gas can rise into it during the same tick. Otherwise decrement life once and try empty cells directly above, then both upward diagonals in seeded order. Blocked gas still ages. A displaced or newly created gas waits until the next tick.
 
 Movement preserves whole cells. Verify material counts separately from conversions and expiry. Defer heat transport, pressure, chunking, parallel simulation, rendering, controls and packaging.
 

@@ -4,6 +4,7 @@ use crate::{Cell, Material::*, World, gas, liquid, powder, reaction};
 impl World {
     /// SplitMix64 finalizer on a wrapping u64 sum. Site i = y * width + x.
     /// Streams 0, 1 and 2 select row direction, side preference and corrosion.
+    /// Choices use the tick number before `step` increments it after both passes.
     pub(crate) fn choice(&self, i: usize, stream: u64) -> u64 {
         let mut x = self
             .seed

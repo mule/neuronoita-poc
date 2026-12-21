@@ -2,6 +2,7 @@ use crate::{Cell, Material, World};
 
 pub(crate) fn step(world: &mut World, i: usize) {
     if world.cells[i].life <= 1 {
+        // Expiry leaves the site unlocked so another gas can rise into it this tick.
         world.cells[i] = Cell::default();
         return;
     }
