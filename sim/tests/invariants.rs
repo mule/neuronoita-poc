@@ -150,6 +150,28 @@ fn columns_fall_one_row_per_actor_per_tick() {
 }
 
 #[test]
+fn mixed_column_follows_a_straight_fall() {
+    let mut w = World::new(1, 4, 42).unwrap();
+    w.set(0, 0, Cell::new(Regolith)).unwrap();
+    w.set(0, 1, Cell::new(Acid)).unwrap();
+    w.set(0, 2, Cell::new(Coolant)).unwrap();
+
+    w.step();
+    assert_eq!(w.cells(), [Empty, Regolith, Acid, Coolant].map(Cell::new));
+}
+
+#[test]
+fn dust_cannot_follow_a_displacement() {
+    let mut w = World::new(1, 3, 42).unwrap();
+    w.set(0, 0, Cell::new(Regolith)).unwrap();
+    w.set(0, 1, Cell::new(Regolith)).unwrap();
+    w.set(0, 2, Cell::new(Coolant)).unwrap();
+
+    w.step();
+    assert_eq!(w.cells(), [Regolith, Coolant, Regolith].map(Cell::new));
+}
+
+#[test]
 fn a_fall_does_not_open_a_side_or_diagonal_target() {
     for material in [Coolant, Regolith] {
         let mut w = World::new(2, 3, 42).unwrap();

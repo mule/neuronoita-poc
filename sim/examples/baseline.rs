@@ -79,7 +79,13 @@ fn scenes_keep_their_workload_for_a_full_batch() {
             "no diagonal on step {tick}"
         );
         assert!(alloy_count(&active) < before, "no corrosion on step {tick}");
-        assert!(active.cells().iter().any(|c| c.material == Steam));
+        assert!(
+            previous
+                .iter()
+                .zip(active.cells())
+                .any(|(old, new)| old.material == Empty && new.material == Steam),
+            "no steam moved into empty space on step {tick}"
+        );
     }
     // Seed 42, tick 120, measured before extracting the shared scenes.
     assert_eq!(sim::digest(&quiet), 0x6c020e7e0bb807d6);
