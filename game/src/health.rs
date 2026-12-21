@@ -27,16 +27,11 @@ fn contact_damage(world: &World, character: &Character) -> u32 {
     let width = world.width() as i32;
     let height = world.height() as i32;
     let (px, py) = character.position;
+    // The body is exactly WIDTH x HEIGHT cells from its rounded-down corner.
     let min_x = px.div_euclid(CELL).max(0);
-    let max_x = px
-        .saturating_add(WIDTH * CELL - 1)
-        .div_euclid(CELL)
-        .min(width - 1);
+    let max_x = (px.div_euclid(CELL) + WIDTH - 1).min(width - 1);
     let min_y = py.div_euclid(CELL).max(0);
-    let max_y = py
-        .saturating_add(HEIGHT * CELL - 1)
-        .div_euclid(CELL)
-        .min(height - 1);
+    let max_y = (py.div_euclid(CELL) + HEIGHT - 1).min(height - 1);
 
     let mut acid = 0u32;
     let mut plasma = 0u32;
@@ -106,7 +101,7 @@ pub fn step(world: &World, character: &mut Character) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Action, Game, Input, Loadout, arena, items::PLATE};
+    use crate::{Action, Game, Input, Loadout, Movement, Swing, arena, items::PLATE};
     use sim::Cell;
 
     fn place_cells(world: &mut World, origin: (u32, u32), material: Material, count: usize) {
@@ -511,15 +506,23 @@ mod tests {
         step(&world, &mut c);
         assert_eq!(c.health, FULL_HEALTH);
 
-        // Moving 1/256 cell right overlaps only the right plasma border.
-        c.position = (10 * CELL + 1, 10 * CELL);
-        step(&world, &mut c);
-        assert_eq!(c.health, FULL_HEALTH - 40);
-
-        // Moving 1/256 cell down overlaps only the bottom plasma border.
-        c.position = (10 * CELL, 10 * CELL + 1);
-        step(&world, &mut c);
-        assert_eq!(c.health, FULL_HEALTH - 80);
+        // Fractions round down, so the borders stay outside until the next whole cell.
+        for (offset, damage) in [
+            ((1, 0), 0),
+            ((0, 1), 0),
+            ((CELL - 1, CELL - 1), 0),
+            ((CELL, 0), 40),
+            ((0, CELL), 40),
+            ((-1, 0), 20),
+            ((0, -1), 20),
+        ] {
+            let mut c = Character::new(
+                (10 * CELL + offset.0, 10 * CELL + offset.1),
+                Loadout::default(),
+            );
+            step(&world, &mut c);
+            assert_eq!(c.health, FULL_HEALTH - damage, "offset {offset:?}");
+        }
 
         // Out-of-bounds positions never panic and deal zero damage.
         for pos in [
@@ -531,6 +534,118 @@ mod tests {
             let mut oob = Character::new(pos, Loadout::default());
             step(&world, &mut oob);
             assert_eq!(oob.health, FULL_HEALTH);
+        }
+    }
+
+    #[test]
+    fn contact_covers_the_rounded_down_body_at_fractions_and_world_edges() {
+        // Body corners in whole cells: inside the world and partly outside each edge.
+        for (left, top) in [(10, 10), (-3, 10), (10, -5), (-3, -5), (29, 10), (10, 25)] {
+            for fraction in [(0, 0), (1, 1), (CELL - 1, CELL - 1)] {
+                let position = (left * CELL + fraction.0, top * CELL + fraction.1);
+                for y in (top - 1).max(0)..(top + HEIGHT + 1).min(32) {
+                    for x in (left - 1).max(0)..(left + WIDTH + 1).min(32) {
+                        let mut world = World::new(32, 32, 42).unwrap();
+                        world
+                            .set(x as u32, y as u32, Cell::new(Material::Acid))
+                            .unwrap();
+                        let mut c = Character::new(position, Loadout::default());
+                        step(&world, &mut c);
+                        let inside =
+                            (left..left + WIDTH).contains(&x) && (top..top + HEIGHT).contains(&y);
+                        assert_eq!(
+                            c.health,
+                            FULL_HEALTH - if inside { 5 } else { 0 },
+                            "position {position:?} cell ({x}, {y})"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn respawn_resets_every_transient_field() {
+        let world = World::new(32, 32, 42).unwrap();
+        let spawn = (4 * CELL, 5 * CELL);
+        let loadout = Loadout {
+            ranged: 1,
+            melee: 0,
+            outfit: 1,
+            armour: PLATE,
+        };
+        // Full literals make a new field fail to compile until it is covered here.
+        let mut c = Character {
+            position: (1, 2),
+            velocity: (3, 4),
+            spawn,
+            facing_right: false,
+            health: 0,
+            pending_damage: 5,
+            ticks_since_damage: 6,
+            respawn_ticks: 1,
+            energy: 7,
+            loadout,
+            movement: Movement {
+                grounded: true,
+                submerged: true,
+                jet: true,
+                jump_held: 8,
+                late_jump: 9,
+                early_jump: 10,
+                landing_speed: 11,
+            },
+            swing: Swing {
+                action: Action::Kick,
+                age: 12,
+                aim: (13, 14),
+                hits: 15,
+                lifted: 16,
+                cut: 17,
+                wall_kicked: true,
+            },
+            gun_cooldown: 18,
+            input: Input {
+                held: 19,
+                aim: (20, 21),
+            },
+            pressed: 22,
+        };
+        step(&world, &mut c);
+        assert_eq!(
+            format!("{c:?}"),
+            format!("{:?}", Character::new(spawn, loadout))
+        );
+    }
+
+    #[test]
+    fn pushes_add_up_and_huge_values_saturate() {
+        let world = World::new(32, 32, 42).unwrap();
+        for armour in [0, PLATE] {
+            let fresh = Character::new(
+                (4 * CELL, 4 * CELL),
+                Loadout {
+                    armour,
+                    ..Loadout::default()
+                },
+            );
+            let mut c = fresh;
+            hit(&mut c, 0, (100, -200));
+            hit(&mut c, 0, (30, -40));
+            assert_eq!(c.velocity, (130, -240));
+            hit(&mut c, 0, (i32::MAX, i32::MIN));
+            assert_eq!(c.velocity, (i32::MAX, i32::MIN));
+
+            // 1093 points exceed u16 units alone, 1000 + 100 only when added.
+            for points in [[1093, 0], [1000, 100], [u16::MAX, u16::MAX]] {
+                let mut c = fresh;
+                for p in points {
+                    hit(&mut c, p, (0, 0));
+                }
+                assert_eq!(c.pending_damage, u16::MAX, "{points:?}");
+                step(&world, &mut c);
+                assert_eq!((c.health, c.respawn_ticks), (0, 60), "{points:?}");
+            }
         }
     }
 
