@@ -711,6 +711,56 @@ mod tests {
     }
 
     #[test]
+    fn loose_limits_take_the_nearest_cells() {
+        for aim in EIGHT {
+            let mut w = world(80, 80);
+            fill(&mut w, 0, 0, 80, 80, Coolant);
+            fill(&mut w, 37, 34, 6, 12, Empty);
+            let mut f = pool(MAX_FLYING);
+            let mut cs = [actor(37, 34)];
+            swing(&mut w, &mut cs, &mut f, Input::BLADE, aim, 18);
+            assert_eq!(f.iter().flatten().count(), 60, "{aim:?}");
+            // Rings of whole half cells from the origin (40, 40), as in `slash`.
+            let far =
+                |x: i32, y: i32| ((2 * (x - 40) + 1).pow(2) + (2 * (y - 40) + 1).pow(2)).isqrt();
+            let a = (i64::from(aim.0), i64::from(aim.1));
+            let inside = |x: i32, y: i32| {
+                let d = (2 * (x - 40) + 1, 2 * (y - 40) + 1);
+                in_arc((i64::from(d.0), i64::from(d.1)), a, 28, 120)
+            };
+            let taken = f.iter().flatten().map(|f| {
+                let (x, y) = (f.landing.0 as i32, f.landing.1 as i32);
+                assert!(inside(x, y), "{aim:?} {x},{y}");
+                far(x, y)
+            });
+            let furthest = taken.max().unwrap();
+            for y in 0..80 {
+                for x in 0..80 {
+                    if inside(x, y) && far(x, y) < furthest {
+                        assert_eq!(material(&w, x, y), Empty, "{aim:?} {x},{y}");
+                    }
+                }
+            }
+        }
+        // The kick takes its whole 8×10 box, which holds exactly its limit.
+        let mut w = world(80, 80);
+        fill(&mut w, 0, 0, 80, 80, Coolant);
+        fill(&mut w, 37, 34, 6, 12, Empty);
+        let mut f = pool(MAX_FLYING);
+        swing(
+            &mut w,
+            &mut [actor(37, 34)],
+            &mut f,
+            Input::KICK,
+            (-1, 0),
+            16,
+        );
+        assert_eq!(f.iter().flatten().count(), 80);
+        for (x, y) in (29..37).flat_map(|x| (36..46).map(move |y| (x, y))) {
+            assert_eq!(material(&w, x, y), Empty);
+        }
+    }
+    #[test]
     fn blade_turns_flying_cells_towards_the_aim() {
         let mut w = world(80, 60);
         let cell = |x: i32, y: i32, velocity: Vector, stopped: bool| {
