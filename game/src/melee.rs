@@ -174,6 +174,12 @@ fn slash(
         i64::from(ox) * i64::from(CELL),
         i64::from(oy) * i64::from(CELL),
     );
+    // Turn every cell in the arc except the attacker's own cells that already
+    // fly forward. Whatever this swing throws or turns becomes the attacker's
+    // and flies along the aim at `push` or faster. Gravity adds less than
+    // `push` over the rest of the active ticks (a test checks every row), so
+    // those cells keep flying forward and are never turned twice. Any other
+    // cell, including a new one in a reused slot, is judged afresh each tick.
     for f in flying.iter_mut().flatten() {
         let d = (
             i64::from(f.position.0) - origin.0,
@@ -183,6 +189,9 @@ fn slash(
             continue;
         }
         let (vx, vy) = (i64::from(f.velocity.0), i64::from(f.velocity.1));
+        if f.owner == owner && vx * a.0 + vy * a.1 > 0 {
+            continue;
+        }
         let speed = (vx * vx + vy * vy).isqrt().min(i64::from(i32::MAX)) as i32;
         f.velocity = along(a, speed.max(s.push));
         f.owner = owner;
@@ -197,6 +206,8 @@ fn slash(
     };
     let a2 = a.0 * a.0 + a.1 * a.1;
     let (cut_limit, loose_limit) = (blade.metal_limit, s.loose_limit);
+    // Lifting only fills slots, so once none is free the search changes nothing.
+    let mut free = flying.iter().filter(|f| f.is_none()).count();
     for ring in 0..2 * i64::from(reach) {
         for row in -reach..reach {
             let dy = i64::from(2 * row + 1);
@@ -210,7 +221,7 @@ fn slash(
                     continue;
                 }
                 for out in [side, -side] {
-                    if swing.cut == cut_limit && swing.lifted == loose_limit {
+                    if free == 0 || swing.cut == cut_limit && swing.lifted == loose_limit {
                         characters[attacker].swing = swing;
                         return;
                     }
@@ -233,10 +244,14 @@ fn slash(
                     let source = (cx as u32, cy as u32);
                     let metal = found.material == Alloy;
                     if metal && swing.cut < cut_limit && cross * cross <= a2 {
-                        swing.cut += u8::from(lift(world, flying, owner, source, push, true));
+                        let done = lift(world, flying, owner, source, push, true);
+                        swing.cut += u8::from(done);
+                        free -= usize::from(done);
                     } else if !metal && swing.lifted < loose_limit {
                         // Lift refuses gas and empty cells.
-                        swing.lifted += u8::from(lift(world, flying, owner, source, push, false));
+                        let done = lift(world, flying, owner, source, push, false);
+                        swing.lifted += u8::from(done);
+                        free -= usize::from(done);
                     }
                 }
             }
@@ -286,9 +301,10 @@ fn kick(
     );
 
     let throw = (dir * s.push, -s.push / 4);
+    let mut free = flying.iter().filter(|f| f.is_none()).count();
     'cells: for n in 0..width {
         for y in top..top + height {
-            if swing.lifted == s.loose_limit {
+            if free == 0 || swing.lifted == s.loose_limit {
                 break 'cells;
             }
             let (cx, cy) = (column(n), y);
@@ -304,6 +320,7 @@ fn kick(
                 false,
             ) {
                 swing.lifted += 1;
+                free -= 1;
             }
         }
     }
@@ -759,6 +776,95 @@ mod tests {
         for (x, y) in (29..37).flat_map(|x| (36..46).map(move |y| (x, y))) {
             assert_eq!(material(&w, x, y), Empty);
         }
+    }
+
+    /// Melee, flying cells and the grid, as in `Game::step`.
+    fn full_tick(w: &mut World, cs: &mut [Character], f: &mut [Option<Flying>]) {
+        step(w, cs, f);
+        release(&mut cs[0]);
+        debris::step(w, cs, f);
+        w.step();
+    }
+
+    #[test]
+    fn a_swing_turns_each_flying_cell_once_and_never_its_own_spray() {
+        // Review case: a foreign cell enters just before the first active tick.
+        let mut w = world(80, 60);
+        let mut f = pool(8);
+        let mut cs = [actor(20, 30)];
+        press(&mut cs[0], Input::BLADE, (1, 0));
+        for age in 0..18 {
+            if age == 3 {
+                fill(&mut w, 27, 36, 1, 1, Acid);
+                f[3] = None;
+                assert!(debris::lift(&mut w, &mut f, 1, (27, 36), (-384, 0), false));
+            }
+            full_tick(&mut w, &mut cs, &mut f);
+            if (3..9).contains(&age) {
+                let cell = f.iter().flatten().next().unwrap();
+                assert_eq!(f.iter().flatten().count(), 1);
+                assert_eq!(cell.owner, 0);
+                assert_eq!(cell.velocity, (384, 16 * (age - 2)), "age {age}");
+            }
+        }
+
+        // Review case: the blade's own spray in the arena keeps its gravity.
+        let mut game = Game::arena(42);
+        game.world_mut().set(29, 145, Cell::new(Coolant)).unwrap();
+        game.step(Input {
+            held: Input::BLADE,
+            aim: (1, 0),
+        });
+        let mut seen = 0;
+        for tick in 1..30 {
+            game.step(Input::default());
+            let Some(cell) = game.flying().iter().flatten().next() else {
+                continue;
+            };
+            if !cell.stopped {
+                seen += 1;
+                assert_eq!(cell.velocity, (384, 16 * seen), "tick {tick}");
+            }
+        }
+        assert!(seen > 6, "{seen}");
+    }
+
+    #[test]
+    fn late_arrivals_and_reused_slots_are_turned_once() {
+        let mut w = world(80, 60);
+        let mut f = pool(4);
+        let mut cs = [actor(20, 30)];
+        press(&mut cs[0], Input::BLADE, (1, -1));
+        let mut turned = 0;
+        for age in 0..18 {
+            // A foreign cell flies in from outside the arc at age 5, and at
+            // age 7 a new foreign cell is born in the slot of the first one.
+            if age == 5 {
+                fill(&mut w, 40, 34, 1, 1, Regolith);
+                assert!(debris::lift(&mut w, &mut f, 1, (40, 34), (-1000, 0), false));
+            }
+            if age == 7 {
+                assert!(f[0].is_some());
+                f[0] = None;
+                fill(&mut w, 26, 33, 1, 1, Coolant);
+                assert!(debris::lift(&mut w, &mut f, 1, (26, 33), (0, 300), false));
+            }
+            let before: Vec<_> = f.iter().map(|f| f.map(|f| (f.owner, f.velocity))).collect();
+            step(&mut w, &mut cs, &mut f);
+            release(&mut cs[0]);
+            for (b, a) in before.iter().zip(&f) {
+                if let (Some((owner, _)), Some(a)) = (b, a)
+                    && *owner == 1
+                    && a.owner == 0
+                {
+                    turned += 1;
+                    // Up and to the right at the cell's own speed.
+                    assert_eq!(a.velocity.0, -a.velocity.1, "age {age}");
+                }
+            }
+            debris::step(&mut w, &cs, &mut f);
+        }
+        assert_eq!(turned, 2);
     }
     #[test]
     fn blade_turns_flying_cells_towards_the_aim() {
