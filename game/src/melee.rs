@@ -866,6 +866,113 @@ mod tests {
         }
         assert_eq!(turned, 2);
     }
+
+    #[test]
+    fn targets_entering_late_are_hit_until_the_last_active_tick() {
+        for (held, s, damage) in [
+            (Input::BLADE, &BLADES[0].strike, BLADE_HIT),
+            (Input::KICK, &KICK.strike, KICK_HIT),
+        ] {
+            let last = s.windup + s.active - 1;
+            for (enter, hit) in [(last, true), (last + 1, false)] {
+                let mut w = world(80, 60);
+                // Out of reach of both attacks until it steps in.
+                let mut cs = [actor(20, 30), actor(60, 30)];
+                press(&mut cs[0], held, (1, 0));
+                for age in 0..=last + 1 {
+                    if age == enter {
+                        cs[1].position.0 = 28 * CELL + CELL / 2;
+                    }
+                    step(&mut w, &mut cs, &mut pool(4));
+                    release(&mut cs[0]);
+                }
+                let expected = if hit { damage } else { 0 };
+                assert_eq!(cs[1].pending_damage, expected, "{held} enters at {enter}");
+            }
+        }
+    }
+
+    #[test]
+    fn kick_limit_counts_cells_over_the_whole_kick() {
+        // Box columns 26 to 33, rows 32 to 41. Half full, then refilled.
+        let mut w = world(80, 60);
+        fill(&mut w, 26, 32, 5, 10, Acid);
+        let mut f = pool(MAX_FLYING);
+        let mut cs = [actor(20, 30)];
+        press(&mut cs[0], Input::KICK, (1, 0));
+        let mut thrown = vec![];
+        for age in 0..16 {
+            if age > 2 {
+                fill(&mut w, 26, 32, 8, 10, Acid);
+            }
+            step(&mut w, &mut cs, &mut f);
+            release(&mut cs[0]);
+            thrown.push(f.iter().flatten().count());
+        }
+        assert_eq!(thrown[..4], [0, 0, 50, 80]);
+        assert!(thrown.iter().all(|&n| n <= 80));
+        assert!(f.iter().flatten().all(|f| f.cell.material == Acid));
+        assert_eq!(cs[0].swing.lifted, 80);
+    }
+
+    #[test]
+    fn dead_attackers_do_nothing() {
+        for held in [Input::BLADE, Input::KICK] {
+            let mut w = world(80, 60);
+            fill(&mut w, 26, 30, 10, 12, Regolith);
+            let grid = w.cells().to_vec();
+            let mut cs = [actor(20, 30), actor(28, 30)];
+            cs[0].health = 0;
+            swing(&mut w, &mut cs, &mut pool(64), held, (1, 0), 20);
+            assert_eq!(cs[0].swing.action, Action::Idle);
+            assert_eq!(cs[1].pending_damage, 0);
+            assert_eq!(w.cells(), grid);
+
+            // Dying mid-swing stops the strike.
+            let mut cs = [actor(20, 30), actor(60, 30)];
+            press(&mut cs[0], held, (1, 0));
+            step(&mut w, &mut cs, &mut pool(4));
+            cs[0].health = 0;
+            cs[1].position.0 = 28 * CELL + CELL / 2;
+            swing(&mut w, &mut cs, &mut pool(4), 0, (1, 0), 10);
+            assert_eq!(cs[1].pending_damage, 0);
+        }
+    }
+
+    #[test]
+    fn swing_spray_outruns_gravity_for_every_blade() {
+        for b in &BLADES {
+            let s = &b.strike;
+            assert!(crate::GRAVITY * i32::from(s.active) < s.push, "{}", b.name);
+        }
+    }
+
+    #[test]
+    fn turned_cells_follow_the_aim_up_and_down() {
+        // Origin (23, 36). |(-700, 90)| = 705 and 705 / √2 = 498.
+        for (aim, at, expected) in [
+            ((0, -3), (23, 28), (0, -705)),
+            ((2, 2), (30, 43), (498, 498)),
+        ] {
+            let mut f = [Some(Flying {
+                owner: 1,
+                cell: Cell::new(Regolith),
+                position: (at.0 * CELL + 40, at.1 * CELL + 200),
+                velocity: (-700, 90),
+                landing: (at.0 as u32, at.1 as u32),
+                stopped: false,
+            })];
+            swing(
+                &mut world(80, 60),
+                &mut [actor(20, 30)],
+                &mut f,
+                Input::BLADE,
+                aim,
+                4,
+            );
+            assert_eq!(f[0].unwrap().velocity, expected, "{aim:?}");
+        }
+    }
     #[test]
     fn blade_turns_flying_cells_towards_the_aim() {
         let mut w = world(80, 60);
