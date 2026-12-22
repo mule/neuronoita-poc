@@ -472,6 +472,9 @@ pub fn draw(game: &Game, effects: &Effects, pixels: &mut [u8]) {
             _ => {}
         }
     }
+    if let Some(player) = characters.first() {
+        draw_aim(&mut image, player);
+    }
     for (i, c) in characters.iter().enumerate().rev() {
         draw_bars(&mut image, c, i == 0, world.tick());
     }
@@ -566,15 +569,13 @@ fn draw_sweep(image: &mut Image, c: &Character) {
     });
 }
 
+/// Held where the sweep ended until the recovery is over.
 fn draw_blade(image: &mut Image, c: &Character) {
     let Some(blade) = blade_of(c) else { return };
     let Some(look) = BLADE_LOOKS.get(usize::from(c.loadout.melee)) else {
         return;
     };
     let age = active_age(c, &blade.strike);
-    if age - i32::from(blade.strike.active) >= LINGER {
-        return;
-    }
     let Some((ax, ay)) = direction((c.swing.aim.0.into(), c.swing.aim.1.into())) else {
         return;
     };
@@ -594,6 +595,36 @@ fn draw_blade(image: &mut Image, c: &Character) {
         image.put(x + across.0, y + across.1, edge);
     }
     for (x, y) in line {
+        image.put(x, y, WHITE);
+    }
+}
+
+/// How far from the body centre the aim marker sits, just outside the blade.
+const MARKER: std::ops::Range<i32> = 16..19;
+
+/// A short stroke towards the aim. The next blade swing and shot go through
+/// it. The next kick goes to its side.
+fn draw_aim(image: &mut Image, c: &Character) {
+    if c.health == 0 {
+        return;
+    }
+    let ahead = if c.facing_right { 1.0 } else { -1.0 };
+    let (dx, dy) = direction((c.input.aim.0.into(), c.input.aim.1.into())).unwrap_or((ahead, 0.0));
+    let (left, top) = cell(c.position);
+    let (ox, oy) = (left + WIDTH / 2, top + HEIGHT / 2);
+    // Work to the right and mirror, so both sides look the same.
+    let right = dx > 0.0 || dx == 0.0 && c.facing_right;
+    let at = |r: i32| {
+        let x = (dx.abs() * r as f32).floor() as i32;
+        let y = (dy * r as f32).floor() as i32;
+        (if right { ox + x } else { ox - 1 - x }, oy + y)
+    };
+    for (x, y) in MARKER.map(at) {
+        for (i, j) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+            image.darken(x + i, y + j);
+        }
+    }
+    for (x, y) in MARKER.map(at) {
         image.put(x, y, WHITE);
     }
 }
@@ -1685,6 +1716,62 @@ mod tests {
                 assert_eq!(left, right, "{aim:?} age {age}");
             }
         }
+    }
+
+    #[test]
+    fn the_aim_marker_sits_outside_the_blade_and_mirrors() {
+        for (x, y) in [(9, 0), (100, -3), (7, 7), (1, -40), (0, 9), (0, -9), (0, 0)] {
+            let mut c = standing();
+            c.input.aim = (x, y);
+            let mut right = changed(|image| draw_aim(image, &c));
+            for &(i, j) in &right {
+                let d = (i as f32 - 2.5, j as f32 - 5.5);
+                assert!(d.0.hypot(d.1) > f32::from(BLADES[0].reach), "{x} {y}");
+                let ahead = if (x, y) == (0, 0) {
+                    (1.0, 0.0)
+                } else {
+                    (x.into(), y.into())
+                };
+                assert!(d.0 * ahead.0 + d.1 * ahead.1 > 0.0);
+            }
+            c.input.aim.0 = -x;
+            c.facing_right = false;
+            let mut left = changed(|image| draw_aim(image, &c));
+            left.iter_mut().for_each(|p| p.0 = WIDTH - 1 - p.0);
+            left.sort_unstable();
+            right.sort_unstable();
+            assert!(right.len() > 6);
+            assert_eq!(left, right, "{x} {y}");
+            c.health = 0;
+            assert!(changed(|image| draw_aim(image, &c)).is_empty());
+        }
+    }
+
+    #[test]
+    fn the_blade_is_visible_on_every_tick_of_a_swing() {
+        let strike = &BLADES[0].strike;
+        for age in 0..strike.windup + strike.active + strike.recovery {
+            let mut c = standing();
+            c.swing = swing(Action::Blade, age, (9, 0));
+            let seen = changed(|image| draw_blade(image, &c));
+            assert!(seen.len() > 20, "age {age}");
+        }
+    }
+
+    #[test]
+    fn running_away_from_the_aim_plays_the_run_backwards() {
+        let strides = |facing_right: bool| -> Vec<_> {
+            let stride = |i| {
+                let mut c = standing();
+                c.facing_right = facing_right;
+                c.velocity.0 = 320;
+                c.position.0 = (4 + i) * STRIDE;
+                legs(&c, WIDTH)
+            };
+            (0..4).map(stride).collect()
+        };
+        assert_eq!(strides(true), [&RUN[0], &RUN[1], &RUN[2], &RUN[3]]);
+        assert_eq!(strides(false), [&RUN[0], &RUN[3], &RUN[2], &RUN[1]]);
     }
 
     #[test]

@@ -9,3 +9,6 @@ publish = false
 sim = { path = "../sim" }
 macroquad = "=0.4.16"
 game = { path = "../game" }
+# XInput is what the virtual Xbox pads of streaming hosts appear as on Windows.
+# It has no effect on Linux, where gilrs reads evdev and needs libudev.
+gilrs = { version = "=0.11.2", default-features = false, features = ["xinput"] }

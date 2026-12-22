@@ -111,6 +111,10 @@ impl Tape {
                         "{path} already exists. Choose another --record name."
                     ));
                 }
+                // The only sure test for a missing or read-only directory.
+                File::create_new(&path)
+                    .and_then(|_| std::fs::remove_file(&path))
+                    .map_err(|e| format!("Cannot record to {path}: {e}"))?;
             }
             tape.recording = Some((
                 path.clone(),
@@ -226,6 +230,21 @@ mod tests {
             assert_eq!(std::fs::read_to_string(taken).unwrap(), "mine");
             std::fs::remove_file(taken).unwrap();
         }
+    }
+
+    #[test]
+    fn a_missing_record_directory_is_refused_before_the_session() {
+        let directory = std::env::temp_dir().join(format!("viewer-{}-none", std::process::id()));
+        for path in [directory.join("a.rec"), std::env::temp_dir()] {
+            let mut options = Options::parse(["--record", path.to_str().unwrap()]).unwrap();
+            assert!(Tape::open(&mut options).is_err(), "{path:?}");
+        }
+        assert!(!directory.exists());
+        // A good name leaves nothing behind until something is saved.
+        let path = std::env::temp_dir().join(format!("viewer-{}-good.rec", std::process::id()));
+        let mut options = Options::parse(["--record", path.to_str().unwrap()]).unwrap();
+        assert!(Tape::open(&mut options).is_ok());
+        assert!(!path.exists() && !path.with_extension("rec.digest").exists());
     }
 
     #[test]

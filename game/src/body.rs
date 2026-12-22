@@ -1,5 +1,5 @@
 use crate::{
-    CELL, Character, GRAVITY, HEIGHT, Input, WIDTH,
+    Action, CELL, Character, GRAVITY, HEIGHT, Input, WIDTH,
     items::{ARMOUR, OUTFITS},
 };
 use sim::{
@@ -158,8 +158,10 @@ fn accelerate(c: &mut Character, ground: bool, swimming: bool) {
     let armour = &ARMOUR[c.loadout.armour as usize];
     let held = c.input.held;
     let dir = i32::from(held & Input::RIGHT != 0) - i32::from(held & Input::LEFT != 0);
-    if dir != 0 {
-        c.facing_right = dir > 0;
+    // Look at the aim, also when running away from it. An attack keeps the side
+    // it started on. An aim straight up, down or at the body changes nothing.
+    if c.swing.action == Action::Idle && c.input.aim.0 != 0 {
+        c.facing_right = c.input.aim.0 > 0;
     }
     let speed = outfit.run * i32::from(armour.run_percent) / 100;
     let accel = if ground {
@@ -347,7 +349,7 @@ mod tests {
                 for _ in 0..3 {
                     tick(&w, &mut c, Input::LEFT);
                 }
-                assert!(c.position.0 < 24 * CELL && !c.facing_right);
+                assert!(c.position.0 < 24 * CELL && c.facing_right, "no aim");
             }
         }
     }
@@ -684,6 +686,8 @@ mod tests {
             let (held, push) = script(t);
             c.velocity.0 += push;
             m.velocity.0 -= push;
+            c.input.aim = ([9, 0, -9][(t / 5 % 3) as usize], 2);
+            m.input.aim = (-c.input.aim.0, 2);
             tick(w, &mut c, held);
             tick(&other, &mut m, swap(held));
             assert_eq!((m.position, m.velocity), mirrored(w, &c), "tick {t}");
