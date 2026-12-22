@@ -65,6 +65,7 @@ pub fn lift(
         velocity,
         landing: source,
         stopped: false,
+        handled: 0,
     });
     true
 }

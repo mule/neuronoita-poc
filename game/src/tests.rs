@@ -74,9 +74,12 @@ fn digest_tracks_transient_state_and_slot_order() {
         velocity: (0, 0),
         landing: (0, 0),
         stopped: true,
+        handled: 0,
     });
     changed(&g);
     g.flying[0].as_mut().unwrap().cell.temperature = -1;
+    changed(&g);
+    g.flying[0].as_mut().unwrap().handled = 0b100;
     changed(&g);
     g.flying.swap(0, 1);
     changed(&g);

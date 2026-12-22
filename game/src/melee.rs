@@ -146,6 +146,39 @@ fn strike_targets(
     }
 }
 
+/// `Flying::handled` bit for a character. Later characters have none and do
+/// not turn flying cells, since nothing would stop a second turn.
+fn handled_bit(attacker: usize) -> u8 {
+    if attacker < TRACKED { 1 << attacker } else { 0 }
+}
+
+/// [`lift`], then mark the new flight with `bit`. Lift fills the first free
+/// slot and every slot before `next` is taken, so moving `next` forward finds
+/// the new flight. One tick scans the pool at most once this way.
+#[allow(clippy::too_many_arguments)]
+fn throw(
+    world: &mut World,
+    flying: &mut [Option<Flying>],
+    next: &mut usize,
+    owner: u8,
+    source: (u32, u32),
+    velocity: Vector,
+    cut: bool,
+    bit: u8,
+) -> bool {
+    while flying.get(*next).is_some_and(Option::is_some) {
+        *next += 1;
+    }
+    let done = lift(world, flying, owner, source, velocity, cut);
+    if done {
+        if let Some(Some(f)) = flying.get_mut(*next) {
+            f.handled |= bit;
+        }
+        *next += 1;
+    }
+    done
+}
+
 /// One active blade tick: strike, turn flying cells, then cut metal on the
 /// line and lift loose cells in the arc, nearest first.
 fn slash(
@@ -174,27 +207,26 @@ fn slash(
         i64::from(ox) * i64::from(CELL),
         i64::from(oy) * i64::from(CELL),
     );
-    // Turn every cell in the arc except the attacker's own cells that already
-    // fly forward. Whatever this swing throws or turns becomes the attacker's
-    // and flies along the aim at `push` or faster. Gravity adds less than
-    // `push` over the rest of the active ticks (a test checks every row), so
-    // those cells keep flying forward and are never turned twice. Any other
-    // cell, including a new one in a reused slot, is judged afresh each tick.
+    // Turn every cell in the arc that this slash has not turned or thrown yet,
+    // whoever owns it. A new flight, also in a reused slot, starts unmarked.
+    let bit = handled_bit(attacker);
     for f in flying.iter_mut().flatten() {
         let d = (
             i64::from(f.position.0) - origin.0,
             i64::from(f.position.1) - origin.1,
         );
-        if f.stopped || !in_arc(d, a, i64::from(reach * CELL), arc) {
+        if bit == 0
+            || f.stopped
+            || f.handled & bit != 0
+            || !in_arc(d, a, i64::from(reach * CELL), arc)
+        {
             continue;
         }
         let (vx, vy) = (i64::from(f.velocity.0), i64::from(f.velocity.1));
-        if f.owner == owner && vx * a.0 + vy * a.1 > 0 {
-            continue;
-        }
         let speed = (vx * vx + vy * vy).isqrt().min(i64::from(i32::MAX)) as i32;
         f.velocity = along(a, speed.max(s.push));
         f.owner = owner;
+        f.handled |= bit;
     }
 
     // Rings of growing distance in half cells. Inside a ring, rows run top to
@@ -208,6 +240,7 @@ fn slash(
     let (cut_limit, loose_limit) = (blade.metal_limit, s.loose_limit);
     // Lifting only fills slots, so once none is free the search changes nothing.
     let mut free = flying.iter().filter(|f| f.is_none()).count();
+    let mut next = 0;
     for ring in 0..2 * i64::from(reach) {
         for row in -reach..reach {
             let dy = i64::from(2 * row + 1);
@@ -244,12 +277,12 @@ fn slash(
                     let source = (cx as u32, cy as u32);
                     let metal = found.material == Alloy;
                     if metal && swing.cut < cut_limit && cross * cross <= a2 {
-                        let done = lift(world, flying, owner, source, push, true);
+                        let done = throw(world, flying, &mut next, owner, source, push, true, bit);
                         swing.cut += u8::from(done);
                         free -= usize::from(done);
                     } else if !metal && swing.lifted < loose_limit {
                         // Lift refuses gas and empty cells.
-                        let done = lift(world, flying, owner, source, push, false);
+                        let done = throw(world, flying, &mut next, owner, source, push, false, bit);
                         swing.lifted += u8::from(done);
                         free -= usize::from(done);
                     }
@@ -379,6 +412,7 @@ fn kick(
 ///     velocity: (-300, 0),
 ///     landing: (52, 112),
 ///     stopped: false,
+///     handled: 0,
 /// };
 /// let mut flying = vec![Some(full); MAX_FLYING];
 /// let mut few: Vec<Option<Flying>> = vec![None; 40];
@@ -405,6 +439,13 @@ pub fn step(world: &mut World, characters: &mut [Character], flying: &mut [Optio
             continue;
         }
         advance(c);
+        if c.swing.action == Action::Blade && c.swing.age == 0 {
+            // A new slash may turn every cell once more.
+            let keep = !handled_bit(i);
+            for f in flying.iter_mut().flatten() {
+                f.handled &= keep;
+            }
+        }
         let Some(s) = strike(c) else { continue };
         if !striking(s, c.swing.age) {
             continue;
@@ -940,14 +981,6 @@ mod tests {
     }
 
     #[test]
-    fn swing_spray_outruns_gravity_for_every_blade() {
-        for b in &BLADES {
-            let s = &b.strike;
-            assert!(crate::GRAVITY * i32::from(s.active) < s.push, "{}", b.name);
-        }
-    }
-
-    #[test]
     fn turned_cells_follow_the_aim_up_and_down() {
         // Origin (23, 36). |(-700, 90)| = 705 and 705 / √2 = 498.
         for (aim, at, expected) in [
@@ -961,6 +994,7 @@ mod tests {
                 velocity: (-700, 90),
                 landing: (at.0 as u32, at.1 as u32),
                 stopped: false,
+                handled: 0,
             })];
             swing(
                 &mut world(80, 60),
@@ -975,7 +1009,8 @@ mod tests {
     }
 
     #[test]
-    fn own_cells_are_turned_unless_they_already_fly_forward() {
+    fn own_fresh_cells_are_turned_on_first_contact() {
+        // Owner and direction say nothing about which slash handled a cell.
         let own = |x: i32, velocity: Vector| {
             Some(Flying {
                 owner: 0,
@@ -984,19 +1019,137 @@ mod tests {
                 velocity,
                 landing: (x as u32, 35),
                 stopped: false,
+                handled: 0,
             })
         };
         let mut f = [own(30, (-500, 0)), own(32, (300, -50)), own(34, (0, 400))];
-        swing(
-            &mut world(80, 60),
-            &mut [actor(20, 30)],
-            &mut f,
-            Input::BLADE,
-            (1, 0),
-            4,
-        );
-        let v: Vec<_> = f.iter().flatten().map(|f| f.velocity).collect();
-        assert_eq!(v, [(500, 0), (300, -50), (400, 0)]);
+        let mut cs = [actor(20, 30)];
+        swing(&mut world(80, 60), &mut cs, &mut f, Input::BLADE, (1, 0), 4);
+        let v: Vec<_> = f
+            .iter()
+            .flatten()
+            .map(|f| (f.velocity, f.handled))
+            .collect();
+        assert_eq!(v, [((500, 0), 1), ((384, 0), 1), ((400, 0), 1)]);
+
+        // Review case: the player's own fresh jet grain is batted down-right.
+        let mut game = Game::arena(42);
+        game.world_mut().set(27, 153, Cell::new(Regolith)).unwrap();
+        let mut grain = None;
+        for (tick, held) in [Input::BLADE | Input::JUMP, 0, Input::JUMP, 0]
+            .into_iter()
+            .enumerate()
+        {
+            game.step(Input { held, aim: (3, 1) });
+            if tick == 2 {
+                grain = game.flying().iter().position(|f| {
+                    f.is_some_and(|f| f.position == (7263, 39045) && f.velocity == (223, -251))
+                });
+            }
+        }
+        let grain = game.flying()[grain.expect("jet grain at tick 3")].unwrap();
+        assert_eq!((grain.owner, grain.velocity), (0, (364, 137)));
+
+        // Review case: a pistol fragment born in the arc mid-swing, as #44
+        // throws it, is turned on the next tick.
+        let mut game = Game::arena(42);
+        game.step(Input {
+            held: Input::BLADE,
+            aim: (1, 0),
+        });
+        game.step(Input::default());
+        game.step(Input::default());
+        game.world_mut().set(29, 146, Cell::new(Regolith)).unwrap();
+        assert!(debris::lift(
+            &mut game.world,
+            &mut game.flying,
+            0,
+            (29, 146),
+            (192, -240),
+            false
+        ));
+        game.step(Input::default());
+        let fragment = game.flying().iter().flatten().next().unwrap();
+        assert_eq!(fragment.velocity, (384, 16));
+    }
+
+    #[test]
+    fn a_new_slash_turns_the_same_cell_again() {
+        let mut w = world(80, 60);
+        let mut f = [Some(Flying {
+            owner: 1,
+            cell: Cell::new(Acid),
+            position: (30 * CELL + 40, 35 * CELL + 200),
+            velocity: (-700, 90),
+            landing: (30, 35),
+            stopped: false,
+            handled: 0,
+        })];
+        let mut cs = [actor(20, 30)];
+        press(&mut cs[0], Input::BLADE, (1, 0));
+        for t in 0..40 {
+            if [6, 20].contains(&t) {
+                // Knocked back by something else: only a new slash answers.
+                f[0].as_mut().unwrap().velocity = (-50, 300);
+            }
+            if t == 18 {
+                press(&mut cs[0], Input::BLADE, (1, 0));
+            }
+            if t == 18 || t == 19 {
+                let expected = if t == 18 { 1 } else { 0 };
+                assert_eq!(f[0].unwrap().handled, expected, "tick {t}");
+            }
+            step(&mut w, &mut cs, &mut f);
+            release(&mut cs[0]);
+            let v = f[0].unwrap().velocity;
+            match t {
+                3..6 => assert_eq!(v, (705, 0), "tick {t}"),
+                6..21 => assert_eq!(v, (-50, 300), "tick {t}"),
+                21.. => assert_eq!(v, (384, 0), "tick {t}"),
+                _ => {}
+            }
+        }
+
+        // Character 10 has no bit and leaves flying cells alone.
+        let mut cs = [actor(60, 30); 11];
+        cs[10] = actor(20, 30);
+        f[0].as_mut().unwrap().velocity = (-50, 300);
+        press(&mut cs[10], Input::BLADE, (1, 0));
+        for _ in 0..18 {
+            step(&mut w, &mut cs, &mut f);
+            release(&mut cs[10]);
+        }
+        assert_eq!(f[0].unwrap().velocity, (-50, 300));
+    }
+
+    #[test]
+    fn two_slashes_each_turn_a_cell_once() {
+        // Review case: blades facing each other share one stationary cell.
+        let mut w = world(80, 60);
+        let mut f = pool(4);
+        let mut cs = [actor(20, 30), actor(35, 30)];
+        press(&mut cs[0], Input::BLADE, (1, 0));
+        press(&mut cs[1], Input::BLADE, (-1, 0));
+        for age in 0..18 {
+            if age == 3 {
+                fill(&mut w, 31, 36, 1, 1, Acid);
+                assert!(debris::lift(&mut w, &mut f, 2, (31, 36), (0, 0), false));
+            }
+            step(&mut w, &mut cs, &mut f);
+            release(&mut cs[0]);
+            release(&mut cs[1]);
+            if (3..6).contains(&age)
+                && let Some(cell) = f[0]
+            {
+                // Character 0 turns it right, then character 1 turns it left,
+                // and neither turns it again.
+                assert_eq!(cell.owner, 1, "age {age}");
+                assert_eq!(cell.handled, 0b11, "age {age}");
+                assert_eq!(cell.velocity, (-384, 16 * (age - 3)), "age {age}");
+            }
+            debris::step(&mut w, &cs, &mut f);
+            w.step();
+        }
     }
     #[test]
     fn blade_turns_flying_cells_towards_the_aim() {
@@ -1009,6 +1162,7 @@ mod tests {
                 velocity,
                 landing: (x as u32, y as u32),
                 stopped,
+                handled: 0,
             })
         };
         let mut f = [
@@ -1162,6 +1316,7 @@ mod tests {
             velocity: (0, 0),
             landing: (5, 5),
             stopped: false,
+            handled: 0,
         };
         let mut f = vec![Some(parked); MAX_FLYING];
         let mut cs = [actor(20, 30), actor(28, 30)];
@@ -1357,6 +1512,7 @@ mod tests {
                     velocity: (roll(1200) - 600, roll(1200) - 600),
                     landing: ((x / CELL) as u32, (y / CELL) as u32),
                     stopped: roll(4) == 0,
+                    handled: roll(256) as u8,
                 });
             }
             let mut mw = flip(&w);
