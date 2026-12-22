@@ -3,7 +3,10 @@
 mod cli;
 
 use cli::{Options, Tape};
-use game::{Input, items, record::Scene};
+use game::{
+    Character, Input, items,
+    record::{Recording, Scene},
+};
 use macroquad::input::utils::{register_input_subscriber, repeat_all_miniquad_input};
 use macroquad::miniquad::conf::{LinuxBackend, Platform};
 use macroquad::miniquad::{EventHandler, KeyMods};
@@ -14,12 +17,13 @@ use viewer::brush::paint;
 use viewer::frame::{Viewport, rgba};
 use viewer::input::Controls;
 use viewer::session::{Control, Session};
+use viewer::sprite::{Effects, LOW_HEALTH, battery_empty, gun_colour};
 
 fn main() {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
         println!(
-            "viewer [--seed N] [--scene arena|chamber|stress] [--record FILE | --replay FILE] [--frames N]\nA/D run, Space/W jump or hold for jet, S sink, Q gun, T outfit. Attacks inactive.\nP pause, . step, R reset, N next seed, Esc quit. B paint, 0-6 material, wheel radius, left drag."
+            "viewer [--seed N] [--scene arena|chamber|stress] [--record FILE | --replay FILE] [--frames N]\nA/D run, Space/W jump or hold for jet, S sink, Q gun, T outfit.\nMouse aim, left button shoot, right button or E blade, F kick.\nP pause, . step, R reset, N next seed, Esc quit. B paint, 0-6 material, wheel radius, left drag."
         );
         return;
     }
@@ -141,26 +145,18 @@ struct Play {
     tape: Tape,
     painting: bool,
     benchmark: bool,
+    /// Input for each tick of an arena benchmark, repeated from its start.
+    route: Vec<Input>,
+    effects: Effects,
     cycle_stress: bool,
 }
 
-// A run across the dust, a swim, a flight and a change of equipment.
-fn scripted(tick: u64) -> Input {
-    let held = match tick % 737 {
-        0..=73 => Input::RIGHT,
-        110 => Input::JUMP,
-        135..=146 => Input::DOWN,
-        150..=211 => Input::RIGHT | Input::JUMP,
-        212..=270 => Input::RIGHT,
-        300 => Input::NEXT_GUN | Input::NEXT_OUTFIT,
-        341 => Input::JUMP,
-        372..=386 => Input::DOWN,
-        _ => 0,
-    };
-    Input {
-        held,
-        aim: (30, -4),
-    }
+/// The fixed recording with every attack, one input per tick.
+fn attack_route() -> Vec<Input> {
+    let text = include_str!("../../game/tests/fixtures/attacks.rec");
+    let recording = Recording::decode(text).expect("valid fixture");
+    let run = |(n, input)| std::iter::repeat_n(input, n as usize);
+    recording.runs.into_iter().flat_map(run).collect()
 }
 
 impl Play {
@@ -186,6 +182,7 @@ impl Play {
         let reset = live && (pressed(KeyCode::R) || pressed(KeyCode::N));
         if reset {
             self.tape.stop(session.game(), "reset");
+            self.effects = Effects::default();
             session.control(if pressed(KeyCode::N) {
                 Control::NextSeed
             } else {
@@ -211,10 +208,12 @@ impl Play {
                     .controls
                     .tick(frame.view, frame.pointer, session.world(), player);
                 if self.benchmark {
-                    input = scripted(session.world().tick());
+                    input = self.route[session.world().tick() as usize % self.route.len()];
                 }
             }
+            self.effects.before(session.game());
             session.step(self.tape.input(input));
+            self.effects.after(session.game());
             self.tape.after_tick(session.game());
             if self.cycle_stress && session.world().tick() == 120 {
                 *session.world_mut() = scene::stress(session.world().seed());
@@ -232,12 +231,12 @@ struct Timings {
 
 // Time the same seed and tick twice outside the frame loop. The core
 // exposes no inner timer, so this paired difference includes timing noise.
-fn estimate_overhead(seed: u64, frames: usize) {
+fn estimate_overhead(seed: u64, frames: usize, route: &[Input]) {
     let mut game = game::Game::arena(seed);
     let mut baseline = game::Game::arena(seed);
     let mut samples = Vec::new();
     for i in 0..frames {
-        let input = scripted(i as u64);
+        let input = route[i % route.len()];
         let start = Instant::now();
         game.step(input);
         let full = start.elapsed();
@@ -435,6 +434,42 @@ impl EventHandler for Painter<'_> {
     }
 }
 
+/// Health, jet, gun and outfit, with warnings in red.
+fn equipment(p: &Character) -> Vec<(String, Color)> {
+    let warn = |on, text: String, note| {
+        if on {
+            (text + note, Color::from_rgba(255, 90, 110, 255))
+        } else {
+            (text, WHITE)
+        }
+    };
+    let outfit = items::OUTFITS.get(usize::from(p.loadout.outfit));
+    let gun = items::GUNS.get(usize::from(p.loadout.ranged));
+    let [r, g, b] = gun_colour(p.loadout.ranged);
+    let health = format!("   HP {}", p.health.div_ceil(60));
+    let jet = format!(
+        "   Jet {}/{}",
+        p.energy / 2,
+        outfit.map_or(0, |o| o.capacity / 2)
+    );
+    vec![
+        if p.health == 0 {
+            warn(true, health, " DEAD")
+        } else {
+            warn(p.health <= LOW_HEALTH, health, " LOW")
+        },
+        warn(p.health != 0 && battery_empty(p), jet, " EMPTY"),
+        (
+            format!("   {}", gun.map_or("Unknown gun", |g| g.name)),
+            Color::from_rgba(r, g, b, 255),
+        ),
+        (
+            format!("   {}", outfit.map_or("Unknown outfit", |o| o.name)),
+            WHITE,
+        ),
+    ]
+}
+
 fn draw(session: &Session, texture: &Texture2D, view: Viewport, brush: &Brush, play: &Play) {
     let world = session.world();
     clear_background(BLACK);
@@ -469,23 +504,19 @@ fn draw(session: &Session, texture: &Texture2D, view: Viewport, brush: &Brush, p
     } else {
         "Running"
     };
-    let mut status = format!(
-        "{state}   Seed {}   Tick {}   {} FPS",
-        world.seed(),
-        world.tick(),
-        get_fps()
-    );
+    let mut parts = vec![(
+        format!(
+            "{state}   Seed {}   Tick {}   {} FPS",
+            world.seed(),
+            world.tick(),
+            get_fps()
+        ),
+        WHITE,
+    )];
     if let Some(p) = session.game().characters().first() {
-        let outfit = &items::OUTFITS[p.loadout.outfit as usize];
-        status += &format!(
-            "   HP {}   Jet {}/{}   {}   {}",
-            p.health.div_ceil(60),
-            p.energy / 2,
-            outfit.capacity / 2,
-            items::GUNS[p.loadout.ranged as usize].name,
-            outfit.name
-        );
+        parts.extend(equipment(p));
     }
+    let mut status = String::new();
     if play.painting {
         status += &format!(
             "   {}   Radius {}",
@@ -496,19 +527,29 @@ fn draw(session: &Session, texture: &Texture2D, view: Viewport, brush: &Brush, p
     }
     status += "   ";
     status += &play.tape.status;
-    let width = measure_text(&status, None, 24, 1.0).width;
-    let scale = ((screen_width() - 24.0) / width).clamp(0.0, 1.0);
+    parts.push((status, WHITE));
+    // The whole line scales down together to fit the window.
+    let widths: Vec<_> = parts
+        .iter()
+        .map(|(text, _)| measure_text(text, None, 24, 1.0).width)
+        .collect();
+    let scale = ((screen_width() - 24.0) / widths.iter().sum::<f32>()).clamp(0.0, 1.0);
     if scale > 0.0 {
-        draw_text_ex(
-            &status,
-            12.0,
-            25.0,
-            TextParams {
-                font_size: 24,
-                font_scale: scale,
-                ..Default::default()
-            },
-        );
+        let mut x = 12.0;
+        for ((text, color), width) in parts.iter().zip(widths) {
+            draw_text_ex(
+                text,
+                x,
+                25.0,
+                TextParams {
+                    font_size: 24,
+                    font_scale: scale,
+                    color: *color,
+                    ..Default::default()
+                },
+            );
+            x += width * scale;
+        }
     }
 }
 
@@ -523,6 +564,7 @@ async fn run(options: Options, tape: Tape) {
     let mut play = Play {
         tape,
         benchmark,
+        route: attack_route(),
         cycle_stress: benchmark && options.scene == Scene::Stress,
         painting: interactive && options.scene != Scene::Arena,
         ..Play::default()
@@ -604,7 +646,7 @@ async fn run(options: Options, tape: Tape) {
             macroquad::miniquad::window::set_cursor_grab(brush.down);
         }
         rgba(session.world(), &mut image.bytes).expect("image matches scene dimensions");
-        viewer::sprite::draw(session.game(), &mut image.bytes);
+        viewer::sprite::draw(session.game(), &play.effects, &mut image.bytes);
         let cost = cpu.elapsed();
         texture.update(&image);
         draw(&session, &texture, view, &brush, &play);
@@ -637,7 +679,7 @@ async fn run(options: Options, tape: Tape) {
             if frame == limit {
                 timings.report(frame);
                 if benchmark && options.scene == Scene::Arena {
-                    estimate_overhead(options.seed, frame);
+                    estimate_overhead(options.seed, frame, &play.route);
                 }
                 break;
             }
@@ -962,10 +1004,7 @@ mod tests {
         painter.mouse_button_down_event(MouseButton::Left, 40., 50.);
         assert_ne!(s.game().digest(), digest);
         assert_eq!(play.tape.status, "Saved (paint)");
-        let mut duplicate = Tape::open(&mut options).unwrap();
-        duplicate.input(Input::default());
-        duplicate.stop(s.game(), "reset");
-        assert!(duplicate.failed);
+        assert!(Tape::open(&mut options).is_err(), "the name is taken");
         let mut options = Options::parse(["--replay", path]).unwrap();
         for mismatch in [false, true] {
             if mismatch {
@@ -992,18 +1031,98 @@ mod tests {
         std::fs::remove_file(format!("{path}.digest")).unwrap();
     }
 
+    /// CI runs this on Windows and Linux.
     #[test]
-    fn benchmark_follows_fixed_recording() {
-        let rec =
-            game::record::Recording::decode(include_str!("../../game/tests/fixtures/movement.rec"))
-                .unwrap();
-        let mut tick = 0;
-        for (n, input) in rec.runs {
-            for _ in 0..n {
-                assert_eq!(scripted(tick), input);
-                tick += 1;
+    fn attack_recording_uses_every_attack_and_matches_its_digests() {
+        use game::Action::{Blade, Kick};
+        use sim::Material::Alloy;
+        let log = include_str!("../../game/tests/fixtures/attacks.rec.digest");
+        let mut expected = log.lines().peekable();
+        let mut game = game::Game::arena(42);
+        let mut check = |game: &game::Game, last: bool| {
+            let now = format!("tick={} digest={:016x}", game.world().tick(), game.digest());
+            let tick = |line: &str| line.split(' ').next().map(str::to_owned);
+            if expected.peek().is_some_and(|line| tick(line) == tick(&now)) {
+                assert_eq!(expected.next(), Some(now.as_str()));
             }
+            assert!(
+                !last || expected.peek().is_none(),
+                "a checkpoint is missing"
+            );
+        };
+        check(&game, false);
+        let route = attack_route();
+        let (mut shots, mut outfits, mut swings) = ([0; 2], [0; 2], [0; 2]);
+        let (mut cut, mut turned, mut wall_kicks, mut deaths) = (0, 0, 0, 0);
+        for (i, &input) in route.iter().enumerate() {
+            let old = game.characters().to_vec();
+            let flying = game.flying().to_vec();
+            game.step(input);
+            check(&game, i + 1 == route.len());
+            let (was, now) = (old[0], game.characters()[0]);
+            shots[usize::from(now.loadout.ranged)] +=
+                usize::from(now.gun_cooldown > was.gun_cooldown);
+            outfits[usize::from(now.loadout.outfit)] += 1;
+            if now.swing.age == 0 {
+                swings[0] += usize::from(now.swing.action == Blade);
+                swings[1] += usize::from(now.swing.action == Kick);
+            }
+            cut += usize::from(now.swing.cut.saturating_sub(was.swing.cut));
+            wall_kicks += usize::from(now.swing.wall_kicked && !was.swing.wall_kicked);
+            turned += flying
+                .iter()
+                .zip(game.flying())
+                .filter(|(was, now)| {
+                    matches!((was, now), (Some(a), Some(b))
+                        if a.handled & 1 == 0
+                            && b.handled & 1 == 1
+                            && a.cell == b.cell
+                            && (a.position.0 - b.position.0).abs() < 6 * game::CELL)
+                })
+                .count();
+            deaths += old
+                .iter()
+                .zip(game.characters())
+                .filter(|(was, now)| was.health != 0 && now.health == 0)
+                .count();
         }
-        assert_eq!(tick, 737);
+        // The player walked through the wall it cut, 6 cells wide and 12 high.
+        let wall = (130..154).filter(|&y| game.world().get(148, y).unwrap().material == Alloy);
+        assert!(wall.count() <= 12, "the wall still stands");
+        for (what, count) in [
+            ("pistol", shots[0]),
+            ("scatter gun", shots[1]),
+            ("Runner", outfits[0]),
+            ("Lift rig", outfits[1]),
+            ("blade", swings[0]),
+            ("kick", swings[1]),
+            ("metal cut", cut),
+            ("turned cell", turned),
+            ("wall kick", wall_kicks),
+            ("death", deaths),
+        ] {
+            assert!(count > 0, "no {what}");
+        }
+    }
+
+    #[test]
+    fn unknown_equipment_has_a_header_and_warnings_have_words() {
+        let mut player = game::Game::arena(42).characters()[0];
+        let text =
+            |p: &Character| -> String { equipment(p).into_iter().map(|part| part.0).collect() };
+        assert_eq!(
+            text(&player),
+            "   HP 100   Jet 100/100   Pulse pistol   Runner"
+        );
+        player.health = LOW_HEALTH;
+        player.energy = 0;
+        player.loadout.ranged = 200;
+        player.loadout.outfit = 200;
+        assert_eq!(
+            text(&player),
+            "   HP 30 LOW   Jet 0/0 EMPTY   Unknown gun   Unknown outfit"
+        );
+        player.health = 0;
+        assert!(text(&player).contains("HP 0 DEAD"));
     }
 }

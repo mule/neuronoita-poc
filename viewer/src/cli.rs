@@ -104,6 +104,14 @@ impl Tape {
             tape.status = "Replay".into();
         }
         if let Some(path) = &options.record {
+            // Saving never replaces a file, so find out before the session.
+            for path in [path.clone(), format!("{path}.digest")] {
+                if std::fs::symlink_metadata(&path).is_ok() {
+                    return Err(format!(
+                        "{path} already exists. Choose another --record name."
+                    ));
+                }
+            }
             tape.recording = Some((
                 path.clone(),
                 Recording {
@@ -203,6 +211,21 @@ mod tests {
         assert_eq!(saved.runs, [(MAX_TICKS, Input::default())]);
         std::fs::remove_file(path.with_extension("rec.digest")).unwrap();
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_taken_record_name_is_refused_before_the_session() {
+        let path = std::env::temp_dir().join(format!("viewer-{}-taken.rec", std::process::id()));
+        let digest = path.with_extension("rec.digest");
+        let mut options = Options::parse(["--record", path.to_str().unwrap()]).unwrap();
+        for taken in [&path, &digest] {
+            assert!(Tape::open(&mut options).is_ok());
+            std::fs::write(taken, "mine").unwrap();
+            let error = Tape::open(&mut options).err().unwrap();
+            assert!(error.contains(taken.to_str().unwrap()), "{error}");
+            assert_eq!(std::fs::read_to_string(taken).unwrap(), "mine");
+            std::fs::remove_file(taken).unwrap();
+        }
     }
 
     #[test]
