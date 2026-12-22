@@ -318,12 +318,12 @@ fn kick(
 /// flying dust and turns flying cells in its arc towards the aim, which then
 /// belong to the attacker. A full pool leaves the cells where they are.
 ///
-/// Nothing here allocates. This counts the heap calls of whole ticks with
-/// every slot taken while slashing and kicking in the arena.
+/// Nothing here allocates. This counts the heap calls of slashes and kicks into
+/// dust and metal, with every slot taken and with a small pool, and of arena ticks.
 ///
 /// ```standalone_crate
+/// use sim::{Cell, Material::*, World};
 /// use game::{Flying, Game, Input, MAX_FLYING, melee};
-/// use sim::{Cell, Material::*};
 /// use std::alloc::{GlobalAlloc, Layout, System};
 /// use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 ///
@@ -343,19 +343,29 @@ fn kick(
 /// static COUNTER: Counter = Counter;
 ///
 /// let mut game = Game::arena(42);
-/// let mut world = game.world().clone();
+/// let mut world = World::new(320, 180, 42).unwrap();
+/// for x in 0..320 {
+///     for y in 100..180 {
+///         let m = match (x, y) {
+///             (50, _) | (_, 150..) => Alloy,
+///             (51.., _) | (_, 120..) => Regolith,
+///             _ => continue,
+///         };
+///         world.set(x, y, Cell::new(m));
+///     }
+/// }
 /// let mut characters = game.characters().to_vec();
 /// let full = Flying {
 ///     owner: 1,
 ///     cell: Cell::new(Regolith),
-///     position: (60 * 256, 140 * 256),
+///     position: (52 * 256, 112 * 256),
 ///     velocity: (-300, 0),
-///     landing: (60, 140),
+///     landing: (52, 112),
 ///     stopped: false,
 /// };
 /// let mut flying = vec![Some(full); MAX_FLYING];
 /// let mut few: Vec<Option<Flying>> = vec![None; 40];
-/// characters[0].position = (40 * 256 + 128, 130 * 256);
+/// characters[0].position = (40 * 256 + 128, 108 * 256);
 ///
 /// // The counter works.
 /// CALLS.store(0, Relaxed);
