@@ -783,6 +783,7 @@ mod tests {
             velocity: (0, 0),
             landing: (0, 0),
             stopped: false,
+            handled: 0,
         }
     }
 

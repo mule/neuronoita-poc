@@ -133,6 +133,10 @@ pub struct Flying {
     /// Last empty grid coordinates for landing retries.
     pub landing: (u32, u32),
     pub stopped: bool,
+    /// Bit i is set once character i's current slash has turned or thrown this
+    /// cell, so that one slash turns it at most once. A new slash clears the
+    /// bit again. A new flight starts at 0.
+    pub handled: u8,
 }
 pub const MAX_FLYING: usize = 1024;
 pub const MAX_BOLTS: usize = 64;

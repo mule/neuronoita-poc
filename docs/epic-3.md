@@ -114,6 +114,7 @@ Positions are whole numbers in 1/256 cell. A character moves one cell at a time,
 - A flying cell follows gravity and lands in the last empty cell before an obstacle.
 - If that cell has filled up meanwhile, it searches nearby in a fixed order and tries again next tick. The prototype needed this: without it, 46 of 512 cells never landed.
 - A flying cell that reaches another character stops there, so kicked acid burns the target.
+- Each flying cell keeps one bit per character index 0 to 7, set once that character's current slash has turned or thrown it, so one slash turns a cell at most once. A new flight starts with no bits, and a new slash clears its own bit. `Game::digest` hashes these bits after `stopped`.
 - For each material, grid plus flying cells stays constant, apart from metal turned to dust and the Epic 1 reactions.
 - **Exhaust** moves up to 6 loose cells per tick from the 10 rows below the feet. **Landing** in liquid at 1.5 cells per tick or faster throws up to 24.
 

@@ -6,7 +6,8 @@ impl Game {
     /// flags and enum tags one byte. Hash previous buttons, character count
     /// (u8), characters in ID order, then all bolt and flying slots in index
     /// order. Each slot starts with 0 for vacant or 1 and its fields for
-    /// occupied. Fields follow declaration order, Cell uses Epic 1 order.
+    /// occupied. Fields follow declaration order, Cell uses Epic 1 order. A
+    /// flying slot ends with stopped, then the handled bits (u8).
     pub fn digest(&self) -> u64 {
         let Game {
             world,
@@ -138,6 +139,7 @@ impl Game {
                 velocity,
                 landing,
                 stopped,
+                handled,
             }) = slot
             {
                 let Cell {
@@ -164,7 +166,8 @@ impl Game {
                     velocity.1,
                     landing.0,
                     landing.1,
-                    stopped as u8
+                    stopped as u8,
+                    handled
                 );
             }
         }
