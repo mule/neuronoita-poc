@@ -25,8 +25,8 @@ pub fn step(
         }
     }
 
-    for i in 0..bolts.len() {
-        let Some(mut bolt) = bolts[i].take() else {
+    for slot in bolts {
+        let Some(mut bolt) = slot.take() else {
             continue;
         };
         let Some(gun) = GUNS.get(usize::from(bolt.gun)) else {
@@ -34,21 +34,13 @@ pub fn step(
         };
         let Some((site, target)) = advance(world, characters, &mut bolt, gun) else {
             if bolt.remaining > 0 {
-                bolts[i] = Some(bolt);
+                *slot = Some(bolt);
             }
             continue;
         };
         if let Some(id) = target {
-            let bit = 1u8 << id;
-            if bolt.hits & bit == 0 {
-                health::hit(&mut characters[id], gun.damage, (0, 0));
-                // Even pellets that moved earlier must remember this hit next tick.
-                for other in bolts.iter_mut().flatten() {
-                    if other.owner == bolt.owner && other.fired_at == bolt.fired_at {
-                        other.hits |= bit;
-                    }
-                }
-            }
+            // Each pellet is one attack and is consumed on first contact.
+            health::hit(&mut characters[id], gun.damage, (0, 0));
         }
         impact(world, flying, &bolt, gun, site);
     }
@@ -94,12 +86,11 @@ fn fire(c: &mut Character, owner: u8, gun: &Gun, tick: u64, bolts: &mut [Option<
     } else {
         (i32::from(x), i32::from(y))
     };
-    // The rounded body straddles a column boundary. Start in the forward
-    // subcell on either side of it, in the middle of the centre row.
+    // Choose the subcell on the aimed side of each centre line.
     let (cx, cy) = c.centre();
     let position = (
         cx.div_euclid(CELL) * CELL - i32::from(side < 0),
-        cy.div_euclid(CELL) * CELL + CELL / 2,
+        cy.div_euclid(CELL) * CELL - i32::from(y < 0),
     );
     let gaps = i64::from(gun.pellets - 1);
     let mut free = bolts.iter_mut().filter(|b| b.is_none());
@@ -156,8 +147,7 @@ fn advance(
         if matches!(cell.material, Alloy | Regolith | Coolant | Acid) {
             return Some(((x, y), None));
         }
-        // The arena has four characters. Bolt::hits has one bit per target.
-        for (id, c) in characters.iter().take(u8::BITS as usize).enumerate() {
+        for (id, c) in characters.iter().enumerate() {
             if id != usize::from(bolt.owner)
                 && c.health != 0
                 && (0..WIDTH).contains(&(x - c.position.0.div_euclid(CELL)))
@@ -338,31 +328,31 @@ mod tests {
                     assert_eq!(world.get(column(x), 20).unwrap().material, material);
                 }
             }
-            // A 3:1 ray clips (24,21) before entering (24,22).
+            // A 5:2 ray clips (22,20) before entering (22,21).
             let mut world = World::new(40, 40, 42).unwrap();
             world.set(column(20), 20, Cell::new(Plasma));
-            world.set(column(22), 21, Cell::new(Steam));
-            world.set(column(24), 21, Cell::new(Alloy));
+            world.set(column(21), 20, Cell::new(Steam));
+            world.set(column(22), 20, Cell::new(Alloy));
             let mut bolts = [None];
             let mut flying = [None];
             step(
                 &mut world,
-                &mut [shooter(0, (3 * side, 1))],
+                &mut [shooter(0, (5 * side, 2))],
                 &mut bolts,
                 &mut flying,
             );
             assert!(bolts[0].is_none());
             let f = flying[0].unwrap();
-            assert_eq!(f.landing, (column(24), 21));
+            assert_eq!(f.landing, (column(22), 20));
             assert_eq!(f.cell.material, Regolith);
-            assert_eq!(f.velocity, (i32::from(side) * 182, -196));
+            assert_eq!(f.velocity, (i32::from(side) * 178, -185));
             assert_eq!(world.get(column(20), 20).unwrap().material, Plasma);
-            assert_eq!(world.get(column(22), 21).unwrap().material, Steam);
+            assert_eq!(world.get(column(21), 20).unwrap().material, Steam);
         }
     }
 
     #[test]
-    fn volley_hits_each_living_target_once_across_ticks() {
+    fn pellets_arriving_on_different_ticks_all_count_before_armour() {
         // The centre arrives a tick before the four angled pellets.
         let mut world = World::new(80, 40, 42).unwrap();
         let mut dead = Character::new((22 * CELL, 14 * CELL), Loadout::default());
@@ -376,9 +366,49 @@ mod tests {
             assert_eq!(bolts.iter().flatten().count(), count);
             world.step();
         }
-        assert_eq!(actors.map(|c| c.pending_damage), [0, 0, 8 * 60]);
+        assert_eq!(actors.map(|c| c.pending_damage), [0, 0, 40 * 60]);
         health::step(&world, &mut actors[2]);
-        assert_eq!(actors[2].health, crate::FULL_HEALTH - 4 * 60);
+        assert_eq!(actors[2].health, crate::FULL_HEALTH - 20 * 60);
+    }
+
+    #[test]
+    fn level_scatter_damage_falls_with_distance_without_pushing_the_target() {
+        // Gap counts empty columns between the two 6x12 bodies.
+        for (gap, damage) in [(0, 40), (20, 40), (30, 24), (40, 24), (42, 8), (43, 0)] {
+            let mut world = World::new(80, 40, 42).unwrap();
+            let mut actors = [
+                shooter(1, (1, 0)),
+                Character::new(((23 + gap) * CELL, 14 * CELL), Loadout::default()),
+            ];
+            actors[1].velocity = (17, -9);
+            let mut bolts = [None; 5];
+            for _ in 0..8 {
+                step(&mut world, &mut actors, &mut bolts, &mut []);
+                actors[0].input.held = 0;
+                world.step();
+            }
+            assert_eq!(actors[1].pending_damage, damage * 60, "gap {gap}");
+            assert_eq!(actors[1].velocity, (17, -9));
+        }
+    }
+
+    #[test]
+    fn one_pellet_stops_on_first_contact_and_cannot_hit_again() {
+        let mut world = World::new(80, 40, 42).unwrap();
+        let mut actors = [
+            shooter(1, (1, 0)),
+            Character::new((26 * CELL, 14 * CELL), Loadout::default()),
+        ];
+        let mut bolts = [None; 5];
+        fire(&mut actors[0], 0, &GUNS[1], 0, &mut bolts);
+        let mut centre = [bolts[2]];
+        actors[0].input.held = 0;
+        for _ in 0..3 {
+            step(&mut world, &mut actors, &mut centre, &mut []);
+            assert!(centre[0].is_none());
+            assert_eq!(actors[1].pending_damage, 8 * 60);
+            world.step();
+        }
     }
 
     #[test]
@@ -394,7 +424,7 @@ mod tests {
             step(&mut world, &mut actors, &mut bolts, &mut []);
             world.step();
         }
-        assert_eq!(actors.map(|c| c.pending_damage), [0, 8 * 60, 8 * 60]);
+        assert_eq!(actors.map(|c| c.pending_damage), [0, 16 * 60, 24 * 60]);
     }
 
     #[test]
@@ -411,6 +441,7 @@ mod tests {
         step(&mut world, &mut actors, &mut bolts, &mut []);
         assert!(bolts[0].is_none());
         assert_eq!(actors[1].pending_damage, 20 * 60);
+        assert_eq!(actors[1].velocity, (0, 0));
     }
 
     #[test]
@@ -436,20 +467,108 @@ mod tests {
     }
 
     #[test]
+    fn vertical_reach_matches_above_the_head_and_below_the_feet() {
+        for (direction, last) in [(-1, 19), (1, 340)] {
+            for extra in 0..=1 {
+                let mut world = World::new(40, 360, 42).unwrap();
+                let mut actors = [shooter(0, (0, direction))];
+                actors[0].position.1 = 174 * CELL;
+                let row = (last + extra * i32::from(direction)) as u32;
+                world.set(20, row, Cell::new(Alloy));
+                let mut bolts = [None];
+                let mut flying = [None];
+                for _ in 0..27 {
+                    step(&mut world, &mut actors, &mut bolts, &mut flying);
+                    actors[0].input.held = 0;
+                }
+                assert_eq!(flying[0].is_some(), extra == 0, "direction {direction}");
+            }
+        }
+    }
+
+    #[test]
+    fn exact_corner_enters_the_row_before_the_column() {
+        for (dx, dy) in [(1, 1), (-1, 1), (1, -1), (-1, -1)] {
+            let mut world = World::new(40, 40, 42).unwrap();
+            let mut bolts = [None];
+            fire(&mut shooter(0, (dx, dy)), 0, &GUNS[0], 0, &mut bolts);
+            let offset = |d| 20 * CELL + if d > 0 { 127 } else { 128 };
+            bolts[0].as_mut().unwrap().position = (offset(dx), offset(dy));
+            let row = (20 + i32::from(dy)) as u32;
+            world.set(20, row, Cell::new(Alloy));
+            world.set((20 + i32::from(dx)) as u32, 20, Cell::new(Alloy));
+            let mut flying = [None];
+            step(&mut world, &mut [], &mut bolts, &mut flying);
+            assert_eq!(flying[0].unwrap().landing, (20, row));
+        }
+    }
+
+    #[test]
+    fn last_free_slot_goes_to_the_mirrored_neighbour() {
+        for (side, x, near, far) in [(1, 25, 24, 26), (-1, 14, 15, 13)] {
+            let mut world = World::new(40, 40, 42).unwrap();
+            world.set(x, 20, Cell::new(Alloy));
+            world.set(near, 19, Cell::new(Coolant));
+            world.set(far, 19, Cell::new(Acid));
+            let mut flying = [None; crate::MAX_FLYING];
+            world.set(0, 0, Cell::new(Regolith));
+            assert!(debris::lift(
+                &mut world,
+                &mut flying,
+                0,
+                (0, 0),
+                (0, 0),
+                false
+            ));
+            let occupied = flying[0];
+            flying[3..].fill(occupied);
+            step(
+                &mut world,
+                &mut [shooter(0, (side, 0))],
+                &mut [None],
+                &mut flying,
+            );
+            assert_eq!(flying[1].unwrap().landing, (x, 20));
+            assert_eq!(flying[2].unwrap().landing, (near, 19));
+            assert_eq!(world.get(far, 19).unwrap().material, Acid);
+            assert_eq!(world.get(near, 19).unwrap().material, Empty);
+        }
+    }
+
+    #[test]
     fn leaving_any_edge_expires_without_chipping_nearby_metal() {
-        for aim in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+        for (aim, edge, metal, liquid) in [
+            ((1, 0), (5, 6), (5, 5), (5, 7)),
+            ((-1, 0), (0, 6), (0, 5), (0, 7)),
+            ((0, 1), (3, 11), (2, 11), (4, 11)),
+            ((0, -1), (3, 0), (2, 0), (4, 0)),
+        ] {
             let mut world = World::new(6, 12, 42).unwrap();
             let mut actors = [shooter(0, aim)];
             actors[0].position = (0, 0);
             let mut bolts = [None];
             let mut flying = [None];
-            for (x, y) in [(0, 5), (5, 5), (2, 0), (2, 11)] {
-                world.set(x, y, Cell::new(Alloy));
-            }
+            world.set(metal.0, metal.1, Cell::new(Alloy));
+            // Loose material also catches a false impact one cell outside.
+            world.set(liquid.0, liquid.1, Cell::new(Coolant));
+            let before = sim::digest(&world);
             for _ in 0..2 {
                 step(&mut world, &mut actors, &mut bolts, &mut flying);
             }
             assert!(bolts[0].is_none() && flying[0].is_none());
+            assert_eq!(sim::digest(&world), before);
+
+            // Put a bolt just outside, with alloy directly adjacent to it.
+            // An in-flight bolt would have hit that alloy before leaving.
+            world.set(edge.0, edge.1, Cell::new(Alloy));
+            fire(&mut actors[0], 0, &GUNS[0], 0, &mut bolts);
+            bolts[0].as_mut().unwrap().position = (
+                (edge.0 as i32 + i32::from(aim.0)) * CELL,
+                (edge.1 as i32 + i32::from(aim.1)) * CELL,
+            );
+            step(&mut world, &mut [], &mut bolts, &mut flying);
+            assert!(bolts[0].is_none() && flying[0].is_none());
+            assert_eq!(world.get(edge.0, edge.1).unwrap().material, Alloy);
         }
     }
 
