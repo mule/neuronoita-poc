@@ -973,6 +973,31 @@ mod tests {
             assert_eq!(f[0].unwrap().velocity, expected, "{aim:?}");
         }
     }
+
+    #[test]
+    fn own_cells_are_turned_unless_they_already_fly_forward() {
+        let own = |x: i32, velocity: Vector| {
+            Some(Flying {
+                owner: 0,
+                cell: Cell::new(Regolith),
+                position: (x * CELL + 40, 35 * CELL + 200),
+                velocity,
+                landing: (x as u32, 35),
+                stopped: false,
+            })
+        };
+        let mut f = [own(30, (-500, 0)), own(32, (300, -50)), own(34, (0, 400))];
+        swing(
+            &mut world(80, 60),
+            &mut [actor(20, 30)],
+            &mut f,
+            Input::BLADE,
+            (1, 0),
+            4,
+        );
+        let v: Vec<_> = f.iter().flatten().map(|f| f.velocity).collect();
+        assert_eq!(v, [(500, 0), (300, -50), (400, 0)]);
+    }
     #[test]
     fn blade_turns_flying_cells_towards_the_aim() {
         let mut w = world(80, 60);
