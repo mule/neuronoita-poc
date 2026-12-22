@@ -306,15 +306,11 @@ impl Effects {
             }
         }
         for (at, colour) in self.stops.drain(..).flatten() {
-            // On a target the hit itself is shown, and rings would cover it.
-            let mut bodies = self.seen.iter().map(|s| &s.character);
-            if !bodies.any(|c| c.health != 0 && in_body(c, at)) {
-                self.active.push(Effect {
-                    kind: Kind::Impact(colour),
-                    at,
-                    age: 0,
-                });
-            }
+            self.active.push(Effect {
+                kind: Kind::Impact(colour),
+                at,
+                age: 0,
+            });
         }
         for (i, (seen, c)) in self.seen.iter_mut().zip(game.characters()).enumerate() {
             let old = &seen.character;
@@ -392,9 +388,9 @@ fn in_body(c: &Character, (x, y): (i32, i32)) -> bool {
     (left..left + WIDTH).contains(&x) && (top..top + HEIGHT).contains(&y)
 }
 
-/// The first cell on the bolt's next stretch that would stop it. Nothing in
-/// the way gives the end of the stretch, since the target may move into it.
-/// A bolt at the end of its range or leaving the world just fades.
+/// The first cell of terrain that would stop the bolt on its next stretch, also
+/// inside the shooter's own body, or else the end of the stretch. On a target
+/// the hit itself is shown, and rings would cover it. A bolt at the end of its range or leaving the world just fades.
 fn stop(game: &Game, bolt: &Bolt) -> Option<((i32, i32), Rgb)> {
     let colour = GUN_LOOKS.get(usize::from(bolt.gun))?.colour;
     let world = game.world();
@@ -418,8 +414,11 @@ fn stop(game: &Game, bolt: &Bolt) -> Option<((i32, i32), Rgb)> {
             .iter()
             .enumerate()
             .any(|(i, c)| i != usize::from(bolt.owner) && c.health != 0 && in_body(c, at));
-        if blocked || body {
+        if blocked {
             break;
+        }
+        if body {
+            return None;
         }
     }
     Some((at, colour))
@@ -1846,6 +1845,25 @@ mod tests {
             ticks += 1;
             assert!(ticks < 40);
         }
+    }
+
+    #[test]
+    fn a_shot_stopped_inside_the_shooters_own_body_shows_where() {
+        let (mut game, mut effects) = (Game::arena(42), Effects::default());
+        let (x, y) = cell(game.characters()[0].centre());
+        for x in x - 4..x + 4 {
+            for y in y - 4..154 {
+                let dust = Cell::new(Material::Regolith);
+                game.world_mut().set(x as u32, y as u32, dust).unwrap();
+            }
+        }
+        play(&mut game, &mut effects, game::Input::FIRE, (30, 0));
+        let at = effects.active.iter().find_map(|e| match e.kind {
+            Kind::Impact(_) => Some(e.at),
+            _ => None,
+        });
+        let at = at.expect("a ring at the shooter");
+        assert!((at.0 - x).abs() <= 4 && (at.1 - y).abs() <= 4, "{at:?}");
     }
 
     #[test]

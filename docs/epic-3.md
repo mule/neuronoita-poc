@@ -150,6 +150,8 @@ Positions are whole numbers in 1/256 cell. A character moves one cell at a time,
 - Placeholder characters, bolts and flying cells are written into the same pixel image as the world. No image files.
 - Proportions follow the body size constants, so the size can change without redrawing.
 - The header adds health, energy, gun and outfit.
+- Swings and kicks are drawn from the character state with the reach from `items`. Shots, impacts, hits and deaths come from comparing the game before and after each tick in the viewer. None of it feeds back into `game`. [How to read them](viewer.md#reading-an-attack).
+- An equipment ID without a drawing is skipped and the header calls it unknown.
 
 ## Performance target
 
