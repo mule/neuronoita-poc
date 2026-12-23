@@ -237,12 +237,12 @@ Left over from Trial 1:
 
 ### Owner verdict and final numbers
 
-Recorded on 2026-12-23. The owner played the build with turning to the aim, the aim mark and the controller, and said: “controller works, I think the sword ought to be replacing the gun, so the character could not shoot and use the sword at the same time. Also we could try add some more ellaborate melee combos, maybe utilize the aim with it, and parrying and dodging”.
+Recorded on 2026-12-23. The owner played the build with turning to the aim, the aim mark and the controller, and said: “controller works, I think the sword ought to be replacing the gun, so the character could not shoot and use the sword at the same time. Also we could try add some more ellaborate melee combos, maybe utilize the aim with it, and parrying and dodging”. About aiming they added: “aiming worked fine”.
 
-- **Confirmed:** the controller works.
+- **Confirmed:** the controller works. Aiming works fine, including turning to face the aim.
 - **Wanted:** one weapon in hand. The sword replaces the gun, so shooting and slashing cannot happen together. This answers question 11: do not keep it.
 - **To try:** melee combos that may use the aim, parrying and dodging.
-- **Not commented on, so not approved either:** turning to the aim, attack direction, balance, a downward kick and the other questions above.
+- **Not commented on, so not approved either:** attack direction, balance, a downward kick and the other questions above.
 
 No number changed. The values in [the contract](epic-3.md#attacks) stay as starting values.
 
