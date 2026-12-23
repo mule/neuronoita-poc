@@ -6,14 +6,17 @@ Run from the repository root with stable Rust, a native linker and a desktop dis
 cargo run --release -p viewer --locked -- --seed 42
 ```
 
-On Ubuntu, install the runtime libraries with `sudo apt-get install libgl1 libgl1-mesa-dri libxi6 libxkbcommon0`. The window tries X11 first and falls back to Wayland. Resize it to fit the scene. The bars preserve square cells and the header shows run state, seed, tick and FPS. In the arena it also shows health, jet energy in ticks, gun and outfit. You are the pink character on the left. Attacks are inactive in this build.
+On Ubuntu, install the runtime libraries with `sudo apt-get install libgl1 libgl1-mesa-dri libxi6 libxkbcommon0 libudev1`. Building also needs `libudev-dev` and `pkg-config` for controllers. The window tries X11 first and falls back to Wayland. Resize it to fit the scene. The bars preserve square cells and the header shows run state, seed, tick and FPS. In the arena it also shows health, jet energy in ticks, gun and outfit. Health turns red with “LOW” from 30 points down, and jet turns red with “EMPTY” below four ticks. You are the pink character on the left. The three yellow and white figures are practice dummies.
 
 | Input | Action |
 | --- | --- |
 | A, D | Run left or right |
 | Space or W | Jump or swim. Hold for ten ticks or press again in the air to fly |
 | S | Sink faster in liquid |
-| Mouse | Aim |
+| Mouse | Aim. The character turns to the side you aim at |
+| Left mouse button | Shoot. Hold to keep shooting |
+| Right mouse button or E | Blade, towards the aim |
+| F | Kick, to the side you aim at. In the air next to metal it also pushes you off |
 | Q, T | Switch gun, switch outfit |
 | B | Toggle painting. The mouse, number keys and wheel control the brush while enabled |
 | P | Pause or resume without catching up |
@@ -23,10 +26,53 @@ On Ubuntu, install the runtime libraries with `sudo apt-get install libgl1 libgl
 | 0–3 | Empty (erase), Hull Alloy, Regolith (default), Coolant |
 | 4–6 | Plasma, Nano-Acid, Steam |
 | Mouse wheel | Increase or decrease radius by one cell per notch, from 0 to 12 (default 3) |
-| Left mouse button | Hold to pour or drag to paint, even while paused |
+| Left mouse button while painting | Hold to pour or drag to paint, even while paused |
 | Esc | Quit |
 
 Use the number row or keypad to select a material. The header shows the selected material and radius. The circle previews the brush. Radius 0 paints one cell. Each stroke replaces everything under it, including alloy. Release the button or move outside the image to end a stroke. On Windows, reaching the outermost pixel of the window’s drawing area also ends the drag. Press again to resume painting.
+
+While painting is on, the mouse buttons do not attack. E and F still do. A controller can move and jump but not attack.
+
+### Aiming
+
+A short white mark near the character points at the aim. The character always faces that side, so running away from the aim shows as running backwards. Aiming straight up or down keeps the current side. The blade and the kick take their direction when you press. They keep it to the end even if you move the aim, and the character turns only afterwards.
+
+### Controller
+
+The names follow the Xbox layout. You can plug a controller in at any time. Unplugging it releases everything it held.
+
+| Controller | Action |
+| --- | --- |
+| Left stick or D-pad left and right | Run |
+| Left stick or D-pad down | Sink faster in liquid |
+| Right stick | Aim. At rest you aim straight ahead, the way you last ran |
+| RT | Shoot. Hold to keep shooting |
+| RB or X | Blade |
+| LB or B | Kick |
+| A or LT | Jump or swim. Hold or press again in the air to fly |
+| Y | Switch gun |
+| D-pad up | Switch outfit |
+| Start | Pause or resume |
+| Back | Restart with the same seed |
+
+The device you used last decides the aim: moving the mouse by more than two pixels or pressing a key takes it, and so does pressing a controller button or moving the right stick. Small stick movements are ignored: 35% for aiming, 40% for running and 60% for sinking. If several controllers are plugged in, they all steer the same character. A recording stores the resulting input, so it replays without a controller.
+
+On Windows the viewer reads XInput. That covers Xbox controllers and the virtual Xbox controller that Moonlight and Vibepollo create for a stream. It does not see a PlayStation controller or a virtual one of that type, so choose the Xbox type in the streaming host. Linux reads its normal gamepad devices. If controller support cannot start, the terminal says so and keys and mouse still work.
+
+### Reading an attack
+
+| You see | It means |
+| --- | --- |
+| Blade swinging through a pale arc | The arc’s outer edge is the exact reach. Everything inside is hit during the whole swing, except metal: that is cut only in a thin line along the aim, up to 12 cells per swing. The blade stays visible while you recover, when it no longer hits |
+| Stretched leg and a yellow box | The box is what the kick hits. White dashes mean you kicked off metal |
+| Cyan single barrel and bolts | Pulse pistol |
+| Pink double barrel, short pink bolts with yellow tips | Scatter gun |
+| Ring | A bolt stopped in the terrain near here |
+| White spark with rays and a number | A hit, on that character, for that many health points after armour |
+| Red rim | Hurt within the last ten ticks, also by acid or plasma |
+| Upper bar | Health, shown while it is not full. It blinks at 30 points or less |
+| Lower cyan bar | Your battery, shown while it is not full. It blinks red when empty |
+| Figure flying apart | Death. The character returns to its start after one second |
 
 To set up a reaction, pause, paint coolant just above plasma and press period to step.
 
@@ -44,12 +90,19 @@ cargo run --release -p viewer --locked -- --replay trial.rec
 cargo run --release --locked -p game --example game-replay -- trial.rec.digest trial.rec
 ```
 
-The header reports recording, save or failure. On quit, check the terminal. The viewer creates the input file and then a separate `.digest` file with the last tick and checksum. It never replaces either file. A write failure can leave a partial pair. Replay takes its scene and seed from the file and accepts only P, period and quit. At the end it freezes and compares the final checksum to the last line of the sidecar. Without that file it reports an unchecked end. A mismatch or failed save exits with status 1.
+The header reports recording, save or failure. On quit, check the terminal. The viewer creates the input file and then a separate `.digest` file with the last tick and checksum. It never replaces either file. If one of the two already exists, the viewer says so and does not start. The same goes for a folder that is missing or cannot be written to. A write failure can leave a partial pair. Replay takes its scene and seed from the file and accepts only P, period and quit. At the end it freezes and compares the final checksum to the last line of the sidecar. Without that file it reports an unchecked end. A mismatch or failed save exits with status 1.
 
-CI replays [movement.rec](../game/tests/fixtures/movement.rec) on both systems. The seed 42 route runs through dust into coolant, swims, flies over the partition, changes equipment, swims in acid, dies and respawns. Check ticks 0, 1, 60, 600 and 737. If #32 changes the result, the second PR to merge must explain the first difference before regenerating the log. From the root in Bash or PowerShell 7.4+ use
+CI replays two recordings on both systems. The test `attack_recording_uses_every_attack_and_matches_its_digests` plays [attacks.rec](../game/tests/fixtures/attacks.rec). In 1,218 ticks it uses the pistol, scatter gun, blade and kick with both outfits, turns flying dust with the blade, kicks off the wall, cuts through it, kicks a dummy into the acid and opens the dust ledge over the plate dummy. [Its log](../game/tests/fixtures/attacks.rec.digest) has a digest for every tick, so a failure names the first tick that differs. Watch it with
+
+```sh
+cargo run --release -p viewer --locked -- --replay game/tests/fixtures/attacks.rec
+```
+
+The other is [movement.rec](../game/tests/fixtures/movement.rec). The seed 42 route runs through dust into coolant, swims, flies over the partition, changes equipment, swims in acid, dies and respawns. Check ticks 0, 1, 60, 600 and 737. If a change alters either result, explain the first difference before regenerating the log. From the root in Bash or PowerShell 7.4+ use
 
 ```sh
 cargo run --release --locked -p game --example game-replay -- game/tests/fixtures/movement.rec > game/tests/fixtures/movement.rec.digest
+cargo run --release --locked -p game --example game-replay -- --all game/tests/fixtures/attacks.rec > game/tests/fixtures/attacks.rec.digest
 ```
 
 ## Measuring a run
@@ -61,7 +114,24 @@ cargo run --release -p viewer --locked -- --scene stress --frames 720
 
 `--frames` disables the brush, takes a positive frame count and exits after reporting timings. Runs longer than 120 frames skip the first 120 samples. Shorter runs and the 120-frame smoke test report all samples. In a bounded stress run the viewer rebuilds the scene every 120 ticks with the same seed. A frame crossing that boundary replays the excess ticks on the fresh scene.
 
-In a bounded arena run the viewer repeats the movement route above. CPU timing covers controls, ticks, any rebuild, sprites and RGBA conversion. It stops before texture upload. Frame intervals include upload, drawing and the wait for the next frame. All p95 values use nearest rank. After the arena run, the viewer separately times paired scripted game steps and isolated world steps from the same seed, one pair per requested frame with the same warm-up count. It reports p95 of the differences floored at zero. This estimates game overhead and includes timing noise. Once gameplay modifies the grid, the baseline world may also diverge.
+In a bounded arena run the viewer plays attacks.rec and repeats its input if the run is longer. CPU timing covers controls, ticks, any rebuild, sprites and RGBA conversion. It stops before texture upload. Frame intervals include upload, drawing and the wait for the next frame. All p95 values use nearest rank. After the arena run, the viewer separately times paired game steps from that recording and isolated world steps from the same seed, one pair per requested frame with the same warm-up count. It reports p95 of the differences floored at zero. This estimates game overhead and includes timing noise. Once gameplay modifies the grid, the baseline world may also diverge.
+
+### Attack build timings, 2026-12-22
+
+Same desktop and virtual display, seed 42, 1080×636 release window. The bounded runs measured 600 frames after 120 warm-up frames. The two replays show attacks.rec to its end and measured 1,098. The PC was busy with other programs. Total CPU load was 48–78% in the two seconds before each run, averaged 54–72% during the runs and peaked at 92%. That includes the viewer.
+
+| Run | Game overhead p95 (estimate) | CPU p95 | Interval p95 | Over 25 ms | Discarded ticks |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Arena 1 | 0.070 ms | 0.549 ms | 16.945 ms | 0/600 | 0 |
+| Arena 2 | 0.070 ms | 0.543 ms | 17.075 ms | 1/600 | 0 |
+| Arena 3 | 0.043 ms | 0.523 ms | 17.029 ms | 0/600 | 0 |
+| Full replay 1 | — | 0.472 ms | 16.896 ms | 0/1098 | 0 |
+| Full replay 2 | — | 0.581 ms | 16.944 ms | 0/1098 | 0 |
+| Stress 1 | — | 3.181 ms | 16.753 ms | 0/600 | 0 |
+| Stress 2 | — | 3.336 ms | 16.802 ms | 1/600 | 0 |
+| Stress 3 | — | 3.302 ms | 16.864 ms | 0/600 | 0 |
+
+All eight runs met every [target](epic-3.md#performance-target). Earlier builds sometimes missed the interval targets on this display, so a single miss later would not be surprising. A physical 60 Hz display remains untested.
 
 ### Trial build timings, 2026-12-21
 
@@ -132,3 +202,48 @@ The settings stay unchanged. Both outfits use a 6×12-cell body and a jump speed
 | Recharge in air with jet off (jet ticks per tick) | 0.5 | 0.5 |
 
 The owner did not answer the ten questions individually. Revisit the shared jump and jet key, short movement taps, hurt flash, Lift rig hover and arena size in Trial 2.
+
+## Trial 2
+
+Start the release build and play freely for ten minutes or so. R restarts the arena.
+
+Things to try: cut through the thin wall and a ledge, kick the dust pile, slash acid at a dummy, kick a dummy into a pool, shoot the ledge above the white dummy, kick off a wall in the air and fire the scatter gun while flying.
+
+### Trial questions
+
+1. Do gun, blade and kick each have a clear use?
+2. Which material trick was most fun, and which did nothing useful?
+3. Is cutting metal too easy or too slow?
+4. Are the attack keys comfortable, also when streaming? And the controller buttons?
+5. Which poses and equipment need real art first?
+
+Points left open while building the attacks:
+
+6. **Scatter gun against pistol.** Close up, the scatter gun does 40 damage every 30 ticks (80 per second) and the pistol 20 every 12 (100 per second). The pistol also reaches 160 cells against 45. Is the scatter gun strong enough?
+7. **Shots inside your own body.** A shot starts at the middle of your body. When you are deep in liquid, or a grain of dust falls through you, it stops right there. Does that feel broken?
+8. **Blade through metal.** The blade hits a target behind a thin wall. Fair or not?
+9. **Kick distance.** On flat ground a kicked character slides about 84 cells, a quarter of the arena. Too far?
+10. **Dropped presses.** Blade and kick presses during a swing or kick do nothing. Should the last one be remembered?
+11. **Shooting during a swing** is allowed. Keep it?
+12. **Attack direction.** Is it now clear where the blade and the kick will go? The kick only goes left or right. Would a kick down or up be useful?
+
+Left over from Trial 1:
+
+13. Should jump and jet share a key?
+14. Do very short taps left or right feel off?
+15. The hurt flash is now only a red rim, so the figure stays visible. Is it clear enough?
+16. Does hovering by tapping the jet in the Lift rig last too long?
+17. Is the arena big enough?
+
+### Owner verdict and final numbers
+
+Recorded on 2026-12-23. The owner played the build with turning to the aim, the aim mark and the controller, and said: “controller works, I think the sword ought to be replacing the gun, so the character could not shoot and use the sword at the same time. Also we could try add some more ellaborate melee combos, maybe utilize the aim with it, and parrying and dodging”. Asked about turning to face the aim and choosing the blade and kick direction, they answered: “aiming worked fine”.
+
+- **Confirmed:** the controller works.
+- **Wanted:** one weapon in hand. The sword replaces the gun, so shooting and slashing cannot happen together. This answers question 11: do not keep it.
+- **To try:** melee combos that may use the aim, parrying and dodging.
+- **Not commented on, so not approved either:** balance, a downward kick and the other questions above.
+
+No number changed. The values in [the contract](epic-3.md#attacks) stay as starting values.
+
+**Next step** — The sword, combos, parry and dodge are follow-up work and not part of this build. They are being explored separately.

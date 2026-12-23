@@ -102,6 +102,8 @@ Positions are whole numbers in 1/256 cell. A character moves one cell at a time,
 | Loose cells moved | Up to 60 | Up to 80 |
 | Metal | Up to 12 cells per swing, in a thin line along the aim | None |
 
+- **Facing:** the character always faces the side of the aim, on the ground and in the air. With no sideways aim it keeps its side. Running away from the aim is running backwards at the same speed.
+- **Direction:** the blade goes towards the aim and the kick to its side, both as they were at the press. Facing stays fixed until the attack ends.
 - **Blade:** flying cells inside the arc turn towards the aim.
 - **Wall kick:** a kick in the air with metal within 4 cells pushes you away at 1.75 and up at 0.75.
 - **Bolts** move 6 cells per tick and check every cell on the way. They pass through gas and stop at metal, dust, liquid or a character. A hit throws loose cells within 2 cells for the pistol and 1 for a pellet. It breaks metal within 1 cell for the pistol and only the cell it hits for a pellet.
@@ -143,13 +145,16 @@ Positions are whole numbers in 1/256 cell. A character moves one cell at a time,
 - **Finnish layout:** all of these sit in the same place on Finnish and US keyboards, and the window library reads key positions. Avoid keys such as `<`, `§`, `'` and `-`.
 - **Streaming:** the early and late jump allowance softens delay. E replaces the right button on a touchpad. Losing focus releases every key.
 - **Fast displays:** some frames run no tick. A quick press stays stored until the next tick, so it is never lost.
-- **Gamepad: later.** macroquad 0.4.16 has no gamepad input, so it needs another library and aiming rules. `Input` already fits a stick.
+- **Controller:** the viewer reads it with `gilrs` and turns it into the same `Input`, so `game` and recordings do not know about it. The right stick aims with length 100. At rest the aim is straight ahead, the way the player last ran. The device used last decides the aim. Unplugging releases everything. [Layout and dead zones](viewer.md#controller).
 
 ## Drawing
 
+- A short mark 16–18 cells from the body centre shows the player's aim.
 - Placeholder characters, bolts and flying cells are written into the same pixel image as the world. No image files.
 - Proportions follow the body size constants, so the size can change without redrawing.
 - The header adds health, energy, gun and outfit.
+- Swings and kicks are drawn from the character state with the reach from `items`. Shots, impacts, hits and deaths come from comparing the game before and after each tick in the viewer. None of it feeds back into `game`. [How to read them](viewer.md#reading-an-attack).
+- An equipment ID without a drawing is skipped and the header calls it unknown.
 
 ## Performance target
 

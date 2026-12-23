@@ -66,6 +66,7 @@ pub struct Character {
     pub position: Vector,
     pub velocity: Vector,
     pub spawn: Vector,
+    /// The side the aim is on. Fixed during a swing or kick.
     pub facing_right: bool,
     /// 60 units per point. Health resolves pending hits after the world step.
     pub health: u16,

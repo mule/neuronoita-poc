@@ -3,9 +3,12 @@
 //! A character is a stack of layers: body, outfit, armour, blade and gun.
 //! Each layer is a row in a table with the same IDs as `game::items`. The
 //! tables have the length of the item tables, so a new item needs a new row.
-//! #35 adds attack effects.
-use game::items::{ARMOUR, BLADES, GUNS, OUTFITS};
-use game::{Bolt, CELL, Character, FULL_HEALTH, Flying, HEIGHT, Vector, WIDTH};
+//! An ID without a row draws nothing.
+//!
+//! Swings and kicks are drawn from the game state. [`Effects`] adds what one
+//! state cannot show: shots, impacts, hits and deaths.
+use game::items::{ARMOUR, BLADES, GUNS, KICK, OUTFITS, Strike};
+use game::{Action, Bolt, CELL, Character, FULL_HEALTH, Flying, Game, HEIGHT, Vector, WIDTH};
 
 type Rgb = [u8; 3];
 /// Letters name colours in the layer's palette. Other letters are clear.
@@ -43,6 +46,9 @@ const RUN: [Legs; 4] = [
 const RISE: Legs = [b"..llll..", b"..d..ll.", b"..d...b.", b"..bb...."];
 const FALL: Legs = [b"..llll..", b"..ddlll.", b"...b..l.", b"......b."];
 const FLY: Legs = [b"...lll..", b"...ldl..", b"..ld....", b"..bb...."];
+
+/// The other leg is stretched out by `Figure::kicking_leg`.
+const KICKING: Legs = [b"..dddd..", b"...dd...", b"...d....", b"..bb...."];
 
 const PLAYER: Palette = &[
     (b'h', [255, 45, 175]),
@@ -195,11 +201,233 @@ const FLYING: [Rgb; 7] = [
 ];
 
 const HURT_TICKS: u16 = 10;
+/// Bars and the header warn from here down.
+pub const LOW_HEALTH: u16 = FULL_HEALTH * 3 / 10;
 
-/// Draw flying cells, characters and bolts, in that order, over the
-/// world-sized row-major RGBA8 buffer produced by `frame::rgba`. Anything
-/// outside the world is clipped.
-pub fn draw(game: &game::Game, pixels: &mut [u8]) {
+const WHITE: Rgb = [255, 255, 255];
+const RED: Rgb = [255, 20, 50];
+const SWEEP: Rgb = [175, 170, 255];
+const JET: Rgb = [120, 255, 250];
+
+/// Colour of the gun and its bolts, also for the header.
+pub fn gun_colour(id: u8) -> Rgb {
+    GUN_LOOKS.get(usize::from(id)).map_or(WHITE, |l| l.colour)
+}
+
+/// Contact with acid and plasma together takes at most this much per tick.
+/// Every weapon takes more, even through plate.
+const CONTACT_UNITS: u16 = 60;
+
+const FLASH_TICKS: u8 = 3;
+const IMPACT_TICKS: u8 = 6;
+const HIT_TICKS: u8 = 8;
+const NUMBER_TICKS: u8 = 45;
+const DEATH_TICKS: u8 = 40;
+
+/// What a character looked like before the tick.
+#[derive(Clone, Copy)]
+struct Seen {
+    character: Character,
+    /// Ticks since the last shot, up to `FLASH_TICKS`.
+    shot: u8,
+}
+
+enum Kind {
+    /// A bolt stopped here.
+    Impact(Rgb),
+    /// An attack took this many points from character `target`. Later hits
+    /// push the number up by a line.
+    Hit {
+        target: usize,
+        points: u16,
+        line: i32,
+    },
+    Death {
+        character: Character,
+        player: bool,
+    },
+}
+
+struct Effect {
+    kind: Kind,
+    at: (i32, i32),
+    age: u8,
+}
+
+/// Short-lived pictures found by comparing the game before and after a tick.
+/// Ages count ticks, so pausing freezes them and a replay repeats them.
+#[derive(Default)]
+pub struct Effects {
+    seen: Vec<Seen>,
+    /// Where each bolt slot would end this tick, and in which colour.
+    stops: Vec<Option<((i32, i32), Rgb)>>,
+    active: Vec<Effect>,
+}
+
+impl Effects {
+    /// Call right before `Game::step`.
+    pub fn before(&mut self, game: &Game) {
+        let shots: Vec<u8> = self.seen.iter().map(|s| s.shot).collect();
+        self.seen.clear();
+        self.seen
+            .extend(game.characters().iter().enumerate().map(|(i, c)| Seen {
+                character: *c,
+                shot: shots.get(i).copied().unwrap_or(FLASH_TICKS),
+            }));
+        self.stops.clear();
+        self.stops.extend(
+            game.bolts()
+                .iter()
+                .map(|b| b.as_ref().and_then(|b| stop(game, b))),
+        );
+    }
+
+    /// Call right after `Game::step`.
+    pub fn after(&mut self, game: &Game) {
+        for effect in &mut self.active {
+            effect.age += 1;
+        }
+        self.active.retain(|e| {
+            e.age
+                < match e.kind {
+                    Kind::Impact(_) => IMPACT_TICKS,
+                    Kind::Hit { .. } => NUMBER_TICKS,
+                    Kind::Death { .. } => DEATH_TICKS,
+                }
+        });
+        for (stop, bolt) in self.stops.iter_mut().zip(game.bolts()) {
+            if bolt.is_some() {
+                *stop = None;
+            }
+        }
+        for (seen, c) in self.seen.iter().zip(game.characters()) {
+            if c.gun_cooldown > seen.character.gun_cooldown {
+                self.stops.push(point_blank(game, c));
+            }
+        }
+        for (at, colour) in self.stops.drain(..).flatten() {
+            self.active.push(Effect {
+                kind: Kind::Impact(colour),
+                at,
+                age: 0,
+            });
+        }
+        for (i, (seen, c)) in self.seen.iter_mut().zip(game.characters()).enumerate() {
+            let old = &seen.character;
+            seen.shot = if c.gun_cooldown > old.gun_cooldown {
+                0
+            } else {
+                (seen.shot + 1).min(FLASH_TICKS)
+            };
+            let at = cell(c.position);
+            let lost = old.health.saturating_sub(c.health);
+            if lost > CONTACT_UNITS {
+                for effect in &mut self.active {
+                    if let Kind::Hit { target, line, .. } = &mut effect.kind
+                        && *target == i
+                    {
+                        *line += 1;
+                    }
+                }
+                self.active.push(Effect {
+                    kind: Kind::Hit {
+                        target: i,
+                        points: lost.div_ceil(60),
+                        line: 0,
+                    },
+                    at,
+                    age: 0,
+                });
+            }
+            if old.health != 0 && c.health == 0 {
+                self.active.push(Effect {
+                    kind: Kind::Death {
+                        character: *c,
+                        player: i == 0,
+                    },
+                    at,
+                    age: 0,
+                });
+            }
+        }
+    }
+}
+
+/// A shot that starts and stops within one tick never shows as a bolt. Follow
+/// the aim instead. The shot has already lifted what it hit, so this can be a
+/// cell or two behind the true spot. One picture stands for a whole fan.
+fn point_blank(game: &Game, c: &Character) -> Option<((i32, i32), Rgb)> {
+    let gun = GUNS.get(usize::from(c.loadout.ranged))?;
+    let owner = game.characters().iter().position(|o| std::ptr::eq(o, c))? as u8;
+    let fired_at = game.world().tick().checked_sub(1)?;
+    let left = game.bolts().iter().flatten();
+    let left = left.filter(|b| (b.owner, b.fired_at) == (owner, fired_at));
+    if left.count() >= usize::from(gun.pellets) {
+        return None;
+    }
+    let ahead = if c.facing_right { 1 } else { -1 };
+    let (dx, dy) =
+        direction((c.input.aim.0.into(), c.input.aim.1.into())).unwrap_or((ahead as f32, 0.0));
+    let part = |d: f32| (d * gun.speed as f32) as i32;
+    stop(
+        game,
+        &Bolt {
+            owner,
+            gun: c.loadout.ranged,
+            position: c.centre(),
+            velocity: (part(dx), part(dy)),
+            remaining: i32::from(gun.range) * CELL,
+            fired_at,
+            hits: 0,
+        },
+    )
+}
+
+fn in_body(c: &Character, (x, y): (i32, i32)) -> bool {
+    let (left, top) = cell(c.position);
+    (left..left + WIDTH).contains(&x) && (top..top + HEIGHT).contains(&y)
+}
+
+/// The first cell of terrain that would stop the bolt on its next stretch, also
+/// inside the shooter's own body, or else the end of the stretch. On a target
+/// the hit itself is shown, and rings would cover it. A bolt at the end of its range or leaving the world just fades.
+fn stop(game: &Game, bolt: &Bolt) -> Option<((i32, i32), Rgb)> {
+    let colour = GUN_LOOKS.get(usize::from(bolt.gun))?.colour;
+    let world = game.world();
+    let speed = GUNS.get(usize::from(bolt.gun))?.speed;
+    if bolt.remaining <= speed {
+        return None;
+    }
+    let steps = 2 * speed / CELL;
+    let mut at = cell(bolt.position);
+    for i in 0..=steps {
+        let along = |from: i32, v: i32| from + v * i / steps;
+        at = cell((
+            along(bolt.position.0, bolt.velocity.0),
+            along(bolt.position.1, bolt.velocity.1),
+        ));
+        let (x, y) = (u32::try_from(at.0).ok()?, u32::try_from(at.1).ok()?);
+        use sim::Material::{Empty, Plasma, Steam};
+        let blocked = !matches!(world.get(x, y)?.material, Empty | Plasma | Steam);
+        let body = game
+            .characters()
+            .iter()
+            .enumerate()
+            .any(|(i, c)| i != usize::from(bolt.owner) && c.health != 0 && in_body(c, at));
+        if blocked {
+            break;
+        }
+        if body {
+            return None;
+        }
+    }
+    Some((at, colour))
+}
+
+/// Draw everything that is not a settled cell over the world-sized row-major
+/// RGBA8 buffer produced by `frame::rgba`. Anything outside the world is
+/// clipped.
+pub fn draw(game: &Game, effects: &Effects, pixels: &mut [u8]) {
     let world = game.world();
     let mut image = Image {
         pixels: pixels.as_chunks_mut().0,
@@ -208,9 +436,403 @@ pub fn draw(game: &game::Game, pixels: &mut [u8]) {
     for flying in game.flying().iter().flatten() {
         draw_flying(&mut image, flying);
     }
-    draw_characters(&mut image, game.characters(), world.tick());
+    let characters = game.characters();
+    for c in characters {
+        draw_sweep(&mut image, c);
+        draw_kick(&mut image, c);
+    }
+    for effect in &effects.active {
+        if let Kind::Death { character, player } = &effect.kind {
+            draw_death(&mut image, character, *player, effect.age);
+        }
+    }
+    draw_characters(&mut image, characters, world.tick());
+    for c in characters {
+        draw_blade(&mut image, c);
+    }
+    for (seen, c) in effects.seen.iter().zip(characters) {
+        if seen.shot < FLASH_TICKS && c.health != 0 {
+            draw_flash(&mut image, c, seen.shot);
+        }
+    }
     for bolt in game.bolts().iter().flatten() {
         draw_bolt(&mut image, bolt);
+    }
+    for effect in &effects.active {
+        match effect.kind {
+            Kind::Impact(colour) => draw_burst(&mut image, effect.at, effect.age, colour),
+            Kind::Hit { target, .. } if effect.age < HIT_TICKS => {
+                // Follow the target, since most attacks push it.
+                let (x, y) = characters
+                    .get(target)
+                    .filter(|c| c.health != 0)
+                    .map_or(effect.at, |c| cell(c.position));
+                draw_hit(&mut image, (x, y), effect.age);
+            }
+            _ => {}
+        }
+    }
+    if let Some(player) = characters.first() {
+        draw_aim(&mut image, player);
+    }
+    for (i, c) in characters.iter().enumerate().rev() {
+        draw_bars(&mut image, c, i == 0, world.tick());
+    }
+    for effect in &effects.active {
+        if let Kind::Hit {
+            target,
+            points,
+            line,
+        } = effect.kind
+        {
+            let (x, y) = characters
+                .get(target)
+                .filter(|c| c.health != 0)
+                .map_or(effect.at, |c| cell(c.position));
+            let top = y - 11 - 6 * line - i32::from(effect.age / 12);
+            draw_number(&mut image, (x + WIDTH / 2, top), points);
+        }
+    }
+}
+
+/// The blade measures from the centre of the rounded-down box, and so does
+/// this. Visits the cells of the arc with their distance and their angle from
+/// the aim in degrees, negative on the side where the sweep starts.
+fn arc_cells(c: &Character, mut visit: impl FnMut(i32, i32, f32, f32)) {
+    let Some(blade) = BLADES.get(usize::from(c.loadout.melee)) else {
+        return;
+    };
+    let (left, top) = cell(c.position);
+    let (ox, oy) = (left + WIDTH / 2, top + HEIGHT / 2);
+    let Some((ax, ay)) = direction((c.swing.aim.0.into(), c.swing.aim.1.into())) else {
+        return;
+    };
+    let side = swing_side(c);
+    let reach = i32::from(blade.reach);
+    for y in -reach..reach {
+        for x in -reach..reach {
+            let (dx, dy) = (x as f32 + 0.5, y as f32 + 0.5);
+            let distance = dx.hypot(dy);
+            let angle = side * (ax * dy - ay * dx).atan2(ax * dx + ay * dy).to_degrees();
+            if distance <= reach as f32 && angle.abs() <= f32::from(blade.arc_degrees) / 2.0 {
+                visit(ox + x, oy + y, distance, angle);
+            }
+        }
+    }
+}
+
+/// 1 when the sweep turns clockwise, -1 for its mirror image.
+fn swing_side(c: &Character) -> f32 {
+    match c.swing.aim.0.signum() {
+        0 if c.facing_right => 1.0,
+        0 => -1.0,
+        x => f32::from(x),
+    }
+}
+
+/// Ticks into the active part. Negative during the wind-up.
+fn active_age(c: &Character, strike: &Strike) -> i32 {
+    i32::from(c.swing.age) - i32::from(strike.windup)
+}
+
+fn blade_of(c: &Character) -> Option<&'static game::items::Blade> {
+    (c.swing.action == Action::Blade && c.health != 0)
+        .then(|| BLADES.get(usize::from(c.loadout.melee)))?
+}
+
+/// Ticks that the outline of an attack stays after its last active tick.
+const LINGER: i32 = 4;
+
+/// Where the blade points, in degrees from the aim.
+fn blade_angle(blade: &game::items::Blade, age: i32) -> f32 {
+    let part = (age + 1) as f32 / f32::from(blade.strike.active);
+    (part.clamp(0.0, 1.0) - 0.5) * f32::from(blade.arc_degrees)
+}
+
+/// The whole arc hits during every active tick. Its outer edge shows how far.
+fn draw_sweep(image: &mut Image, c: &Character) {
+    let Some(blade) = blade_of(c) else { return };
+    let age = active_age(c, &blade.strike);
+    let late = age - i32::from(blade.strike.active) + 1;
+    if age < 0 || late > LINGER {
+        return;
+    }
+    let at = blade_angle(blade, age);
+    let fade = 1.0 - late.max(0) as f32 / (LINGER + 1) as f32;
+    arc_cells(c, |x, y, distance, angle| {
+        if distance > f32::from(blade.reach) - 1.3 {
+            image.mix(x, y, SWEEP, fade);
+        } else if angle <= at {
+            let behind = 1.0 - (at - angle) / f32::from(blade.arc_degrees);
+            image.mix(x, y, SWEEP, 0.5 * behind * fade);
+        }
+    });
+}
+
+/// Held where the sweep ended until the recovery is over.
+fn draw_blade(image: &mut Image, c: &Character) {
+    let Some(blade) = blade_of(c) else { return };
+    let Some(look) = BLADE_LOOKS.get(usize::from(c.loadout.melee)) else {
+        return;
+    };
+    let age = active_age(c, &blade.strike);
+    let Some((ax, ay)) = direction((c.swing.aim.0.into(), c.swing.aim.1.into())) else {
+        return;
+    };
+    let (sin, cos) = (swing_side(c) * blade_angle(blade, age).to_radians()).sin_cos();
+    let (dx, dy) = (ax * cos - ay * sin, ax * sin + ay * cos);
+    let (left, top) = cell(c.position);
+    let (ox, oy) = ((left + WIDTH / 2) as f32, (top + HEIGHT / 2) as f32);
+    let edge = look.colours[0].1;
+    let across = if dx.abs() > dy.abs() { (0, 1) } else { (1, 0) };
+    // Half steps leave no gaps on diagonals.
+    let line: Vec<_> = (8..2 * i32::from(blade.reach))
+        .map(|i| i as f32 / 2.0)
+        .map(|r| ((ox + dx * r).floor() as i32, (oy + dy * r).floor() as i32))
+        .collect();
+    for &(x, y) in &line {
+        image.put(x - across.0, y - across.1, edge);
+        image.put(x + across.0, y + across.1, edge);
+    }
+    for (x, y) in line {
+        image.put(x, y, WHITE);
+    }
+}
+
+/// How far from the body centre the aim marker sits, just outside the blade.
+const MARKER: std::ops::Range<i32> = 16..19;
+
+/// A short stroke towards the aim. The next blade swing and shot go through
+/// it. The next kick goes to its side.
+fn draw_aim(image: &mut Image, c: &Character) {
+    if c.health == 0 {
+        return;
+    }
+    let ahead = if c.facing_right { 1.0 } else { -1.0 };
+    let (dx, dy) = direction((c.input.aim.0.into(), c.input.aim.1.into())).unwrap_or((ahead, 0.0));
+    let (left, top) = cell(c.position);
+    let (ox, oy) = (left + WIDTH / 2, top + HEIGHT / 2);
+    // Work to the right and mirror, so both sides look the same.
+    let right = dx > 0.0 || dx == 0.0 && c.facing_right;
+    let at = |r: i32| {
+        let x = (dx.abs() * r as f32).floor() as i32;
+        let y = (dy * r as f32).floor() as i32;
+        (if right { ox + x } else { ox - 1 - x }, oy + y)
+    };
+    for (x, y) in MARKER.map(at) {
+        for (i, j) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+            image.darken(x + i, y + j);
+        }
+    }
+    for (x, y) in MARKER.map(at) {
+        image.put(x, y, WHITE);
+    }
+}
+
+/// Shade the box that the kick hits and mark its far side.
+fn draw_kick(image: &mut Image, c: &Character) {
+    if c.swing.action != Action::Kick || c.health == 0 {
+        return;
+    }
+    let age = active_age(c, &KICK.strike);
+    let late = age - i32::from(KICK.strike.active) + 1;
+    if age < 0 || late > LINGER {
+        return;
+    }
+    let fade = 1.0 - late.max(0) as f32 / (LINGER + 1) as f32;
+    let (left, top) = cell(c.position);
+    let (width, height) = (i32::from(KICK.width), i32::from(KICK.height));
+    let column = |n: i32| {
+        if c.swing.aim.0 < 0 {
+            left - 1 - n
+        } else {
+            left + WIDTH + n
+        }
+    };
+    let foot = top + HEIGHT - 1;
+    for row in 0..height {
+        for n in 0..width {
+            let strength = if n == width - 1 {
+                1.0
+            } else {
+                0.4 * (n + 1) as f32 / width as f32
+            };
+            image.mix(column(n), foot - row, [255, 215, 120], strength * fade);
+        }
+    }
+    if c.swing.wall_kicked {
+        // Push-off dashes in front of the body.
+        for n in 0..i32::from(KICK.wall_distance) {
+            for row in [2, 5, 8] {
+                image.put(column(n), foot - row, WHITE);
+            }
+        }
+    }
+}
+
+/// A flash in front of the barrel: narrow for one bolt, wide for a fan.
+fn draw_flash(image: &mut Image, c: &Character, age: u8) {
+    let Some(look) = GUN_LOOKS.get(usize::from(c.loadout.ranged)) else {
+        return;
+    };
+    let grip = Grip::new((WIDTH, HEIGHT), c);
+    let (left, top) = cell(c.position);
+    let length = if look.double { 6 } else { 4 } - i32::from(age);
+    for i in 0..length {
+        let wide = if look.double {
+            i / 2 + 1
+        } else {
+            i32::from(i == 1)
+        };
+        for j in -wide..=wide {
+            let (x, y) = grip.at((look.barrel + 1 + i) as f32, j as f32);
+            let colour = if i < 2 && age == 0 { WHITE } else { look.tip };
+            image.put(left + x, top + y, colour);
+        }
+    }
+}
+
+/// A solid spark that opens into a ring.
+fn draw_burst(image: &mut Image, (cx, cy): (i32, i32), age: u8, colour: Rgb) {
+    let radius = 2 + i32::from(age) / 2;
+    for y in -radius..=radius {
+        for x in -radius..=radius {
+            let d2 = x * x + y * y;
+            let inside = d2 <= radius * radius + 1;
+            if inside && age < 2 {
+                image.put(cx + x, cy + y, WHITE);
+            } else if inside && d2 > (radius - 1) * (radius - 1) + 1 {
+                image.put(cx + x, cy + y, colour);
+            }
+        }
+    }
+}
+
+/// A white spark on the chest, then rays that fly off around the body, so the
+/// body itself stays visible.
+fn draw_hit(image: &mut Image, (left, top): (i32, i32), age: u8) {
+    if age < 2 {
+        draw_burst(image, (left + WIDTH / 2, top + HEIGHT / 2), 0, WHITE);
+    }
+    let out = 1 + i32::from(age) / 2;
+    for i in out..out + 3 {
+        for x in [left - 1 - i, left + WIDTH + i] {
+            image.put(x, top - i / 2, WHITE);
+            image.put(x, top + HEIGHT / 2, RED);
+            image.put(x, top + HEIGHT - 1 + i / 2, WHITE);
+        }
+    }
+}
+
+/// The figure bursts apart, falls and thins out.
+fn draw_death(image: &mut Image, c: &Character, player: bool, age: u8) {
+    let mut figure = Figure::new((WIDTH, HEIGHT));
+    for layer in LAYERS {
+        figure.layer(layer, c, player, 0);
+    }
+    let (left, top) = cell(c.position);
+    let t = f32::from(age);
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            let Some(colour) = figure.get(x, y) else {
+                continue;
+            };
+            let noise = ((y * WIDTH + x) as u32).wrapping_mul(0x9e37_79b9) >> 24;
+            if noise * u32::from(DEATH_TICKS) < u32::from(age.saturating_sub(12)) * 330 {
+                continue;
+            }
+            let spread = 0.12 + noise as f32 / 1500.0;
+            let dx = (x as f32 - 2.5) * spread * t;
+            let dy = (y as f32 - 8.0) * spread * t * 0.7 + 0.012 * t * t;
+            let colour = if age < 4 { WHITE } else { colour };
+            image.put(left + x + dx as i32, top + y + dy as i32, colour);
+        }
+    }
+}
+
+/// Health once damaged, and for the player the battery once used. Bars blink
+/// at low health and with an empty battery.
+fn draw_bars(image: &mut Image, c: &Character, player: bool, tick: u64) {
+    if c.health == 0 {
+        return;
+    }
+    let (left, top) = cell(c.position);
+    let blink = (tick / 8).is_multiple_of(2);
+    // Stay in view when the head touches the top of the world.
+    let row = (top - 5).max(1);
+    if c.health < FULL_HEALTH {
+        let low = c.health <= LOW_HEALTH;
+        let colour = match c.health {
+            _ if low && blink => WHITE,
+            _ if low => RED,
+            h if h <= FULL_HEALTH * 6 / 10 => [255, 200, 40],
+            _ => [90, 255, 110],
+        };
+        draw_bar(image, (left, row), c.health, FULL_HEALTH, colour);
+    }
+    let capacity = OUTFITS
+        .get(usize::from(c.loadout.outfit))
+        .map_or(0, |o| o.capacity);
+    if player && c.energy < capacity {
+        let empty = battery_empty(c);
+        draw_bar(image, (left, row + 2), c.energy, capacity, JET);
+        if empty && blink {
+            for x in -2..WIDTH + 2 {
+                image.put(left + x, row + 2, RED);
+            }
+        }
+    }
+}
+
+/// Fewer than four jet ticks left. In the air with the jump key held, the
+/// charge stays near zero because each new tick of charge is burnt at once.
+pub fn battery_empty(c: &Character) -> bool {
+    c.energy < 8
+}
+
+fn draw_bar(image: &mut Image, (left, y): (i32, i32), value: u16, full: u16, colour: Rgb) {
+    let width = WIDTH + 4;
+    let filled = (i32::from(value) * width).div_euclid(i32::from(full).max(1));
+    for y in y - 1..=y + 1 {
+        for x in -3..=width - 2 {
+            image.put(left + x, y, [18, 20, 24]);
+        }
+    }
+    for x in 0..width {
+        let on = x < filled.max(i32::from(value > 0));
+        image.put(left - 2 + x, y, if on { colour } else { [70, 70, 80] });
+    }
+}
+
+const DIGITS: [[u8; 5]; 10] = [
+    [7, 5, 5, 5, 7],
+    [2, 6, 2, 2, 7],
+    [7, 1, 7, 4, 7],
+    [7, 1, 7, 1, 7],
+    [5, 5, 7, 1, 1],
+    [7, 4, 7, 1, 7],
+    [7, 4, 7, 5, 7],
+    [7, 1, 1, 1, 1],
+    [7, 5, 7, 5, 7],
+    [7, 5, 7, 1, 7],
+];
+
+/// Points on a dark plate, centred on `x`.
+fn draw_number(image: &mut Image, (x, top): (i32, i32), points: u16) {
+    let digits: Vec<_> = points.to_string().bytes().map(|b| b - b'0').collect();
+    let width = 4 * digits.len() as i32 - 1;
+    let left = x - width / 2;
+    for y in -1..=5 {
+        for x in -1..=width {
+            image.put(left + x, top + y, [18, 20, 24]);
+        }
+    }
+    for (i, digit) in digits.into_iter().enumerate() {
+        for (y, row) in DIGITS[usize::from(digit)].into_iter().enumerate() {
+            for x in (0..3).filter(|x| row & (4 >> x) != 0) {
+                image.put(left + 4 * i as i32 + x, top + y as i32, [255, 240, 120]);
+            }
+        }
     }
 }
 
@@ -259,6 +881,15 @@ impl Image<'_> {
         }
     }
 
+    /// Move the pixel towards `colour`. Strength 1 replaces it.
+    fn mix(&mut self, x: i32, y: i32, colour: Rgb, strength: f32) {
+        if let Some(pixel) = self.pixel(x, y) {
+            for (old, new) in pixel.iter_mut().zip(colour) {
+                *old = (f32::from(*old) + (f32::from(new) - f32::from(*old)) * strength) as u8;
+            }
+        }
+    }
+
     fn put(&mut self, x: i32, y: i32, [r, g, b]: Rgb) {
         if let Some(pixel) = self.pixel(x, y) {
             *pixel = [r, g, b, 255];
@@ -267,13 +898,22 @@ impl Image<'_> {
 }
 
 fn draw_flying(image: &mut Image, flying: &Flying) {
-    let (x, y) = cell(flying.position);
-    image.put(x, y, FLYING[flying.cell.material as usize]);
+    let colour = FLYING[flying.cell.material as usize];
+    let ((px, py), (vx, vy)) = (flying.position, flying.velocity);
+    // Fast cells leave a short trail that shows where they come from.
+    if !flying.stopped && (vx as f32).hypot(vy as f32) >= CELL as f32 {
+        let (x, y) = cell((px - vx, py - vy));
+        image.mix(x, y, colour, 0.5);
+    }
+    let (x, y) = cell((px, py));
+    image.put(x, y, colour);
 }
 
 /// A bright tip and a tail that points back along the path, with dark sides.
 fn draw_bolt(image: &mut Image, bolt: &Bolt) {
-    let look = &GUN_LOOKS[bolt.gun as usize];
+    let Some(look) = GUN_LOOKS.get(usize::from(bolt.gun)) else {
+        return;
+    };
     let (dx, dy) = direction(bolt.velocity).unwrap_or_default();
     let at = |i: i32| {
         let back = |from: i32, d: f32| from - (d * (i * CELL) as f32) as i32;
@@ -371,89 +1011,112 @@ impl Figure {
             Layer::Body => {
                 self.art(right, 0, &TORSO, body);
                 self.art(right, LEGS, legs(c, self.size.0), body);
+                self.kicking_leg(c, body);
             }
             Layer::Outfit => {
-                let look = &OUTFIT_LOOKS[c.loadout.outfit as usize];
+                let Some(look) = OUTFIT_LOOKS.get(usize::from(c.loadout.outfit)) else {
+                    return;
+                };
                 self.art(right, LEGS - 4, &look.art, look.colours);
                 self.art(right, LEGS, legs(c, self.size.0), look.colours);
+                self.kicking_leg(c, look.colours);
                 if c.movement.jet {
                     let rows = look.flame.len() - (tick / 3 % 2) as usize;
                     self.art(right, LEGS - 1, &look.flame[..rows], look.colours);
                 }
             }
             Layer::Armour => {
-                let look = &ARMOUR_LOOKS[c.loadout.armour as usize];
-                self.art(right, 0, look.art, look.colours);
+                if let Some(look) = ARMOUR_LOOKS.get(usize::from(c.loadout.armour)) {
+                    self.art(right, 0, look.art, look.colours);
+                }
             }
             Layer::Blade => {
-                let look = &BLADE_LOOKS[c.loadout.melee as usize];
-                self.art(right, 0, look.art, look.colours);
+                // `draw_blade` shows it while it is off the back.
+                if c.swing.action != Action::Blade
+                    && let Some(look) = BLADE_LOOKS.get(usize::from(c.loadout.melee))
+                {
+                    self.art(right, 0, look.art, look.colours);
+                }
             }
-            Layer::Gun => self.gun(&GUN_LOOKS[c.loadout.ranged as usize], c, body),
+            Layer::Gun => {
+                if let Some(look) = GUN_LOOKS.get(usize::from(c.loadout.ranged)) {
+                    self.gun(look, c, body);
+                }
+            }
+        }
+    }
+
+    /// A stretched leg with a boot at its end. It draws only the parts whose
+    /// letters are in the palette, like the art.
+    fn kicking_leg(&mut self, c: &Character, colours: Palette) {
+        if c.swing.action != Action::Kick {
+            return;
+        }
+        let (w, h) = self.size;
+        let age = active_age(c, &KICK.strike);
+        let full = w;
+        let length = if age < 0 {
+            1
+        } else {
+            let late = age - i32::from(KICK.strike.active) + 1;
+            (full - late.max(0) / 2).max(1)
+        };
+        let find = |letter| colours.iter().find(|c| c.0 == letter).map(|c| c.1);
+        let hip = h * LEGS / GRID.1;
+        let start = w / 2;
+        for i in start..w + length {
+            let boot = i >= w + length - 2;
+            let Some(colour) = find(if boot { b'b' } else { b'l' }) else {
+                continue;
+            };
+            let x = if c.swing.aim.0 < 0 { w - 1 - i } else { i };
+            for y in if boot { hip - 2..=hip } else { hip - 1..=hip } {
+                self.put(x, y, colour);
+            }
         }
     }
 
     /// A hand at chest height and a barrel along the aim. Without an aim the
     /// gun is lowered.
     fn gun(&mut self, look: &Gun, c: &Character, body: Palette) {
-        let (w, h) = self.size;
-        let ahead = if c.facing_right { 1 } else { -1 };
-        let aim = (i32::from(c.input.aim.0), i32::from(c.input.aim.1));
-        let (dx, dy) = direction(aim)
-            .or_else(|| direction((ahead, 1)))
-            .unwrap_or_default();
-        // Work to the right and mirror, so both sides look the same.
-        let right = if aim.0 == 0 {
-            c.facing_right
-        } else {
-            aim.0 > 0
-        };
-        let start = (
-            w as f32 * 5.0 / GRID.0 as f32,
-            h as f32 * 5.5 / GRID.1 as f32,
-        );
+        let h = self.size.1;
+        let grip = Grip::new(self.size, c);
         let skin = body
             .iter()
             .find(|c| c.0 == b's')
             .map_or(look.colour, |c| c.1);
         let barrel = (look.barrel * h + GRID.1 / 2) / GRID.1;
         for i in 0..=barrel {
-            let x = (start.0 + dx.abs() * i as f32).floor() as i32;
-            let y = (start.1 + dy * i as f32).floor() as i32;
             let colour = match i {
                 0 => skin,
                 _ if i == barrel => look.tip,
                 _ => look.colour,
             };
-            let mut put = |x, y| self.put(if right { x } else { w - 1 - x }, y, colour);
-            put(x, y);
+            let (x, y) = grip.at(i as f32, 0.0);
+            self.put(x, y, colour);
             if look.double && i > 0 {
-                if dx.abs() > dy.abs() {
-                    put(x, y + 1);
-                } else {
-                    put(x + 1, y);
-                }
+                let (x, y) = grip.at(i as f32, 1.0);
+                self.put(x, y, colour);
             }
         }
     }
 
     /// Darken the world beside and above the figure so it stands out from
     /// every material. The ground below the feet keeps its colour. When hurt,
-    /// the figure turns pale and its rim red.
+    /// the rim turns red. The figure keeps its colours, so it still shows
+    /// which way it faces.
     fn draw(&self, image: &mut Image, (left, top): (i32, i32), hurt: bool) {
         let span = |size: i32| (size - SIDE) / 2..(size + SIDE) / 2;
         for y in span(self.size.1) {
             for x in span(self.size.0) {
                 if let Some(colour) = self.get(x, y) {
-                    let pale = |c: u8| ((u16::from(c) + 3 * 255) / 4) as u8;
-                    let colour = if hurt { colour.map(pale) } else { colour };
                     image.put(left + x, top + y, colour);
                 } else if [(x - 1, y), (x + 1, y), (x, y + 1)]
                     .iter()
                     .any(|&(x, y)| self.get(x, y).is_some())
                 {
                     if hurt {
-                        image.put(left + x, top + y, [255, 20, 50]);
+                        image.put(left + x, top + y, RED);
                     } else {
                         image.darken(left + x, top + y);
                     }
@@ -463,10 +1126,57 @@ impl Figure {
     }
 }
 
+/// Where the hand is and where the gun points, inside the body box.
+struct Grip {
+    size: (i32, i32),
+    start: (f32, f32),
+    /// Worked out to the right and mirrored, so both sides look the same.
+    along: (f32, f32),
+    right: bool,
+}
+
+impl Grip {
+    fn new(size: (i32, i32), c: &Character) -> Self {
+        let ahead = if c.facing_right { 1 } else { -1 };
+        let aim = (i32::from(c.input.aim.0), i32::from(c.input.aim.1));
+        let (dx, dy) = direction(aim)
+            .or_else(|| direction((ahead, 1)))
+            .unwrap_or_default();
+        Self {
+            size,
+            start: (
+                size.0 as f32 * 5.0 / GRID.0 as f32,
+                size.1 as f32 * 5.5 / GRID.1 as f32,
+            ),
+            along: (dx.abs(), dy),
+            right: if aim.0 == 0 {
+                c.facing_right
+            } else {
+                aim.0 > 0
+            },
+        }
+    }
+
+    /// The cell `out` along the barrel and `across` below or in front of it.
+    fn at(&self, out: f32, across: f32) -> (i32, i32) {
+        let (dx, dy) = self.along;
+        let (sx, sy) = if dx > dy.abs() {
+            (0.0, across)
+        } else {
+            (across, 0.0)
+        };
+        let x = (self.start.0 + dx * out + sx).floor() as i32;
+        let y = (self.start.1 + dy * out + sy).floor() as i32;
+        (if self.right { x } else { self.size.0 - 1 - x }, y)
+    }
+}
+
 /// Strides follow the distance covered, so feet do not slide.
 fn legs(c: &Character, width: i32) -> &'static Legs {
     let (vx, vy) = c.velocity;
-    if c.movement.jet {
+    if c.swing.action == Action::Kick {
+        &KICKING
+    } else if c.movement.jet {
         &FLY
     } else if !c.movement.grounded && vy < 0 {
         &RISE
@@ -495,6 +1205,15 @@ mod tests {
         c.movement.grounded = true;
         c.input.aim = (30, 0);
         c
+    }
+
+    fn swing(action: Action, age: u8, aim: (i16, i16)) -> game::Swing {
+        game::Swing {
+            action,
+            age,
+            aim,
+            ..Default::default()
+        }
     }
 
     /// Every pose that a player must be able to tell apart.
@@ -532,6 +1251,9 @@ mod tests {
             c.health = FULL_HEALTH / 2;
             c.ticks_since_damage = 0;
         });
+        for (name, age) in [("kick back", 0), ("kick", 3)] {
+            add(name, &|c| c.swing = swing(Action::Kick, age, (1, 0)));
+        }
         poses
     }
 
@@ -688,6 +1410,7 @@ mod tests {
                 let mut left = right;
                 left.facing_right = !right.facing_right;
                 left.input.aim.0 = -right.input.aim.0;
+                left.swing.aim.0 = -right.swing.aim.0;
                 for each in LAYERS {
                     let left = layer(size, each, &left);
                     let right = layer(size, each, &right);
@@ -928,7 +1651,7 @@ mod tests {
             let mut before = vec![0; game.world().cells().len() * 4];
             crate::frame::rgba(game.world(), &mut before).unwrap();
             let mut after = before.clone();
-            draw(game, &mut after);
+            draw(game, &Effects::default(), &mut after);
             assert!(after.chunks(4).all(|p| p[3] == 255));
             (before, after)
         };
@@ -946,5 +1669,316 @@ mod tests {
         }
         let (before, after) = show(&Game::without_player(sim::scene::chamber(42)));
         assert_eq!(before, after);
+    }
+
+    /// Cells of a grey picture that changed, relative to the body corner.
+    fn changed(paint: impl Fn(&mut Image)) -> Vec<(i32, i32)> {
+        let pixels = canvas(60, 60, paint);
+        let cells = (0..3600).filter(|&i| pixels[i as usize] != [99, 99, 99, 255]);
+        cells.map(|i| (i % 60 - 20, i / 60 - 20)).collect()
+    }
+
+    #[test]
+    fn the_sweep_marks_the_reach_on_the_aimed_side_and_mirrors() {
+        let blade = &BLADES[0];
+        let (first, end) = (
+            blade.strike.windup,
+            blade.strike.windup + blade.strike.active,
+        );
+        let reach = f32::from(blade.reach);
+        for aim in [(9, 0), (0, 9), (0, -9), (9, 9), (9, -9)] {
+            for age in 0..end + 9 {
+                let mut c = standing();
+                c.swing = swing(Action::Blade, age, aim);
+                let arc = changed(|image| draw_sweep(image, &c));
+                assert_eq!(
+                    arc.is_empty(),
+                    !(first..end + 4).contains(&age),
+                    "age {age}"
+                );
+                let mut far = 0.0_f32;
+                for &(x, y) in &arc {
+                    let d = (x as f32 - 2.5, y as f32 - 5.5);
+                    let length = d.0.hypot(d.1);
+                    far = far.max(length);
+                    let along = d.0 * f32::from(aim.0) + d.1 * f32::from(aim.1);
+                    let aimed = f32::from(aim.0).hypot(aim.1.into());
+                    assert!(length <= reach && along >= 0.499 * length * aimed);
+                }
+                assert!(arc.is_empty() || far > reach - 0.6);
+                c.swing.aim.0 = -aim.0;
+                c.facing_right = false;
+                let mut left = changed(|image| draw_sweep(image, &c));
+                left.iter_mut().for_each(|p| p.0 = WIDTH - 1 - p.0);
+                left.sort_unstable();
+                let mut right = arc;
+                right.sort_unstable();
+                assert_eq!(left, right, "{aim:?} age {age}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_aim_marker_sits_outside_the_blade_and_mirrors() {
+        for (x, y) in [(9, 0), (100, -3), (7, 7), (1, -40), (0, 9), (0, -9), (0, 0)] {
+            let mut c = standing();
+            c.input.aim = (x, y);
+            let mut right = changed(|image| draw_aim(image, &c));
+            for &(i, j) in &right {
+                let d = (i as f32 - 2.5, j as f32 - 5.5);
+                assert!(d.0.hypot(d.1) > f32::from(BLADES[0].reach), "{x} {y}");
+                let ahead = if (x, y) == (0, 0) {
+                    (1.0, 0.0)
+                } else {
+                    (x.into(), y.into())
+                };
+                assert!(d.0 * ahead.0 + d.1 * ahead.1 > 0.0);
+            }
+            c.input.aim.0 = -x;
+            c.facing_right = false;
+            let mut left = changed(|image| draw_aim(image, &c));
+            left.iter_mut().for_each(|p| p.0 = WIDTH - 1 - p.0);
+            left.sort_unstable();
+            right.sort_unstable();
+            assert!(right.len() > 6);
+            assert_eq!(left, right, "{x} {y}");
+            c.health = 0;
+            assert!(changed(|image| draw_aim(image, &c)).is_empty());
+        }
+    }
+
+    #[test]
+    fn the_blade_is_visible_on_every_tick_of_a_swing() {
+        let strike = &BLADES[0].strike;
+        for age in 0..strike.windup + strike.active + strike.recovery {
+            let mut c = standing();
+            c.swing = swing(Action::Blade, age, (9, 0));
+            let seen = changed(|image| draw_blade(image, &c));
+            assert!(seen.len() > 20, "age {age}");
+        }
+    }
+
+    #[test]
+    fn running_away_from_the_aim_plays_the_run_backwards() {
+        let strides = |facing_right: bool| -> Vec<_> {
+            let stride = |i| {
+                let mut c = standing();
+                c.facing_right = facing_right;
+                c.velocity.0 = 320;
+                c.position.0 = (4 + i) * STRIDE;
+                legs(&c, WIDTH)
+            };
+            (0..4).map(stride).collect()
+        };
+        assert_eq!(strides(true), [&RUN[0], &RUN[1], &RUN[2], &RUN[3]]);
+        assert_eq!(strides(false), [&RUN[0], &RUN[3], &RUN[2], &RUN[1]]);
+    }
+
+    #[test]
+    fn the_kick_marks_its_box_in_front() {
+        let first = KICK.strike.windup;
+        for (aim, columns) in [((1, 0), (6, 13)), ((-1, 0), (-8, -1))] {
+            let mut c = standing();
+            c.swing = swing(Action::Kick, first, aim);
+            let marked = changed(|image| draw_kick(image, &c));
+            assert_eq!(
+                marked.len(),
+                usize::from(KICK.width) * usize::from(KICK.height)
+            );
+            for (x, y) in marked {
+                assert!((columns.0..=columns.1).contains(&x) && (2..12).contains(&y));
+            }
+            c.swing.age = first - 1;
+            assert!(changed(|image| draw_kick(image, &c)).is_empty());
+        }
+    }
+
+    #[test]
+    fn hurt_keeps_the_figure_and_reddens_its_rim() {
+        let healthy = standing();
+        let mut c = healthy;
+        c.health = FULL_HEALTH / 2;
+        let show = |c| canvas(60, 60, |image| draw_characters(image, &[c], 0));
+        let (before, after) = (show(healthy), show(c));
+        for (x, y, _) in painted(&whole((WIDTH, HEIGHT), &healthy)) {
+            let i = ((20 + y) * 60 + 20 + x) as usize;
+            assert_eq!(before[i], after[i]);
+        }
+        assert!(after.contains(&[RED[0], RED[1], RED[2], 255]));
+    }
+
+    #[test]
+    fn low_health_and_an_empty_battery_blink_and_full_ones_are_hidden() {
+        let bars =
+            |c: Character, player, tick| canvas(60, 60, |image| draw_bars(image, &c, player, tick));
+        let blank = canvas(60, 60, |_| {});
+        let c = standing();
+        assert_eq!(bars(c, true, 0), blank);
+        let mut worn = c;
+        worn.health = FULL_HEALTH / 2;
+        worn.energy = 100;
+        assert_ne!(bars(worn, true, 0), blank);
+        assert_ne!(
+            bars(worn, true, 0),
+            bars(worn, false, 0),
+            "only the player's jet"
+        );
+        assert_eq!(bars(worn, true, 0), bars(worn, true, 8));
+        let (mut low, mut empty) = (worn, worn);
+        low.health = LOW_HEALTH;
+        empty.energy = 1;
+        assert!(battery_empty(&empty) && !battery_empty(&worn));
+        for c in [low, empty] {
+            assert_ne!(bars(c, true, 0), bars(c, true, 8));
+        }
+    }
+
+    #[test]
+    fn unknown_equipment_draws_the_body_without_panicking() {
+        let id = 250;
+        let mut c = standing();
+        c.loadout = Loadout {
+            ranged: id,
+            melee: id,
+            outfit: id,
+            armour: id,
+        };
+        c.health = 100;
+        for action in [Action::Idle, Action::Blade, Action::Kick] {
+            c.swing = swing(action, 4, (1, 0));
+            c.movement.jet = true;
+            let seen = changed(|image| {
+                draw_sweep(image, &c);
+                draw_kick(image, &c);
+                draw_characters(image, &[c], 0);
+                draw_blade(image, &c);
+                draw_flash(image, &c, 0);
+                draw_bars(image, &c, true, 0);
+                draw_death(image, &c, true, 5);
+            });
+            assert!(seen.len() > 40);
+        }
+        assert!(changed(|image| draw_bolt(image, &bolt(id, 30, 30, (900, 0)))).is_empty());
+        assert_eq!(gun_colour(id), WHITE);
+    }
+
+    /// Runs ticks through the real game and keeps the effects up to date.
+    fn play(game: &mut Game, effects: &mut Effects, held: u16, aim: (i16, i16)) {
+        effects.before(game);
+        game.step(game::Input { held, aim });
+        effects.after(game);
+    }
+
+    #[test]
+    fn shots_flash_and_burst_where_they_stop_and_name_their_target() {
+        use game::Input;
+        let (mut game, mut effects) = (Game::arena(42), Effects::default());
+        // Over the dust and the wall to the first dummy: a clear line.
+        let mut wall = 0;
+        for y in 130..154 {
+            wall += 1;
+            game.world_mut()
+                .set(148, y, Cell::new(Material::Empty))
+                .unwrap();
+        }
+        for x in 47..82 {
+            for y in 136..154 {
+                game.world_mut()
+                    .set(x, y, Cell::new(Material::Empty))
+                    .unwrap();
+            }
+        }
+        assert_eq!(wall, 24);
+        play(&mut game, &mut effects, Input::FIRE, (30, 0));
+        assert_eq!(effects.seen[0].shot, 0);
+        assert!(effects.seen[1..].iter().all(|s| s.shot == FLASH_TICKS));
+        let mut ticks = 0;
+        while effects.active.is_empty() {
+            play(&mut game, &mut effects, 0, (30, 0));
+            ticks += 1;
+            assert!(ticks < 40, "the shot never landed");
+        }
+        assert_eq!(effects.seen[0].shot, FLASH_TICKS);
+        let hit = effects.active.iter().find_map(|e| match e.kind {
+            Kind::Hit { target, points, .. } => Some((target, points)),
+            _ => None,
+        });
+        assert_eq!(hit, Some((1, 20)));
+        let impact = |effects: &Effects| {
+            effects.active.iter().find_map(|e| match e.kind {
+                Kind::Impact(_) => Some(e.at),
+                _ => None,
+            })
+        };
+        assert_eq!(impact(&effects), None, "the hit is shown instead");
+        for _ in 0..NUMBER_TICKS {
+            play(&mut game, &mut effects, 0, (30, 0));
+        }
+        assert!(effects.active.is_empty());
+        // Straight down into the floor.
+        play(&mut game, &mut effects, Input::FIRE, (0, 30));
+        assert!(game.bolts().iter().all(Option::is_none));
+        let (x, y) = impact(&effects).expect("a shot that never showed as a bolt");
+        assert!(x == 25 && (154..157).contains(&y), "({x}, {y})");
+        // Through the air to the ledge above.
+        for _ in 0..20 {
+            play(&mut game, &mut effects, 0, (0, -30));
+        }
+        play(&mut game, &mut effects, Input::FIRE, (10, -30));
+        assert_eq!(impact(&effects), None);
+        let mut ticks = 0;
+        while impact(&effects).is_none() {
+            play(&mut game, &mut effects, 0, (0, -30));
+            ticks += 1;
+            assert!(ticks < 40);
+        }
+    }
+
+    #[test]
+    fn a_shot_stopped_inside_the_shooters_own_body_shows_where() {
+        let (mut game, mut effects) = (Game::arena(42), Effects::default());
+        let (x, y) = cell(game.characters()[0].centre());
+        for x in x - 4..x + 4 {
+            for y in y - 4..154 {
+                let dust = Cell::new(Material::Regolith);
+                game.world_mut().set(x as u32, y as u32, dust).unwrap();
+            }
+        }
+        play(&mut game, &mut effects, game::Input::FIRE, (30, 0));
+        let at = effects.active.iter().find_map(|e| match e.kind {
+            Kind::Impact(_) => Some(e.at),
+            _ => None,
+        });
+        let at = at.expect("a ring at the shooter");
+        assert!((at.0 - x).abs() <= 4 && (at.1 - y).abs() <= 4, "{at:?}");
+    }
+
+    #[test]
+    fn acid_shows_no_hits_but_the_death() {
+        let (mut game, mut effects) = (Game::arena(42), Effects::default());
+        for _ in 0..400 {
+            let (x, y) = cell(game.characters()[2].position);
+            for x in x..x + WIDTH {
+                let _ = game
+                    .world_mut()
+                    .set(x as u32, y as u32, Cell::new(Material::Acid));
+            }
+            play(&mut game, &mut effects, 0, (0, 0));
+            assert!(
+                !effects
+                    .active
+                    .iter()
+                    .any(|e| matches!(e.kind, Kind::Hit { .. }))
+            );
+            if effects
+                .active
+                .iter()
+                .any(|e| matches!(e.kind, Kind::Death { .. }))
+            {
+                assert_eq!(game.characters()[2].health, 0);
+                return;
+            }
+        }
+        panic!("the dummy survived");
     }
 }

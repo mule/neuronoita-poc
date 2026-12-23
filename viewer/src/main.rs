@@ -3,7 +3,10 @@
 mod cli;
 
 use cli::{Options, Tape};
-use game::{Input, items, record::Scene};
+use game::{
+    Character, Input, items,
+    record::{Recording, Scene},
+};
 use macroquad::input::utils::{register_input_subscriber, repeat_all_miniquad_input};
 use macroquad::miniquad::conf::{LinuxBackend, Platform};
 use macroquad::miniquad::{EventHandler, KeyMods};
@@ -12,14 +15,15 @@ use sim::{Material, scene};
 use std::time::{Duration, Instant};
 use viewer::brush::paint;
 use viewer::frame::{Viewport, rgba};
-use viewer::input::Controls;
+use viewer::input::{Aimer, Controls, PadAxis, PadButton, PadEvent, PadFrame, Pads};
 use viewer::session::{Control, Session};
+use viewer::sprite::{Effects, LOW_HEALTH, battery_empty, gun_colour};
 
 fn main() {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
         println!(
-            "viewer [--seed N] [--scene arena|chamber|stress] [--record FILE | --replay FILE] [--frames N]\nA/D run, Space/W jump or hold for jet, S sink, Q gun, T outfit. Attacks inactive.\nP pause, . step, R reset, N next seed, Esc quit. B paint, 0-6 material, wheel radius, left drag."
+            "viewer [--seed N] [--scene arena|chamber|stress] [--record FILE | --replay FILE] [--frames N]\nA/D run, Space/W jump or hold for jet, S sink, Q gun, T outfit.\nMouse aim, left button shoot, right button or E blade, F kick.\nController: left stick or D-pad run, right stick aim, A or LT jump and jet, RT shoot, RB or X blade, LB or B kick, Y gun, D-pad up outfit, Start pause, Back reset.\nP pause, . step, R reset, N next seed, Esc quit. B paint, 0-6 material, wheel radius, left drag."
         );
         return;
     }
@@ -127,49 +131,120 @@ fn keys(down: impl Fn(KeyCode) -> bool, mouse: impl Fn(MouseButton) -> bool) -> 
     bits
 }
 
+/// Reads the controllers of this PC. Without support for them, for example
+/// without udev on Linux, the game plays with keys and mouse as before.
+struct Gamepads {
+    gilrs: Option<gilrs::Gilrs>,
+    pads: Pads,
+}
+
+impl Gamepads {
+    fn new() -> Self {
+        let gilrs = gilrs::GilrsBuilder::new()
+            .with_default_filters(false)
+            .set_axis_to_btn(0.3, 0.2)
+            .build();
+        Self {
+            gilrs: gilrs
+                .inspect_err(|e| eprintln!("No controller support: {e}"))
+                .ok(),
+            pads: Pads::default(),
+        }
+    }
+
+    fn frame(&mut self) -> PadFrame {
+        use gilrs::ev::filter::{Filter, axis_dpad_to_button};
+        if let Some(gilrs) = &mut self.gilrs {
+            // Some Linux drivers report the D-pad as an axis.
+            while let Some(event) = gilrs.next_event().filter_ev(&axis_dpad_to_button, gilrs) {
+                if let Some(e) = pad_event(event.event) {
+                    self.pads.event(event.id.into(), e);
+                }
+            }
+        }
+        self.pads.frame()
+    }
+}
+
+fn pad_event(event: gilrs::EventType) -> Option<PadEvent> {
+    use gilrs::{Axis, Button, EventType::*};
+    let button = |button| {
+        Some(match button {
+            Button::South => PadButton::A,
+            Button::East => PadButton::B,
+            Button::West => PadButton::X,
+            Button::North => PadButton::Y,
+            Button::LeftTrigger => PadButton::LeftBumper,
+            Button::RightTrigger => PadButton::RightBumper,
+            Button::LeftTrigger2 => PadButton::LeftTrigger,
+            Button::RightTrigger2 => PadButton::RightTrigger,
+            Button::DPadUp => PadButton::Up,
+            Button::DPadDown => PadButton::Down,
+            Button::DPadLeft => PadButton::Left,
+            Button::DPadRight => PadButton::Right,
+            Button::Start => PadButton::Start,
+            Button::Select => PadButton::Back,
+            _ => return None,
+        })
+    };
+    Some(match event {
+        ButtonPressed(b, _) => PadEvent::Button(button(b)?, true),
+        ButtonReleased(b, _) => PadEvent::Button(button(b)?, false),
+        AxisChanged(axis, value, _) => {
+            let axis = match axis {
+                Axis::LeftStickX => PadAxis::LeftX,
+                Axis::LeftStickY => PadAxis::LeftY,
+                Axis::RightStickX => PadAxis::RightX,
+                Axis::RightStickY => PadAxis::RightY,
+                _ => return None,
+            };
+            PadEvent::Axis(axis, value)
+        }
+        Disconnected => PadEvent::Unplugged,
+        _ => return None,
+    })
+}
+
 struct Frame {
     view: Viewport,
     pointer: (f32, f32),
+    /// Keyboard and mouse. The controllers are in `pad`.
     held: u16,
     pressed: u16,
+    pad: PadFrame,
     focused: bool,
 }
 
 #[derive(Default)]
 struct Play {
     controls: Controls,
+    aimer: Aimer,
     tape: Tape,
     painting: bool,
     benchmark: bool,
+    /// Input for each tick of an arena benchmark, repeated from its start.
+    route: Vec<Input>,
+    effects: Effects,
     cycle_stress: bool,
 }
 
-// A run across the dust, a swim, a flight and a change of equipment.
-fn scripted(tick: u64) -> Input {
-    let held = match tick % 737 {
-        0..=73 => Input::RIGHT,
-        110 => Input::JUMP,
-        135..=146 => Input::DOWN,
-        150..=211 => Input::RIGHT | Input::JUMP,
-        212..=270 => Input::RIGHT,
-        300 => Input::NEXT_GUN | Input::NEXT_OUTFIT,
-        341 => Input::JUMP,
-        372..=386 => Input::DOWN,
-        _ => 0,
-    };
-    Input {
-        held,
-        aim: (30, -4),
-    }
+/// The fixed recording with every attack, one input per tick.
+fn attack_route() -> Vec<Input> {
+    let text = include_str!("../../game/tests/fixtures/attacks.rec");
+    let recording = Recording::decode(text).expect("valid fixture");
+    let run = |(n, input)| std::iter::repeat_n(input, n as usize);
+    recording.runs.into_iter().flat_map(run).collect()
 }
+
+const ATTACKS: u16 = Input::FIRE | Input::BLADE | Input::KICK;
 
 impl Play {
     fn mouse_attacks(&mut self, brush: &mut Brush, toggle: bool) -> bool {
         if toggle {
             self.painting = !self.painting;
             brush.stop();
-            self.controls.pending &= !(Input::FIRE | Input::BLADE);
-            self.controls.held &= !(Input::FIRE | Input::BLADE);
+            self.controls.pending &= !ATTACKS;
+            self.controls.held &= !ATTACKS;
         }
         !self.painting && !toggle
     }
@@ -179,21 +254,39 @@ impl Play {
         session: &mut Session,
         seconds: f64,
         pressed: impl Fn(KeyCode) -> bool,
-        frame: Frame,
+        mut frame: Frame,
     ) -> u64 {
+        if self.painting {
+            frame.pad.held &= !ATTACKS;
+            frame.pad.pressed &= !ATTACKS;
+        }
         let elapsed = if session.paused() { 0.0 } else { seconds };
         let live = !self.tape.replaying() && !self.benchmark;
         let reset = live && (pressed(KeyCode::R) || pressed(KeyCode::N));
         if reset {
             self.tape.stop(session.game(), "reset");
+            self.effects = Effects::default();
             session.control(if pressed(KeyCode::N) {
                 Control::NextSeed
             } else {
                 Control::Reset
             });
         }
-        self.controls
-            .frame(frame.held, frame.pressed, frame.focused && !reset);
+        let held = frame.held | frame.pad.held;
+        self.controls.frame(
+            held,
+            frame.pressed | frame.pad.pressed,
+            frame.focused && !reset,
+        );
+        if let (true, Some(player)) = (frame.focused, session.game().characters().first()) {
+            self.controls.stick = self.aimer.aim(
+                &frame.pad,
+                frame.pressed,
+                held,
+                frame.pointer,
+                player.facing_right,
+            );
+        }
         if pressed(KeyCode::P) {
             session.control(Control::TogglePause);
             if !session.paused() {
@@ -211,10 +304,12 @@ impl Play {
                     .controls
                     .tick(frame.view, frame.pointer, session.world(), player);
                 if self.benchmark {
-                    input = scripted(session.world().tick());
+                    input = self.route[session.world().tick() as usize % self.route.len()];
                 }
             }
+            self.effects.before(session.game());
             session.step(self.tape.input(input));
+            self.effects.after(session.game());
             self.tape.after_tick(session.game());
             if self.cycle_stress && session.world().tick() == 120 {
                 *session.world_mut() = scene::stress(session.world().seed());
@@ -232,12 +327,12 @@ struct Timings {
 
 // Time the same seed and tick twice outside the frame loop. The core
 // exposes no inner timer, so this paired difference includes timing noise.
-fn estimate_overhead(seed: u64, frames: usize) {
+fn estimate_overhead(seed: u64, frames: usize, route: &[Input]) {
     let mut game = game::Game::arena(seed);
     let mut baseline = game::Game::arena(seed);
     let mut samples = Vec::new();
     for i in 0..frames {
-        let input = scripted(i as u64);
+        let input = route[i % route.len()];
         let start = Instant::now();
         game.step(input);
         let full = start.elapsed();
@@ -435,6 +530,42 @@ impl EventHandler for Painter<'_> {
     }
 }
 
+/// Health, jet, gun and outfit, with warnings in red.
+fn equipment(p: &Character) -> Vec<(String, Color)> {
+    let warn = |on, text: String, note| {
+        if on {
+            (text + note, Color::from_rgba(255, 90, 110, 255))
+        } else {
+            (text, WHITE)
+        }
+    };
+    let outfit = items::OUTFITS.get(usize::from(p.loadout.outfit));
+    let gun = items::GUNS.get(usize::from(p.loadout.ranged));
+    let [r, g, b] = gun_colour(p.loadout.ranged);
+    let health = format!("   HP {}", p.health.div_ceil(60));
+    let jet = format!(
+        "   Jet {}/{}",
+        p.energy / 2,
+        outfit.map_or(0, |o| o.capacity / 2)
+    );
+    vec![
+        if p.health == 0 {
+            warn(true, health, " DEAD")
+        } else {
+            warn(p.health <= LOW_HEALTH, health, " LOW")
+        },
+        warn(p.health != 0 && battery_empty(p), jet, " EMPTY"),
+        (
+            format!("   {}", gun.map_or("Unknown gun", |g| g.name)),
+            Color::from_rgba(r, g, b, 255),
+        ),
+        (
+            format!("   {}", outfit.map_or("Unknown outfit", |o| o.name)),
+            WHITE,
+        ),
+    ]
+}
+
 fn draw(session: &Session, texture: &Texture2D, view: Viewport, brush: &Brush, play: &Play) {
     let world = session.world();
     clear_background(BLACK);
@@ -469,23 +600,19 @@ fn draw(session: &Session, texture: &Texture2D, view: Viewport, brush: &Brush, p
     } else {
         "Running"
     };
-    let mut status = format!(
-        "{state}   Seed {}   Tick {}   {} FPS",
-        world.seed(),
-        world.tick(),
-        get_fps()
-    );
+    let mut parts = vec![(
+        format!(
+            "{state}   Seed {}   Tick {}   {} FPS",
+            world.seed(),
+            world.tick(),
+            get_fps()
+        ),
+        WHITE,
+    )];
     if let Some(p) = session.game().characters().first() {
-        let outfit = &items::OUTFITS[p.loadout.outfit as usize];
-        status += &format!(
-            "   HP {}   Jet {}/{}   {}   {}",
-            p.health.div_ceil(60),
-            p.energy / 2,
-            outfit.capacity / 2,
-            items::GUNS[p.loadout.ranged as usize].name,
-            outfit.name
-        );
+        parts.extend(equipment(p));
     }
+    let mut status = String::new();
     if play.painting {
         status += &format!(
             "   {}   Radius {}",
@@ -496,19 +623,29 @@ fn draw(session: &Session, texture: &Texture2D, view: Viewport, brush: &Brush, p
     }
     status += "   ";
     status += &play.tape.status;
-    let width = measure_text(&status, None, 24, 1.0).width;
-    let scale = ((screen_width() - 24.0) / width).clamp(0.0, 1.0);
+    parts.push((status, WHITE));
+    // The whole line scales down together to fit the window.
+    let widths: Vec<_> = parts
+        .iter()
+        .map(|(text, _)| measure_text(text, None, 24, 1.0).width)
+        .collect();
+    let scale = ((screen_width() - 24.0) / widths.iter().sum::<f32>()).clamp(0.0, 1.0);
     if scale > 0.0 {
-        draw_text_ex(
-            &status,
-            12.0,
-            25.0,
-            TextParams {
-                font_size: 24,
-                font_scale: scale,
-                ..Default::default()
-            },
-        );
+        let mut x = 12.0;
+        for ((text, color), width) in parts.iter().zip(widths) {
+            draw_text_ex(
+                text,
+                x,
+                25.0,
+                TextParams {
+                    font_size: 24,
+                    font_scale: scale,
+                    color: *color,
+                    ..Default::default()
+                },
+            );
+            x += width * scale;
+        }
     }
 }
 
@@ -523,6 +660,7 @@ async fn run(options: Options, tape: Tape) {
     let mut play = Play {
         tape,
         benchmark,
+        route: attack_route(),
         cycle_stress: benchmark && options.scene == Scene::Stress,
         painting: interactive && options.scene != Scene::Arena,
         ..Play::default()
@@ -532,6 +670,7 @@ async fn run(options: Options, tape: Tape) {
     }
     let mut focus = Focus::default();
     let events = (!benchmark).then(register_input_subscriber);
+    let mut gamepads = (!benchmark).then(Gamepads::new);
     let world = session.world();
     let mut image = Image::gen_image_color(world.width() as u16, world.height() as u16, BLACK);
     let texture = Texture2D::from_image(&image);
@@ -569,8 +708,18 @@ async fn run(options: Options, tape: Tape) {
             repeat_all_miniquad_input(&mut focus, id);
         }
         let focused = focus.active();
-        let pressed =
-            |key| !benchmark && focused && (is_key_pressed(key) || focus.taps.contains(&key));
+        // Also drains the events of an unfocused window, which count for nothing.
+        let pad = gamepads
+            .as_mut()
+            .map_or_else(PadFrame::default, Gamepads::frame);
+        let pressed = |key| {
+            !benchmark
+                && focused
+                && (is_key_pressed(key)
+                    || focus.taps.contains(&key)
+                    || key == KeyCode::P && pad.pause
+                    || key == KeyCode::R && pad.restart)
+        };
         let toggle = interactive && pressed(KeyCode::B);
         let mouse = interactive && play.mouse_attacks(&mut brush, toggle);
         let frame_input = Frame {
@@ -579,6 +728,7 @@ async fn run(options: Options, tape: Tape) {
             focused,
             held: keys(is_key_down, |b| mouse && is_mouse_button_down(b)),
             pressed: keys(pressed, |b| mouse && is_mouse_button_pressed(b)),
+            pad,
         };
         let discarded = play.update(&mut session, elapsed.as_secs_f64(), pressed, frame_input);
         if let Some(id) = subscriber {
@@ -604,7 +754,7 @@ async fn run(options: Options, tape: Tape) {
             macroquad::miniquad::window::set_cursor_grab(brush.down);
         }
         rgba(session.world(), &mut image.bytes).expect("image matches scene dimensions");
-        viewer::sprite::draw(session.game(), &mut image.bytes);
+        viewer::sprite::draw(session.game(), &play.effects, &mut image.bytes);
         let cost = cpu.elapsed();
         texture.update(&image);
         draw(&session, &texture, view, &brush, &play);
@@ -637,7 +787,7 @@ async fn run(options: Options, tape: Tape) {
             if frame == limit {
                 timings.report(frame);
                 if benchmark && options.scene == Scene::Arena {
-                    estimate_overhead(options.seed, frame);
+                    estimate_overhead(options.seed, frame, &play.route);
                 }
                 break;
             }
@@ -672,6 +822,7 @@ mod tests {
                 view,
                 held: 0,
                 pressed: 0,
+                pad: PadFrame::default(),
                 pointer: (0., 0.),
                 focused: true,
             },
@@ -836,6 +987,7 @@ mod tests {
             pointer: (200., 100.),
             held,
             pressed,
+            pad: PadFrame::default(),
             focused: true,
         }
     }
@@ -936,6 +1088,42 @@ mod tests {
     }
 
     #[test]
+    fn a_controller_moves_but_does_not_attack_while_painting() {
+        let mut s = Session::arena(42);
+        let mut play = Play::default();
+        let mut brush = Brush::default();
+        let mut pads = Pads::default();
+        let attacks = [
+            PadButton::RightTrigger,
+            PadButton::RightBumper,
+            PadButton::LeftBumper,
+            PadButton::X,
+            PadButton::B,
+        ];
+        pads.event(0, PadEvent::Axis(PadAxis::LeftX, 1.0));
+        // Painting off, on, on, off with the buttons still down, then a new press.
+        for (toggle, press, held) in [
+            (false, true, ATTACKS | Input::RIGHT),
+            (true, false, Input::RIGHT),
+            (false, true, Input::RIGHT),
+            (true, false, Input::RIGHT),
+            (false, true, ATTACKS | Input::RIGHT),
+        ] {
+            play.mouse_attacks(&mut brush, toggle);
+            if press {
+                for button in attacks {
+                    pads.event(0, PadEvent::Button(button, false));
+                    pads.event(0, PadEvent::Button(button, true));
+                }
+            }
+            let mut f = frame(&s, 0, 0);
+            f.pad = pads.frame();
+            play.update(&mut s, 1. / 60., |_| false, f);
+            assert_eq!(s.game().characters()[0].input.held, held);
+        }
+    }
+
+    #[test]
     fn recording_stops_before_paint_and_replay_ignores_live_input() {
         let path = std::env::temp_dir().join(format!("viewer-{}-paint.rec", std::process::id()));
         let path = path.to_str().unwrap();
@@ -962,10 +1150,7 @@ mod tests {
         painter.mouse_button_down_event(MouseButton::Left, 40., 50.);
         assert_ne!(s.game().digest(), digest);
         assert_eq!(play.tape.status, "Saved (paint)");
-        let mut duplicate = Tape::open(&mut options).unwrap();
-        duplicate.input(Input::default());
-        duplicate.stop(s.game(), "reset");
-        assert!(duplicate.failed);
+        assert!(Tape::open(&mut options).is_err(), "the name is taken");
         let mut options = Options::parse(["--replay", path]).unwrap();
         for mismatch in [false, true] {
             if mismatch {
@@ -992,18 +1177,189 @@ mod tests {
         std::fs::remove_file(format!("{path}.digest")).unwrap();
     }
 
+    /// CI runs this on Windows and Linux.
     #[test]
-    fn benchmark_follows_fixed_recording() {
-        let rec =
-            game::record::Recording::decode(include_str!("../../game/tests/fixtures/movement.rec"))
-                .unwrap();
-        let mut tick = 0;
-        for (n, input) in rec.runs {
-            for _ in 0..n {
-                assert_eq!(scripted(tick), input);
-                tick += 1;
+    fn attack_recording_uses_every_attack_and_matches_its_digests() {
+        use game::Action::{Blade, Kick};
+        use sim::Material::Alloy;
+        let log = include_str!("../../game/tests/fixtures/attacks.rec.digest");
+        let mut expected = log.lines();
+        let mut game = game::Game::arena(42);
+        // One line per tick, so the first one that differs is reported.
+        let mut check = |game: &game::Game| {
+            let now = format!("tick={} digest={:016x}", game.world().tick(), game.digest());
+            assert_eq!(expected.next(), Some(now.as_str()));
+        };
+        check(&game);
+        let route = attack_route();
+        let (mut shots, mut outfits, mut swings) = ([0; 2], [0; 2], [0; 2]);
+        let (mut cut, mut turned, mut wall_kicks, mut deaths) = (0, 0, 0, 0);
+        for input in route {
+            let old = game.characters().to_vec();
+            let flying = game.flying().to_vec();
+            game.step(input);
+            check(&game);
+            let (was, now) = (old[0], game.characters()[0]);
+            shots[usize::from(now.loadout.ranged)] +=
+                usize::from(now.gun_cooldown > was.gun_cooldown);
+            outfits[usize::from(now.loadout.outfit)] += 1;
+            if now.swing.age == 0 {
+                swings[0] += usize::from(now.swing.action == Blade);
+                swings[1] += usize::from(now.swing.action == Kick);
+            }
+            cut += usize::from(now.swing.cut.saturating_sub(was.swing.cut));
+            wall_kicks += usize::from(now.swing.wall_kicked && !was.swing.wall_kicked);
+            turned += flying
+                .iter()
+                .zip(game.flying())
+                .filter(|(was, now)| {
+                    matches!((was, now), (Some(a), Some(b))
+                        if a.handled & 1 == 0
+                            && b.handled & 1 == 1
+                            && a.cell == b.cell
+                            && (a.position.0 - b.position.0).abs() < 6 * game::CELL)
+                })
+                .count();
+            deaths += old
+                .iter()
+                .zip(game.characters())
+                .filter(|(was, now)| was.health != 0 && now.health == 0)
+                .count();
+        }
+        assert_eq!((game.world().tick(), expected.next()), (1218, None));
+        // The player walked through the wall it cut, 6 cells wide and 12 high.
+        let wall = (130..154).filter(|&y| game.world().get(148, y).unwrap().material == Alloy);
+        assert!(wall.count() <= 12, "the wall still stands");
+        for (what, count) in [
+            ("pistol", shots[0]),
+            ("scatter gun", shots[1]),
+            ("Runner", outfits[0]),
+            ("Lift rig", outfits[1]),
+            ("blade", swings[0]),
+            ("kick", swings[1]),
+            ("metal cut", cut),
+            ("turned cell", turned),
+            ("wall kick", wall_kicks),
+            ("death", deaths),
+        ] {
+            assert!(count > 0, "no {what}");
+        }
+    }
+
+    #[test]
+    fn controller_events_reach_the_game_and_replay_exactly() {
+        use gilrs::{Axis, Button, EventType};
+        // Codes are opaque and unused. Any real one will do.
+        let code: gilrs::ev::Code = Button::South.to_nec().unwrap();
+        let down = |b| EventType::ButtonPressed(b, code);
+        let up = |b| EventType::ButtonReleased(b, code);
+        let axis = |a, v| EventType::AxisChanged(a, v, code);
+        let mut script: Vec<(u64, EventType)> = vec![
+            (1, axis(Axis::LeftStickX, 1.0)),
+            (5, axis(Axis::RightStickX, -0.8)),
+            (5, axis(Axis::RightStickY, 0.6)),
+            (8, down(Button::RightTrigger2)),
+            (9, down(Button::RightTrigger)),
+            (9, up(Button::RightTrigger)),
+            (12, up(Button::RightTrigger2)),
+            (30, down(Button::LeftTrigger)),
+            (31, up(Button::LeftTrigger)),
+            (50, down(Button::North)),
+            (50, up(Button::North)),
+            (51, down(Button::DPadUp)),
+            (51, up(Button::DPadUp)),
+            (55, axis(Axis::RightStickX, 0.1)),
+            (55, axis(Axis::RightStickY, 0.0)),
+            (60, down(Button::LeftTrigger2)),
+            (90, EventType::Disconnected),
+        ];
+        script.reverse();
+        let (mut s, mut play) = (Session::arena(42), Play::default());
+        let mut pads = Pads::default();
+        let mut inputs = vec![];
+        let (mut swings, mut shots) = (vec![], 0);
+        for tick in 1..=100 {
+            while script.last().is_some_and(|e| e.0 == tick) {
+                pads.event(0, pad_event(script.pop().unwrap().1).unwrap());
+            }
+            let mut f = frame(&s, 0, 0);
+            f.pad = pads.frame();
+            play.update(&mut s, 1. / 60., |_| false, f);
+            let c = s.game().characters()[0];
+            inputs.push(c.input);
+            shots += u32::from(c.gun_cooldown == 12);
+            if c.swing.action != game::Action::Idle && c.swing.age == 0 {
+                swings.push((c.swing.action, c.swing.aim));
+            }
+            match tick {
+                4 => assert!(c.facing_right && c.input.aim == (100, 0)),
+                20 => assert!(!c.facing_right && c.velocity.0 > 0, "runs backwards"),
+                58 => assert!(c.facing_right && c.input.aim == (100, 0), "at rest"),
+                80 => assert!(c.movement.jet),
+                95 => assert_eq!(c.input.held, 0, "unplugged"),
+                _ => {}
             }
         }
-        assert_eq!(tick, 737);
+        assert_eq!(shots, 1);
+        assert_eq!(
+            swings,
+            [
+                (game::Action::Blade, (-80, -60)),
+                (game::Action::Kick, (-1, 0))
+            ]
+        );
+        let c = s.game().characters()[0];
+        assert_eq!((c.loadout.ranged, c.loadout.outfit), (1, 1));
+        let mut replay = game::Game::arena(42);
+        inputs.iter().for_each(|&input| replay.step(input));
+        assert_eq!(replay.digest(), s.game().digest());
+    }
+
+    #[test]
+    fn a_pad_needs_focus_and_a_still_mouse_does_not_fight_it() {
+        let mut s = Session::arena(42);
+        let mut play = Play::default();
+        let mut pads = Pads::default();
+        pads.event(0, PadEvent::Axis(PadAxis::RightX, -1.0));
+        pads.event(0, PadEvent::Button(PadButton::RightTrigger, true));
+        for (focused, pointer, aim, held) in [
+            (false, (200., 100.), (175, -48), 0),
+            (true, (200., 100.), (-100, 0), 0),
+            (true, (201., 100.), (-100, 0), 0),
+            (true, (210., 100.), (185, -48), 0),
+            (true, (210., 100.), (-100, 0), 0),
+        ] {
+            let mut f = frame(&s, 0, 0);
+            f.pad = pads.frame();
+            (f.focused, f.pointer) = (focused, pointer);
+            play.update(&mut s, 1. / 60., |_| false, f);
+            let input = s.game().characters()[0].input;
+            assert_eq!(
+                (input.aim, input.held),
+                (aim, held),
+                "{focused} {pointer:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_equipment_has_a_header_and_warnings_have_words() {
+        let mut player = game::Game::arena(42).characters()[0];
+        let text =
+            |p: &Character| -> String { equipment(p).into_iter().map(|part| part.0).collect() };
+        assert_eq!(
+            text(&player),
+            "   HP 100   Jet 100/100   Pulse pistol   Runner"
+        );
+        player.health = LOW_HEALTH;
+        player.energy = 0;
+        player.loadout.ranged = 200;
+        player.loadout.outfit = 200;
+        assert_eq!(
+            text(&player),
+            "   HP 30 LOW   Jet 0/0 EMPTY   Unknown gun   Unknown outfit"
+        );
+        player.health = 0;
+        assert!(text(&player).contains("HP 0 DEAD"));
     }
 }

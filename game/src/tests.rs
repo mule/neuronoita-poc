@@ -84,3 +84,57 @@ fn digest_tracks_transient_state_and_slot_order() {
     g.flying.swap(0, 1);
     changed(&g);
 }
+
+/// Run one way with the aim on the other side and attack. The attack goes to
+/// the aim, and the character looks there before, during and after it.
+#[test]
+fn the_character_faces_the_aim_and_attacks_go_there() {
+    for mirrored in [false, true] {
+        let side = |x: i16| if mirrored { -x } else { x };
+        let run = if mirrored { Input::LEFT } else { Input::RIGHT };
+        for attack in [Input::BLADE, Input::KICK] {
+            let mut game = Game::arena(42);
+            // Open floor on both sides.
+            game.characters[0].position = (190 * CELL, 142 * CELL);
+            let mut step = |held, aim| {
+                game.step(Input { held, aim });
+                game.characters()[0]
+            };
+            for _ in 0..5 {
+                step(run, (side(-20), 3));
+            }
+            let c = step(run | attack, (side(-20), 3));
+            assert_eq!(c.swing.aim.0.signum(), side(-1));
+            assert_eq!(c.velocity.0.signum(), i32::from(side(1)), "still runs away");
+            assert_eq!(c.facing_right, mirrored, "looks at the aim");
+            // The aim moves to the other side in the middle of the attack.
+            let mut c = c;
+            while c.swing.action != Action::Idle {
+                assert_eq!(c.facing_right, mirrored, "flipped at age {}", c.swing.age);
+                assert_eq!(c.swing.aim.0.signum(), side(-1));
+                c = step(run, (side(20), 3));
+            }
+            assert_eq!(step(0, (side(20), 3)).facing_right, !mirrored);
+            assert_eq!(
+                step(run, (0, -20)).facing_right,
+                !mirrored,
+                "level keeps it"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_character_turns_while_idle_jumping_and_flying() {
+    let mut game = Game::arena(42);
+    let mut flew = false;
+    for tick in 0..60 {
+        let held = if tick < 10 { 0 } else { Input::JUMP };
+        let x = if tick / 3 % 2 == 0 { -9 } else { 9 };
+        game.step(Input { held, aim: (x, 0) });
+        let c = game.characters()[0];
+        assert_eq!(c.facing_right, x > 0, "tick {tick}");
+        flew |= c.movement.jet;
+    }
+    assert!(flew);
+}

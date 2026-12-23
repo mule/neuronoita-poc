@@ -104,6 +104,18 @@ impl Tape {
             tape.status = "Replay".into();
         }
         if let Some(path) = &options.record {
+            // Saving never replaces a file, so find out before the session.
+            for path in [path.clone(), format!("{path}.digest")] {
+                if std::fs::symlink_metadata(&path).is_ok() {
+                    return Err(format!(
+                        "{path} already exists. Choose another --record name."
+                    ));
+                }
+                // The only sure test for a missing or read-only directory.
+                File::create_new(&path)
+                    .and_then(|_| std::fs::remove_file(&path))
+                    .map_err(|e| format!("Cannot record to {path}: {e}"))?;
+            }
             tape.recording = Some((
                 path.clone(),
                 Recording {
@@ -203,6 +215,36 @@ mod tests {
         assert_eq!(saved.runs, [(MAX_TICKS, Input::default())]);
         std::fs::remove_file(path.with_extension("rec.digest")).unwrap();
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_taken_record_name_is_refused_before_the_session() {
+        let path = std::env::temp_dir().join(format!("viewer-{}-taken.rec", std::process::id()));
+        let digest = path.with_extension("rec.digest");
+        let mut options = Options::parse(["--record", path.to_str().unwrap()]).unwrap();
+        for taken in [&path, &digest] {
+            assert!(Tape::open(&mut options).is_ok());
+            std::fs::write(taken, "mine").unwrap();
+            let error = Tape::open(&mut options).err().unwrap();
+            assert!(error.contains(taken.to_str().unwrap()), "{error}");
+            assert_eq!(std::fs::read_to_string(taken).unwrap(), "mine");
+            std::fs::remove_file(taken).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_missing_record_directory_is_refused_before_the_session() {
+        let directory = std::env::temp_dir().join(format!("viewer-{}-none", std::process::id()));
+        for path in [directory.join("a.rec"), std::env::temp_dir()] {
+            let mut options = Options::parse(["--record", path.to_str().unwrap()]).unwrap();
+            assert!(Tape::open(&mut options).is_err(), "{path:?}");
+        }
+        assert!(!directory.exists());
+        // A good name leaves nothing behind until something is saved.
+        let path = std::env::temp_dir().join(format!("viewer-{}-good.rec", std::process::id()));
+        let mut options = Options::parse(["--record", path.to_str().unwrap()]).unwrap();
+        assert!(Tape::open(&mut options).is_ok());
+        assert!(!path.exists() && !path.with_extension("rec.digest").exists());
     }
 
     #[test]
