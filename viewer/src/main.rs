@@ -236,13 +236,15 @@ fn attack_route() -> Vec<Input> {
     recording.runs.into_iter().flat_map(run).collect()
 }
 
+const ATTACKS: u16 = Input::FIRE | Input::BLADE | Input::KICK;
+
 impl Play {
     fn mouse_attacks(&mut self, brush: &mut Brush, toggle: bool) -> bool {
         if toggle {
             self.painting = !self.painting;
             brush.stop();
-            self.controls.pending &= !(Input::FIRE | Input::BLADE);
-            self.controls.held &= !(Input::FIRE | Input::BLADE);
+            self.controls.pending &= !ATTACKS;
+            self.controls.held &= !ATTACKS;
         }
         !self.painting && !toggle
     }
@@ -252,8 +254,12 @@ impl Play {
         session: &mut Session,
         seconds: f64,
         pressed: impl Fn(KeyCode) -> bool,
-        frame: Frame,
+        mut frame: Frame,
     ) -> u64 {
+        if self.painting {
+            frame.pad.held &= !ATTACKS;
+            frame.pad.pressed &= !ATTACKS;
+        }
         let elapsed = if session.paused() { 0.0 } else { seconds };
         let live = !self.tape.replaying() && !self.benchmark;
         let reset = live && (pressed(KeyCode::R) || pressed(KeyCode::N));
@@ -1079,6 +1085,42 @@ mod tests {
         assert!(!play.mouse_attacks(&mut brush, true));
         assert!(!brush.down && brush.last.is_none());
         assert!(play.mouse_attacks(&mut brush, false));
+    }
+
+    #[test]
+    fn a_controller_moves_but_does_not_attack_while_painting() {
+        let mut s = Session::arena(42);
+        let mut play = Play::default();
+        let mut brush = Brush::default();
+        let mut pads = Pads::default();
+        let attacks = [
+            PadButton::RightTrigger,
+            PadButton::RightBumper,
+            PadButton::LeftBumper,
+            PadButton::X,
+            PadButton::B,
+        ];
+        pads.event(0, PadEvent::Axis(PadAxis::LeftX, 1.0));
+        // Painting off, on, on, off with the buttons still down, then a new press.
+        for (toggle, press, held) in [
+            (false, true, ATTACKS | Input::RIGHT),
+            (true, false, Input::RIGHT),
+            (false, true, Input::RIGHT),
+            (true, false, Input::RIGHT),
+            (false, true, ATTACKS | Input::RIGHT),
+        ] {
+            play.mouse_attacks(&mut brush, toggle);
+            if press {
+                for button in attacks {
+                    pads.event(0, PadEvent::Button(button, false));
+                    pads.event(0, PadEvent::Button(button, true));
+                }
+            }
+            let mut f = frame(&s, 0, 0);
+            f.pad = pads.frame();
+            play.update(&mut s, 1. / 60., |_| false, f);
+            assert_eq!(s.game().characters()[0].input.held, held);
+        }
     }
 
     #[test]

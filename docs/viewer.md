@@ -31,7 +31,7 @@ On Ubuntu, install the runtime libraries with `sudo apt-get install libgl1 libgl
 
 Use the number row or keypad to select a material. The header shows the selected material and radius. The circle previews the brush. Radius 0 paints one cell. Each stroke replaces everything under it, including alloy. Release the button or move outside the image to end a stroke. On Windows, reaching the outermost pixel of the window’s drawing area also ends the drag. Press again to resume painting.
 
-While painting is on, the mouse buttons do not attack. E and F still do.
+While painting is on, the mouse buttons do not attack. E and F still do. A controller can move and jump but not attack.
 
 ### Aiming
 
@@ -237,4 +237,13 @@ Left over from Trial 1:
 
 ### Owner verdict and final numbers
 
-_Not played yet._
+Recorded on 2026-12-23. The owner played the build with turning to the aim, the aim mark and the controller, and said: “controller works, I think the sword ought to be replacing the gun, so the character could not shoot and use the sword at the same time. Also we could try add some more ellaborate melee combos, maybe utilize the aim with it, and parrying and dodging”.
+
+- **Confirmed:** the controller works.
+- **Wanted:** one weapon in hand. The sword replaces the gun, so shooting and slashing cannot happen together. This answers question 11: do not keep it.
+- **To try:** melee combos that may use the aim, parrying and dodging.
+- **Not commented on, so not approved either:** turning to the aim, attack direction, balance, a downward kick and the other questions above.
+
+No number changed. The values in [the contract](epic-3.md#attacks) stay as starting values.
+
+**Next step** — The sword, combos, parry and dodge are follow-up work and not part of this build. They are being explored separately.
