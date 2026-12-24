@@ -6,6 +6,7 @@ See [STATUS.md](STATUS.md) for current progress and the next task. To try the br
 
 ## Start here
 
+- [Epic 4 contract](docs/epic-4.md) defines the neon city, light the rules can read, crouching and guards. Work on it has begun.
 - [Epic 3 contract](docs/epic-3.md) defines the player and arena. Run `cargo test -p game --locked` for the headless checks.
 - [Desktop viewer](docs/viewer.md) opens the playable arena with `cargo run --release -p viewer --locked`. Run with A/D, jump or fly with Space, aim with the mouse, shoot with the left button, slash with the right button or E and kick with F. Q and T switch gun and outfit, P pauses. An Xbox [controller](docs/viewer.md#controller) works too. Press B to paint or append `-- --scene chamber` for the original sandbox.
 - [Epic 1 on GitHub](https://github.com/mule/neuronoita-poc/issues/1) tracks the headless prototype.
@@ -23,6 +24,8 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
+
+With Node installed, `node tools/raw-files.mjs` checks that no raw 3D file is in any commit.
 
 Replay the chamber and measure CPU step times with these commands.
 

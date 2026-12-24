@@ -7,3 +7,12 @@
 .vs/
 .DS_Store
 Thumbs.db
+# Raw 3D files live in the private repository. See docs/epic-4.md.
+*.[gG][lL][bB]
+*.[gG][lL][tT][fF]
+*.[fF][bB][xX]
+*.[oO][bB][jJ]
+*.[uU][sS][dD]
+*.[uU][sS][dD][aAcCzZ]
+*.[bB][lL][eE][nN][dD]
+*.[bB][lL][eE][nN][dD][0-9]*

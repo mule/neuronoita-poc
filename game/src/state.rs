@@ -7,8 +7,12 @@ pub type Vector = (i32, i32);
 pub const CELL: i32 = 256;
 pub const WIDTH: i32 = 6;
 pub const HEIGHT: i32 = 12;
+/// Height of a crouching body. The feet stay on the same row.
+pub const LOW: i32 = 7;
 pub const GRAVITY: i32 = 16;
 pub const FULL_HEALTH: u16 = 6000;
+/// Hit masks keep one bit per character.
+pub const MAX_CHARACTERS: usize = 8;
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Input {
@@ -26,6 +30,7 @@ impl Input {
     pub const KICK: u16 = 1 << 6;
     pub const NEXT_GUN: u16 = 1 << 7;
     pub const NEXT_OUTFIT: u16 = 1 << 8;
+    pub const TORCH: u16 = 1 << 9;
 }
 
 #[repr(u8)]
@@ -35,6 +40,15 @@ pub enum Action {
     Idle = 0,
     Blade = 1,
     Kick = 2,
+}
+
+/// The weapon in use. The other one of the loadout is put away.
+#[repr(u8)]
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hand {
+    #[default]
+    Gun = 0,
+    Sword = 1,
 }
 
 #[derive(Default, Debug, Clone, Copy)]
@@ -47,6 +61,8 @@ pub struct Movement {
     pub early_jump: u8,
     /// Downward speed before entering liquid this tick, otherwise zero.
     pub landing_speed: i32,
+    /// Crouching. The body is `LOW` cells tall.
+    pub low: bool,
 }
 
 #[derive(Default, Debug, Clone, Copy)]
@@ -77,6 +93,11 @@ pub struct Character {
     /// Half jet ticks. Spend 2, recharge 8 grounded or 1 airborne.
     pub energy: u16,
     pub loadout: Loadout,
+    pub hand: Hand,
+    /// Ticks left of changing hands. No attack starts before it is 0.
+    pub swap_ticks: u8,
+    /// Switched on. The light it gives is worked out in `light`.
+    pub torch: bool,
     pub movement: Movement,
     pub swing: Swing,
     pub gun_cooldown: u8,
@@ -97,6 +118,9 @@ impl Character {
             respawn_ticks: 0,
             energy: OUTFITS[loadout.outfit as usize].capacity,
             loadout,
+            hand: Hand::default(),
+            swap_ticks: 0,
+            torch: false,
             movement: Movement::default(),
             swing: Swing::default(),
             gun_cooldown: 0,
@@ -104,10 +128,14 @@ impl Character {
             pressed: 0,
         }
     }
+    /// Height of this body in cells, lower while crouching.
+    pub fn height(&self) -> i32 {
+        if self.movement.low { LOW } else { HEIGHT }
+    }
     pub fn centre(&self) -> Vector {
         (
             self.position.0 + WIDTH * CELL / 2,
-            self.position.1 + HEIGHT * CELL / 2,
+            self.position.1 + self.height() * CELL / 2,
         )
     }
 }

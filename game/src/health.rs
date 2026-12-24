@@ -586,6 +586,9 @@ mod tests {
             respawn_ticks: 1,
             energy: 7,
             loadout,
+            hand: crate::Hand::Sword,
+            swap_ticks: 23,
+            torch: true,
             movement: Movement {
                 grounded: true,
                 submerged: true,
@@ -594,6 +597,7 @@ mod tests {
                 late_jump: 9,
                 early_jump: 10,
                 landing_speed: 11,
+                low: true,
             },
             swing: Swing {
                 action: Action::Kick,

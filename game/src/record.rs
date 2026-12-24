@@ -2,17 +2,20 @@
 //!
 //! Format (UTF-8 with uniform `\n` or `\r\n` endings and a final newline):
 //! ```text
-//! version 1
+//! version 2
 //! scene <arena|chamber|stress>
 //! seed <u64>
 //! <ticks> <held> <aim_x> <aim_y>
 //! ```
+//! Version 2 adds the torch, bit 9 of `held`. Epic 4 also changes what a tick does,
+//! so version 1 is refused instead of replayed into a different game.
 //! There is no end marker. A file cut exactly at a line end after the header
 //! reads as a shorter recording. Compare with a digest log to detect that.
 use crate::Input;
 use std::fmt::Write;
 
-const VERSION: u64 = 1;
+const VERSION: u64 = 2;
+const TOO_OLD: &str = "recording version 1 is too old, this build reads version 2: record it again";
 /// Longest recording [`Recording::decode`] accepts: one hour at 60 Hz, so corrupt
 /// counts cannot hang a replay. [`Recording::push`] does not enforce it. Callers
 /// must stop recording after this many ticks, or the saved file cannot be read.
@@ -27,7 +30,8 @@ const KNOWN_HELD: u16 = Input::LEFT
     | Input::BLADE
     | Input::KICK
     | Input::NEXT_GUN
-    | Input::NEXT_OUTFIT;
+    | Input::NEXT_OUTFIT
+    | Input::TORCH;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scene {
@@ -115,6 +119,9 @@ impl Recording {
             return Err("invalid version header");
         }
         let version = parse_unsigned(ver_str).ok_or("invalid recording version")?;
+        if version < VERSION && version != 0 {
+            return Err(TOO_OLD);
+        }
         if version != VERSION {
             return Err("unsupported recording version");
         }
@@ -322,29 +329,42 @@ mod tests {
     fn decode_rejects_wrong_versions_headers_and_scenes() {
         for bad in [
             "version 0\nscene arena\nseed 42\n",
-            "version 2\nscene arena\nseed 42\n",
+            "version 3\nscene arena\nseed 42\n",
             "version 99\nscene arena\nseed 42\n",
             "version 18446744073709551616\nscene arena\nseed 42\n",
-            "version -1\nscene arena\nseed 42\n",
-            "version 01\nscene arena\nseed 42\n",
-            "version +1\nscene arena\nseed 42\n",
-            "version 1.0\nscene arena\nseed 42\n",
+            "version -2\nscene arena\nseed 42\n",
+            "version 02\nscene arena\nseed 42\n",
+            "version +2\nscene arena\nseed 42\n",
+            "version 2.0\nscene arena\nseed 42\n",
             "version one\nscene arena\nseed 42\n",
-            "version 1 extra\nscene arena\nseed 42\n",
-            "v 1\nscene arena\nseed 42\n",
-            "scene arena\nversion 1\nseed 42\n",
-            "version 1\nscene Arena\nseed 42\n",
-            "version 1\nscene unknown\nseed 42\n",
-            "version 1\nmap arena\nseed 42\n",
-            "version 1\nscene arena\nrng 42\n",
+            "version 2 extra\nscene arena\nseed 42\n",
+            "v 2\nscene arena\nseed 42\n",
+            "scene arena\nversion 2\nseed 42\n",
+            "version 2\nscene Arena\nseed 42\n",
+            "version 2\nscene unknown\nseed 42\n",
+            "version 2\nmap arena\nseed 42\n",
+            "version 2\nscene arena\nrng 42\n",
         ] {
             assert!(Recording::decode(bad).is_err(), "{bad:?}");
         }
     }
 
     #[test]
+    fn decode_names_the_old_version_it_refuses() {
+        let old = "version 1\nscene arena\nseed 42\n1 0 0 0\n";
+        for text in [old.to_string(), old.replace('\n', "\r\n")] {
+            assert_eq!(Recording::decode(&text), Err(TOO_OLD));
+        }
+        assert!(TOO_OLD.contains("version 1 ") && TOO_OLD.contains(&format!("version {VERSION}")));
+        assert_eq!(
+            Recording::decode("version 3\nscene arena\nseed 42\n"),
+            Err("unsupported recording version")
+        );
+    }
+
+    #[test]
     fn decode_rejects_zero_and_huge_counts_and_oversized_inputs() {
-        let exact = "version 1\nscene arena\nseed 7\n200000 0 0 0\n16000 1 0 0\n";
+        let exact = "version 2\nscene arena\nseed 7\n200000 0 0 0\n16000 1 0 0\n";
         assert_eq!(
             Recording::decode(exact).unwrap().runs.len(),
             2,
@@ -352,13 +372,13 @@ mod tests {
         );
 
         for bad in [
-            "version 1\nscene arena\nseed 7\n0 0 0 0\n",
-            "version 1\nscene arena\nseed 7\n216001 0 0 0\n",
-            "version 1\nscene arena\nseed 7\n200000 0 0 0\n16001 1 0 0\n",
-            "version 1\nscene arena\nseed 7\n4294967295 0 0 0\n",
-            "version 1\nscene arena\nseed 7\n18446744073709551615 0 0 0\n",
-            "version 1\nscene arena\nseed 7\n18446744073709551616 0 0 0\n",
-            "version 1\nscene arena\nseed 7\n99999999999999999999999999999 0 0 0\n",
+            "version 2\nscene arena\nseed 7\n0 0 0 0\n",
+            "version 2\nscene arena\nseed 7\n216001 0 0 0\n",
+            "version 2\nscene arena\nseed 7\n200000 0 0 0\n16001 1 0 0\n",
+            "version 2\nscene arena\nseed 7\n4294967295 0 0 0\n",
+            "version 2\nscene arena\nseed 7\n18446744073709551615 0 0 0\n",
+            "version 2\nscene arena\nseed 7\n18446744073709551616 0 0 0\n",
+            "version 2\nscene arena\nseed 7\n99999999999999999999999999999 0 0 0\n",
         ] {
             assert!(Recording::decode(bad).is_err(), "{bad:?}");
         }
@@ -370,36 +390,36 @@ mod tests {
     #[test]
     fn decode_rejects_bad_numbers_and_malformed_whitespace() {
         for bad in [
-            "version 1\nscene arena\nseed -1\n",
-            "version 1\nscene arena\nseed +42\n",
-            "version 1\nscene arena\nseed 042\n",
-            "version 1\nscene arena\nseed 18446744073709551616\n",
-            "version 1\nscene arena\nseed 0x2a\n",
-            "version 1\nscene arena\nseed 42\n1 -1 0 0\n",
-            "version 1\nscene arena\nseed 42\n1 65536 0 0\n",
-            "version 1\nscene arena\nseed 42\n1 +1 0 0\n",
-            "version 1\nscene arena\nseed 42\n1 01 0 0\n",
-            "version 1\nscene arena\nseed 42\n1 0x1 0 0\n",
-            "version 1\nscene arena\nseed 42\n1 0 32768 0\n",
-            "version 1\nscene arena\nseed 42\n1 0 -32769 0\n",
-            "version 1\nscene arena\nseed 42\n1 0 0 32768\n",
-            "version 1\nscene arena\nseed 42\n1 0 0 -32769\n",
-            "version 1\nscene arena\nseed 42\n1 0 -0 0\n",
-            "version 1\nscene arena\nseed 42\n1 0 +0 0\n",
-            "version 1\nscene arena\nseed 42\n1 0 +5 0\n",
-            "version 1\nscene arena\nseed 42\n1 0 -05 0\n",
-            "version 1\nscene arena\nseed 42\n1 0 - 0\n",
-            "version 1\nscene arena\nseed 42\n1 0 1.5 0\n",
-            "version 1\nscene arena\nseed 42\n1 0 0 0 0\n",
-            "version 1\nscene arena\nseed 42\n1  0 0 0\n",
-            "version 1\nscene arena\nseed 42\n 1 0 0 0\n",
-            "version 1\nscene arena\nseed 42\n1 0 0 0 \n",
-            "version 1\nscene arena\nseed 42\n1\t0\t0\t0\n",
-            "version\t1\nscene arena\nseed 42\n",
-            "version  1\nscene arena\nseed 42\n",
-            "version 1\nscene arena\nseed 42\n\n",
-            "version 1\nscene arena\nseed 42\n1 0 0 0\n\n",
-            "version 1\nscene arena\nseed 42\n1 0\0 0 0\n",
+            "version 2\nscene arena\nseed -1\n",
+            "version 2\nscene arena\nseed +42\n",
+            "version 2\nscene arena\nseed 042\n",
+            "version 2\nscene arena\nseed 18446744073709551616\n",
+            "version 2\nscene arena\nseed 0x2a\n",
+            "version 2\nscene arena\nseed 42\n1 -1 0 0\n",
+            "version 2\nscene arena\nseed 42\n1 65536 0 0\n",
+            "version 2\nscene arena\nseed 42\n1 +1 0 0\n",
+            "version 2\nscene arena\nseed 42\n1 01 0 0\n",
+            "version 2\nscene arena\nseed 42\n1 0x1 0 0\n",
+            "version 2\nscene arena\nseed 42\n1 0 32768 0\n",
+            "version 2\nscene arena\nseed 42\n1 0 -32769 0\n",
+            "version 2\nscene arena\nseed 42\n1 0 0 32768\n",
+            "version 2\nscene arena\nseed 42\n1 0 0 -32769\n",
+            "version 2\nscene arena\nseed 42\n1 0 -0 0\n",
+            "version 2\nscene arena\nseed 42\n1 0 +0 0\n",
+            "version 2\nscene arena\nseed 42\n1 0 +5 0\n",
+            "version 2\nscene arena\nseed 42\n1 0 -05 0\n",
+            "version 2\nscene arena\nseed 42\n1 0 - 0\n",
+            "version 2\nscene arena\nseed 42\n1 0 1.5 0\n",
+            "version 2\nscene arena\nseed 42\n1 0 0 0 0\n",
+            "version 2\nscene arena\nseed 42\n1  0 0 0\n",
+            "version 2\nscene arena\nseed 42\n 1 0 0 0\n",
+            "version 2\nscene arena\nseed 42\n1 0 0 0 \n",
+            "version 2\nscene arena\nseed 42\n1\t0\t0\t0\n",
+            "version\t2\nscene arena\nseed 42\n",
+            "version  2\nscene arena\nseed 42\n",
+            "version 2\nscene arena\nseed 42\n\n",
+            "version 2\nscene arena\nseed 42\n1 0 0 0\n\n",
+            "version 2\nscene arena\nseed 42\n1 0\0 0 0\n",
         ] {
             assert!(Recording::decode(bad).is_err(), "{bad:?}");
         }
@@ -410,32 +430,32 @@ mod tests {
         for bit in 0..16 {
             let held = 1u16 << bit;
             for held in [held, held | Input::LEFT] {
-                let text = format!("version 1\nscene arena\nseed 42\n1 {held} 0 0\n");
+                let text = format!("version 2\nscene arena\nseed 42\n1 {held} 0 0\n");
                 let result = Recording::decode(&text);
-                if bit < 9 {
+                if bit < 10 {
                     assert_eq!(result.unwrap().runs[0].1.held, held);
                 } else {
                     assert_eq!(result, Err("unknown held bits"), "{held}");
                 }
             }
         }
-        let all = "version 1\nscene arena\nseed 42\n1 65535 0 0\n";
+        let all = "version 2\nscene arena\nseed 42\n1 65535 0 0\n";
         assert_eq!(Recording::decode(all), Err("unknown held bits"));
     }
 
     #[test]
     fn decode_rejects_wrong_or_mixed_line_endings() {
         for bad in [
-            "version 1\rscene arena\rseed 42\r",
-            "version 1\rscene arena\rseed 42\r1 0 0 0\r",
-            "version 1\r\r\nscene arena\r\r\nseed 42\r\r\n",
-            "version 1\n\rscene arena\n\rseed 42\n\r",
-            "version 1\n\rscene arena\n\rseed 42\n",
-            "version 1\r\nscene arena\nseed 42\n",
-            "version 1\nscene arena\r\nseed 42\r\n",
-            "version 1\nscene arena\nseed 42\n1 0 0 0\r\n",
-            "version 1\r\nscene arena\r\nseed 42\r\n1 0 0 0\n",
-            "version 1\nscene arena\nseed 42\n1 0\r 0 0\n",
+            "version 2\rscene arena\rseed 42\r",
+            "version 2\rscene arena\rseed 42\r1 0 0 0\r",
+            "version 2\r\r\nscene arena\r\r\nseed 42\r\r\n",
+            "version 2\n\rscene arena\n\rseed 42\n\r",
+            "version 2\n\rscene arena\n\rseed 42\n",
+            "version 2\r\nscene arena\nseed 42\n",
+            "version 2\nscene arena\r\nseed 42\r\n",
+            "version 2\nscene arena\nseed 42\n1 0 0 0\r\n",
+            "version 2\r\nscene arena\r\nseed 42\r\n1 0 0 0\n",
+            "version 2\nscene arena\nseed 42\n1 0\r 0 0\n",
         ] {
             assert!(Recording::decode(bad).is_err(), "{bad:?}");
         }

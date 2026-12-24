@@ -1,5 +1,11 @@
-use crate::{Bolt, Character, Flying, Game, Input, Loadout, Movement, Swing};
+use crate::{Bolt, Character, Flying, Game, Input, Loadout, Movement, Swing, guard};
 use sim::Cell;
+
+/// Feed whole numbers to a digest, little endian.
+macro_rules! feed {
+    ($to:expr; $($v:expr),+ $(,)?) => { $(($to)(&($v).to_le_bytes());)+ };
+}
+pub(crate) use feed;
 
 impl Game {
     /// Continue sim's FNV-1a. Integers are little endian, pairs x then y,
@@ -7,7 +13,9 @@ impl Game {
     /// (u8), characters in ID order, then all bolt and flying slots in index
     /// order. Each slot starts with 0 for vacant or 1 and its fields for
     /// occupied. Fields follow declaration order, Cell uses Epic 1 order. A
-    /// flying slot ends with stopped, then the handled bits (u8).
+    /// flying slot ends with stopped, then the handled bits (u8). Last come
+    /// the light and the guards, whose modules list their own fields. Lists
+    /// start with their length (u16).
     pub fn digest(&self) -> u64 {
         let Game {
             world,
@@ -15,6 +23,8 @@ impl Game {
             previous_held,
             bolts,
             flying,
+            light,
+            guards,
         } = self;
         let mut hash = sim::digest(world);
         if characters.is_empty() {
@@ -26,7 +36,7 @@ impl Game {
             }
         };
         macro_rules! fields {
-            ($($v:expr),+ $(,)?)=>{ $(feed(&($v).to_le_bytes());)+ };
+            ($($v:expr),+ $(,)?) => { feed!(feed; $($v),+) };
         }
         fields!(previous_held, characters.len() as u8);
         for &c in characters {
@@ -41,6 +51,9 @@ impl Game {
                 respawn_ticks,
                 energy,
                 loadout,
+                hand,
+                swap_ticks,
+                torch,
                 movement,
                 swing,
                 gun_cooldown,
@@ -69,6 +82,7 @@ impl Game {
                 armour,
             } = loadout;
             fields!(ranged, melee, outfit, armour);
+            fields!(hand as u8, swap_ticks, torch as u8);
 
             let Movement {
                 grounded,
@@ -78,6 +92,7 @@ impl Game {
                 late_jump,
                 early_jump,
                 landing_speed,
+                low,
             } = movement;
             fields!(
                 grounded as u8,
@@ -86,7 +101,8 @@ impl Game {
                 jump_held,
                 late_jump,
                 early_jump,
-                landing_speed
+                landing_speed,
+                low as u8
             );
 
             let Swing {
@@ -171,6 +187,8 @@ impl Game {
                 );
             }
         }
+        light.digest(&mut feed);
+        guard::digest(guards, &mut feed);
         hash
     }
 }
