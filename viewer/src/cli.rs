@@ -13,6 +13,8 @@ pub struct Options {
     pub record: Option<String>,
     pub replay: Option<String>,
     pub frames: Option<usize>,
+    /// Flat colours, as before the new look.
+    pub plain: bool,
 }
 
 impl Options {
@@ -23,10 +25,15 @@ impl Options {
             record: None,
             replay: None,
             frames: None,
+            plain: false,
         };
         let mut explicit = false;
         let mut args = args.into_iter();
         while let Some(flag) = args.next() {
+            if flag == "--plain" {
+                options.plain = true;
+                continue;
+            }
             let value = args.next()?;
             if value.is_empty() || value.starts_with("--") {
                 return None;
@@ -271,6 +278,14 @@ mod tests {
             Options::parse(["--scene", "chamber"]).unwrap().scene,
             Scene::Chamber
         );
+        assert!(!defaults.plain);
+        for args in [
+            &["--plain"][..],
+            &["--plain", "--seed", "3"],
+            &["--replay", "a.rec", "--plain"],
+        ] {
+            assert!(Options::parse(args.iter().copied()).unwrap().plain);
+        }
     }
 
     #[test]
@@ -285,6 +300,8 @@ mod tests {
             &["--record", "a", "--replay", "b"],
             &["--seed", "3", "--replay", "b"],
             &["--record", ""],
+            &["--plain", "yes"],
+            &["--seed", "--plain"],
             &["--bad", "42"],
         ] {
             assert!(Options::parse(args.iter().copied()).is_none(), "{args:?}");
