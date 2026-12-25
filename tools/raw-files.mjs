@@ -20,18 +20,49 @@ const STARTS = [
   ['\x1f\x8b', 'compressed'],
   ['\x28\xb5\x2f\xfd', 'compressed'],
 ];
-/** OBJ has no fixed start: its first statement is a vertex, or names before one. */
-const OBJ = /^(?:[ \t]*(?:(?:#|mtllib|o|g|s|usemtl)(?:[ \t].*)?)?\r?\n)*v(?:[ \t]+-?[\d.]+(?:e[-+]?\d+)?){3}/i;
+const NUMBER = String.raw`[ \t]+[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?`;
+const VERTEX = new RegExp(`^[ \\t]*(?:v(?:${NUMBER}){3}|v[tn](?:${NUMBER}){2})`);
+
+/** Text without its byte order mark, which also tells the encoding. */
+function decode(bytes) {
+  const mark = bytes.toString('latin1', 0, 2);
+  if (mark === '\xff\xfe') return bytes.toString('utf16le', 2);
+  if (mark === '\xfe\xff') {
+    // Skip an odd last byte, which swap16 rejects.
+    return Buffer.from(bytes.subarray(2, bytes.length - (bytes.length % 2))).swap16().toString('utf16le');
+  }
+  return bytes.toString('utf8').replace(/^\ufeff/, '');
+}
+
+/** OBJ has no fixed start. Its first statement is a vertex, or names before one. */
+function isObj(text) {
+  for (const [line] of text.matchAll(/[^\r\n]+/g)) {
+    if (!/^[ \t]*(?:$|#|(?:mtllib|usemtl|o|g|s)(?:[ \t]|$))/.test(line)) return VERTEX.test(line);
+  }
+  return false;
+}
+
+/** glTF requires a version such as "2.0" inside its asset. */
+function isGltf(text) {
+  if (!/^\s*\{/.test(text)) return false;
+  try {
+    const version = JSON.parse(text).asset?.version;
+    return typeof version === 'string' && /^\d+\.\d+$/.test(version);
+  } catch {
+    return false;
+  }
+}
 
 /** What a file is if it is refused, otherwise null. */
 export function rawKind(path, bytes) {
-  if (ENDING.test(path)) return `3D file ending`;
-  const start = bytes.toString('latin1', 0, 16);
-  const known = STARTS.find(([magic]) => start.startsWith(magic));
-  if (known) return `${known[1]} file`;
-  const text = bytes.toString('utf8', 0, 65536).replace(/^\ufeff/, '');
-  if (/^\s*\{/.test(text) && /"asset"\s*:\s*\{/.test(bytes.toString('utf8'))) return 'glTF file';
-  return OBJ.test(text) ? 'OBJ file' : null;
+  if (ENDING.test(path)) return '3D file ending';
+  const text = decode(bytes);
+  for (const start of [bytes.toString('latin1', 0, 16), text]) {
+    const known = STARTS.find(([magic]) => start.startsWith(magic));
+    if (known) return `${known[1]} file`;
+  }
+  if (isGltf(text)) return 'glTF file';
+  return isObj(text) ? 'OBJ file' : null;
 }
 
 const git = (args, input) =>

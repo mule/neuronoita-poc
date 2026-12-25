@@ -19,13 +19,14 @@ Each issue lists its exact files. No two open tasks share one, except the digest
 | E4.2 (#49) | `viewer/src/gpu/`, `viewer/src/{main,cli}.rs`, the workflow |
 | E4.3 (#50) | `assets/`, `tools/bake/`, `viewer/src/atlas.rs`, `docs/assets.md` |
 | E4.4 (#51) | `game/src/{body,health,debris,exhaust}.rs`, body height in `melee.rs` and `ranged.rs` |
-| E4.5 (#52) | `game/src/{melee,ranged,items}.rs`, `viewer/src/input.rs`, `attacks.rec` |
+| E4.5 (#52) | `game/src/{melee,ranged,items,lib,state}.rs`, `viewer/src/input.rs`, the key list in `viewer/src/main.rs`, `attacks.rec`, `docs/viewer.md` |
 | E4.6 (#53) | `viewer/src/gpu/`, `viewer/src/{art,effects}.rs` |
 | E4.7 (#54) | `viewer/src/{runner,sprite,main}.rs`, Trial 3 |
 | E4.8 (#55) | `game/src/{light,arena}.rs`, lamps in `scene.rs` and `digest.rs` |
 | E4.9 (#56) | `viewer/src/gpu/`, `viewer/src/main.rs`, room light in `scene.rs` |
 | E4.10 (#57) | `game/src/{guard,melee,ranged}.rs`, NPCs in `lib.rs`, guard rows in `items.rs` |
 | E4.11 (#58) | `game/src/scene.rs`, scene name in `record.rs`, `viewer/src/{hud,main,cli}.rs`, Trial 4 |
+| E4.12 (#60), before E4.11 | `game/src/sight.rs` and its line in `lib.rs`, `viewer/src/gpu/`, `viewer/src/{hud,main,cli,input}.rs`, `docs/viewer.md` |
 
 ## Checks
 
