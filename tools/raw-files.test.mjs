@@ -115,7 +115,7 @@ test('each kind is known by its first bytes', () => {
 test('an OBJ is known by its first statement, however it is written', () => {
   for (const text of [
     '#made by x\nv 0 0 0\n', '#\n\n  # x\n  v 0 0 0\n', '\tv 1 2 3\n', 'v +1 +2.5 +.5\n', 'v 1. 2.E+3 3\n',
-    'vt 0.5 0.5\nv 0 0 0\n', 'vn 0 1 0\nv 0 0 0\n', '  vt +0 1\n', 'usemtl a\ns off\nv 0 0 0\n',
+    'vt 0.5 0.5\nv 0 0 0\n', 'v 1 2 3#x\n', 'v 1 2 3 1 0 0\n', 'vn 0 1 0\nv 0 0 0\n', '  vt +0 1\n', 'usemtl a\ns off\nv 0 0 0\n',
     `${'# long header\n'.repeat(20000)}v 0 0 0\n`,
   ]) {
     assert.equal(rawKind('a.dat', Buffer.from(text)), 'OBJ file', text.slice(0, 40));
@@ -144,14 +144,49 @@ test('JSON is glTF only with a version inside its asset', () => {
 
 test('a glTF that is not strict JSON is still refused', () => {
   const asset = '"asset":{"extras":{},"version":"2.0"}';
-  for (const text of [`{${asset},}`, `{// note\n${asset}}`, `{${asset}}\0\0`, `{${asset}`]) {
+  for (const text of [`{/* { " */${asset}}`, `{"a":"\\"}",${asset},}`, `{${asset},}`, `{// note\n${asset}}`, `{${asset}}\0\0`, `{${asset}`]) {
     assert.equal(rawKind('a.dat', Buffer.from(text)), 'glTF file', text);
+  }
+});
+
+test('JSON with comments passes when the version is not directly in the asset', () => {
+  for (const text of [
+    '{ // ok\n "asset": {"name":"lamp"}, "version": "2.0" }',
+    '{"asset":{"tool":{"version":"2.0"}},}',
+    '{"asset":{"name":"} \\" \\"version\\":\\"2.0\\""},}',
+    '{"list":[{"asset":{"version":"2.0"}}],}',
+    '{"asset":{ // "version":"2.0"\n},}',
+  ]) {
+    assert.equal(rawKind('a.json', Buffer.from(text)), null, text);
+  }
+});
+
+// The first two took about 10 seconds each with patterns that backtrack. The
+// limit is far above the few milliseconds they need now.
+test('large hostile files are checked quickly', () => {
+  const ones = '1'.repeat(2000);
+  for (const [name, text] of Object.entries({
+    digits: `v ${ones} ${ones}x\n`,
+    assets: `{${'"asset":{'.repeat(40000)}`,
+    'long digits': `v ${ones.repeat(200)} ${ones.repeat(200)}x\n`,
+    'closed assets': `{${'"asset":{},'.repeat(100000)}`,
+    versions: `{"asset":{${'"version":"1'.repeat(100000)}`,
+    'escaped quotes': `{${'\\"'.repeat(500000)}`,
+    'open comments': `{${'/*'.repeat(500000)}`,
+    slashes: `{${'/ '.repeat(500000)}`,
+    spaces: `v${' '.repeat(1000000)}x\n`,
+    'blank lines': `${' \n'.repeat(500000)}x\n`,
+  })) {
+    const start = performance.now();
+    assert.equal(rawKind('a.dat', Buffer.from(text)), null, name);
+    const taken = performance.now() - start;
+    assert.ok(taken < 3000, `${name} took ${Math.round(taken)} ms`);
   }
 });
 
 test('ordinary files pass', () => {
   for (const [name, bytes] of Object.entries({
-    'a.png': '\x89PNG\r\n', 'a.json': '{"name":"asset"}', 'a.md': '# v 1 2 3\ntext\n', 'a.rs': 'v\n', 'b.md': 'v 2 is out\n', 'c.txt': 'vn is a normal\n', 'odd': '\xfe\xffabc',
+    'a.png': '\x89PNG\r\n', 'a.json': '{"name":"asset"}', 'a.md': '# v 1 2 3\ntext\n', 'a.rs': 'v\n', 'b.md': 'v 2 is out\n', 'c.txt': 'vn is a normal\n', 'd.txt': 'v 1 2 3abc\n', 'e.txt': 'vt 1 2px\n', 'odd': '\xfe\xffabc',
     'a.rec': 'version 2\nscene arena\n', 'empty': '',
   })) {
     assert.equal(rawKind(name, Buffer.from(bytes, 'latin1')), null, name);
