@@ -5,13 +5,15 @@ use crate::{
 };
 use sim::{Material::*, World};
 
-/// Fire before moving any bolts, then resolve impacts in slot order.
+/// Fire before moving any bolts, then resolve impacts in slot order. Bit i of
+/// the result is set if character i fired, which makes its gun flash.
 pub fn step(
     world: &mut World,
     characters: &mut [Character],
     bolts: &mut [Option<Bolt>],
     flying: &mut [Option<Flying>],
-) {
+) -> u8 {
+    let mut fired = 0;
     for (owner, c) in characters.iter_mut().enumerate() {
         if c.health == 0 {
             continue;
@@ -20,8 +22,9 @@ pub fn step(
         if c.gun_cooldown == 0
             && c.input.held & Input::FIRE != 0
             && let Some(gun) = GUNS.get(usize::from(c.loadout.ranged))
+            && fire(c, owner as u8, gun, world.tick(), bolts)
         {
-            fire(c, owner as u8, gun, world.tick(), bolts);
+            fired |= 1 << owner;
         }
     }
 
@@ -44,6 +47,7 @@ pub fn step(
         }
         impact(world, flying, &bolt, gun, site);
     }
+    fired
 }
 
 // Sine scaled by 32768 every six degrees. Interpolate between samples for
@@ -70,10 +74,11 @@ fn directed((x, y): Vector, angle: i64, speed: i32) -> Vector {
     (scale(x), scale(y))
 }
 
-fn fire(c: &mut Character, owner: u8, gun: &Gun, tick: u64, bolts: &mut [Option<Bolt>]) {
+/// False if there is no room for the shot.
+fn fire(c: &mut Character, owner: u8, gun: &Gun, tick: u64, bolts: &mut [Option<Bolt>]) -> bool {
     // Reserve a complete shot or retry on the next held tick.
     if gun.pellets == 0 || bolts.iter().filter(|b| b.is_none()).count() < usize::from(gun.pellets) {
-        return;
+        return false;
     }
     let (x, y) = c.input.aim;
     let side = if x < 0 || (x == 0 && !c.facing_right) {
@@ -112,6 +117,7 @@ fn fire(c: &mut Character, owner: u8, gun: &Gun, tick: u64, bolts: &mut [Option<
     c.velocity.0 -= recoil.0;
     c.velocity.1 -= recoil.1;
     c.gun_cooldown = gun.interval;
+    true
 }
 
 /// Visit the starting cell too, in case a target moved onto a bolt.
@@ -242,6 +248,23 @@ mod tests {
                 assert_eq!(actors[0].velocity, (-recoil * (1 + t / interval), 0));
             }
         }
+    }
+    #[test]
+    fn the_result_marks_who_fired() {
+        let mut world = World::new(200, 40, 42).unwrap();
+        let idle = Character::new((90 * CELL, 14 * CELL), Loadout::default());
+        let mut actors = [idle, shooter(0, (1, 0)), shooter(1, (-1, 0))];
+        let mut bolts = [None; 6];
+        let mut marks = [0; 14];
+        for mark in &mut marks {
+            *mark = step(&mut world, &mut actors, &mut bolts, &mut []);
+        }
+        // The pistol again after 12 ticks.
+        assert_eq!(marks, [6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0]);
+        // No room for the shot, and the dead do not fire.
+        let mut actors = [shooter(1, (1, 0)), shooter(0, (1, 0))];
+        actors[1].health = 0;
+        assert_eq!(step(&mut world, &mut actors, &mut [None; 4], &mut []), 0);
     }
     #[test]
     fn fan_is_even_and_mirrors_in_slot_order() {

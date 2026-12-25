@@ -31,6 +31,7 @@ pub fn arena(seed: u64) -> Description {
     let (world, characters) = arena::build(seed);
     Description {
         characters: characters.into(),
+        lamps: arena::lamps(),
         ..Description::new(world)
     }
 }

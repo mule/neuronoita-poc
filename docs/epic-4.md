@@ -390,7 +390,7 @@ impl Game {
 }
 ```
 
-- `Game::arena` and `Game::without_player` use `from_scene` too. The arena has no lamps until E4.8 adds them.
+- `Game::arena` and `Game::without_player` use `from_scene` too. The arena's lamps are listed in `game/src/arena.rs`.
 - `from_scene` panics if there are more than 8 characters, or if a guard's character is missing, shared or the player.
 
 ### One tick
@@ -398,10 +398,10 @@ impl Game {
 1. Read the player's input. The guard step then sets the input of everyone else. Dummies get none.
 2. Change equipment and switch the torch, on new presses.
 3. Move each character.
-4. Apply melee, guns and exhaust, then move flying cells.
+4. Apply melee, guns and exhaust, then move flying cells. `ranged::step` returns who fired, one bit for each character.
 5. Run `World::step` once.
 6. Apply contact damage, deaths and respawns.
-7. Work out the light. The guards read it in the next tick.
+7. Work out the light. Whoever fired gets a gun flash. The guards read the light in the next tick.
 
 Without characters, only step 5 runs.
 
@@ -409,15 +409,18 @@ Without characters, only step 5 runs.
 
 - `Light::at` and both numbers of `Game::light_at` are half cells, like `Lamp::area`. An area is left, top, right and bottom, with the last two outside.
 - `Light::cone` is a direction with length 1024.
-- `light_at` and `visibility` give 0 until E4.8.
+- `Lamp::power` and `Light::power` are the light at a distance of one half cell, on the scale of `light_at`. `light::power` works it out from a sign's lit pixels.
+- `light_at` and `visibility` show the light of the last finished tick. Both are 0 in a game without characters.
+- `Game::break_lamp` puts out all lamps with an id, unless one of them is caged. It shows after the next light step.
+- A gun flash comes only from the bits of `ranged::step`, never from the cooldown or the bolts. Every kind of shot must set its bit, on the tick it is fired.
 - `Character::height()` is this body's height. `HEIGHT` is only the standing height.
 - `swap_ticks` counts down after a swap. Nothing sets it until E4.5.
-- Bit 9 switches `Character::torch`. It gives no light until E4.8.
+- Bit 9 switches `Character::torch`. A dead character gives no light, whatever is switched on.
 - A new or respawned character stands, holds the gun and has the torch off.
 
 ### Digest
 
-`Game::digest` adds `hand`, `swap_ticks` and `torch` after the loadout, and `low` after the landing speed. After the flying cells come the lamps with their broken flags, room light, moving lights, the lamp's turn and the guards. Each of these lists starts with its length. `light.rs` and `guard.rs` list their own fields, so a new field there needs no change in `digest.rs`.
+`Game::digest` adds `hand`, `swap_ticks` and `torch` after the loadout, and `low` after the landing speed. After the flying cells come the lamps with their broken flags, room light, moving lights, the lamp's turn, the gun flashes, the light grid and the guards. Each of these lists starts with its length, except the grid, which is folded into a few numbers. `light.rs` and `guard.rs` list their own fields, so a new field there needs no change in `digest.rs`.
 
 ### Raw 3D files
 
