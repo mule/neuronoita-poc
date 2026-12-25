@@ -6,18 +6,21 @@ Run from the repository root with stable Rust, a native linker and a desktop dis
 cargo run --release -p viewer --locked -- --seed 42
 ```
 
-On Ubuntu, install the runtime libraries with `sudo apt-get install libgl1 libgl1-mesa-dri libxi6 libxkbcommon0 libudev1`. Building also needs `libudev-dev` and `pkg-config` for controllers. The window tries X11 first and falls back to Wayland. Resize it to fit the scene. The bars preserve square cells and the header shows run state, seed, tick and FPS. In the arena it also shows health, jet energy in ticks, gun and outfit. Health turns red with “LOW” from 30 points down, and jet turns red with “EMPTY” below four ticks. You are the pink character on the left. The three yellow and white figures are practice dummies.
+On Ubuntu, install the runtime libraries with `sudo apt-get install libgl1 libgl1-mesa-dri libxi6 libxkbcommon0 libudev1`. Building also needs `libudev-dev` and `pkg-config` for controllers. The window tries X11 first and falls back to Wayland. Resize it to fit the scene. The bars preserve square cells and the header shows run state, seed, tick and FPS. In the arena it also shows health, jet energy in ticks, the weapon in hand and the outfit, and “Low” and “Torch” while those are on. Health turns red with “LOW” from 30 points down, and jet turns red with “EMPTY” below four ticks. You are the pink character on the left. The three yellow and white figures are practice dummies.
 
 | Input | Action |
 | --- | --- |
 | A, D | Run left or right |
 | Space or W | Jump or swim. Hold for ten ticks or press again in the air to fly |
-| S | Sink faster in liquid |
+| S | Crouch, or sink faster in liquid |
+| X | Stay low, press again to stand up. A jump, liquid and death also end it |
 | Mouse | Aim. The character turns to the side you aim at |
-| Left mouse button | Shoot. Hold to keep shooting |
-| Right mouse button or E | Blade, towards the aim |
+| Left mouse button | Attack with the weapon in hand, towards the aim. Hold to keep shooting the gun. Each swing of the sword needs its own press |
+| Right mouse button or E | With the gun: the scatter shot, one per press. With the sword: nothing yet |
+| Q or a notch of the wheel | Swap between sword and gun. It takes 8 ticks, and you cannot attack meanwhile |
 | F | Kick, to the side you aim at. In the air next to metal it also pushes you off |
-| Q, T | Switch gun, switch outfit |
+| C | Torch on or off. The picture shows only a faint glow from it so far, not the beam |
+| T | Switch outfit |
 | B | Toggle painting. The mouse, number keys and wheel control the brush while enabled |
 | P | Pause or resume without catching up |
 | Period (`.`) | Pause and advance one tick per press |
@@ -31,7 +34,9 @@ On Ubuntu, install the runtime libraries with `sudo apt-get install libgl1 libgl
 
 Use the number row or keypad to select a material. The header shows the selected material and radius. The circle previews the brush. Radius 0 paints one cell. Each stroke replaces everything under it, including alloy. Release the button or move outside the image to end a stroke. On Windows, reaching the outermost pixel of the window’s drawing area also ends the drag. Press again to resume painting.
 
-While painting is on, the mouse buttons do not attack. E and F still do. A controller can move and jump but not attack.
+While painting is on, the mouse buttons do not attack and the wheel does not swap. E, F and Q still work. A controller can do everything but attack.
+
+You hold one weapon at a time, so a shot and a swing never overlap. A press that cannot act at once is remembered for ten ticks and then acts with the weapon in hand at that time. Two presses are not kept: a swap during a swap, and the second button with the sword. Death clears whatever is remembered, and swapping clears a remembered scatter shot.
 
 ### The two looks
 
@@ -41,23 +46,25 @@ The arena has textured metal, dust, liquids and gas, with glow and soft light. T
 
 ### Aiming
 
-A short white mark near the character points at the aim. The character always faces that side, so running away from the aim shows as running backwards. Aiming straight up or down keeps the current side. The blade and the kick take their direction when you press. They keep it to the end even if you move the aim, and the character turns only afterwards.
+A short white mark near the character points at the aim. Shots and swings start at the shoulder and go to the exact cell under the pointer. The character always faces that side, so running away from the aim shows as running backwards. Aiming straight up or down keeps the current side. The blade and the kick take their direction when they start. They keep it to the end even if you move the aim, and the character turns only afterwards.
 
 ### Controller
 
-The names follow the Xbox layout. You can plug a controller in at any time. Unplugging it releases everything it held.
+The names follow the Xbox layout. You can plug a controller in at any time. Unplugging it releases everything it held, and so does leaving the window. The outfit has no button, use T.
 
 | Controller | Action |
 | --- | --- |
 | Left stick or D-pad left and right | Run |
-| Left stick or D-pad down | Sink faster in liquid |
-| Right stick | Aim. At rest you aim straight ahead, the way you last ran |
-| RT | Shoot. Hold to keep shooting |
-| RB or X | Blade |
-| LB or B | Kick |
+| Left stick or D-pad down | Crouch, or sink faster in liquid |
+| Press the left stick | Stay low, press again to stand up |
+| Right stick | Aim. At rest you aim straight ahead, the way you last ran. The left stick pushed steeply up aims up |
+| RT or X | Attack with the weapon in hand |
+| RB | With the gun: the scatter shot. With the sword: nothing yet |
+| B | Kick |
+| LB | Nothing yet, kept for the dodge |
 | A or LT | Jump or swim. Hold or press again in the air to fly |
-| Y | Switch gun |
-| D-pad up | Switch outfit |
+| Y | Swap between sword and gun |
+| D-pad up | Torch on or off |
 | Start | Pause or resume |
 | Back | Restart with the same seed |
 
@@ -69,10 +76,12 @@ On Windows the viewer reads XInput. That covers Xbox controllers and the virtual
 
 | You see | It means |
 | --- | --- |
-| Blade swinging through a pale arc | The arc’s outer edge is the exact reach. Everything inside is hit during the whole swing, except metal: that is cut only in a thin line along the aim, up to 12 cells per swing. The blade stays visible while you recover, when it no longer hits |
+| Blade swinging through a pale arc | The arc’s outer edge is the exact reach. Everything inside is hit during the whole swing, except metal: that is cut only in a thin line along the aim, up to 12 cells per swing and one row high when you aim level. The blade stays visible while you recover, when it no longer hits |
 | Stretched leg and a yellow box | The box is what the kick hits. White dashes mean you kicked off metal |
-| Cyan single barrel and bolts | Pulse pistol |
-| Pink double barrel, short pink bolts with yellow tips | Scatter gun |
+| Gun in hand, sword on the back | An attack shoots |
+| Sword in hand | An attack swings |
+| Cyan bolts | The gun's normal shot |
+| Short pink bolts with yellow tips | The scatter shot |
 | Ring | A bolt stopped in the terrain near here |
 | White spark with rays and a number | A hit, on that character, for that many health points after armour |
 | Red rim | Hurt within the last ten ticks, also by acid or plasma |
@@ -98,7 +107,7 @@ cargo run --release --locked -p game --example game-replay -- trial.rec.digest t
 
 The header reports recording, save or failure. On quit, check the terminal. The viewer creates the input file and then a separate `.digest` file with the last tick and checksum. It never replaces either file. If one of the two already exists, the viewer says so and does not start. The same goes for a folder that is missing or cannot be written to. A write failure can leave a partial pair. Replay takes its scene and seed from the file and accepts only P, period and quit. At the end it freezes and compares the final checksum to the last line of the sidecar. Without that file it reports an unchecked end. A mismatch or failed save exits with status 1.
 
-CI replays two recordings on both systems. The test `attack_recording_uses_every_attack_and_matches_its_digests` plays [attacks.rec](../game/tests/fixtures/attacks.rec). In 1,218 ticks it uses the pistol, scatter gun, blade and kick with both outfits, turns flying dust with the blade, kicks off the wall, cuts through it, kicks a dummy into the acid and opens the dust ledge over the plate dummy. [Its log](../game/tests/fixtures/attacks.rec.digest) has a digest for every tick, so a failure names the first tick that differs. Watch it with
+CI replays two recordings on both systems. The test `attack_recording_uses_every_attack_and_matches_its_digests` plays [attacks.rec](../game/tests/fixtures/attacks.rec). In 902 ticks it uses the sword, both shots, the kick and the swap, standing and crouched, with both outfits. It asks for a kick during a swing, turns flying dust with the blade, cuts and shoots through the wall, kicks off it, kills a dummy with sword and gun and kicks another. [Its log](../game/tests/fixtures/attacks.rec.digest) has a digest for every tick, so a failure names the first tick that differs. Watch it with
 
 ```sh
 cargo run --release -p viewer --locked -- --replay game/tests/fixtures/attacks.rec
@@ -253,3 +262,5 @@ Recorded on 2026-12-23. The owner played the build with turning to the aim, the 
 No number changed. The values in [the contract](epic-3.md#attacks) stay as starting values.
 
 **Next step** — The sword, combos, parry and dodge are follow-up work and not part of this build. They are being explored separately.
+
+Since then, [E4.5](https://github.com/mule/neuronoita-poc/issues/52) put one weapon in hand, which settles question 11. Presses are remembered (question 10) and shots start at the shoulder (question 7). No person has tried these yet.

@@ -1,6 +1,7 @@
 //! Placeholder pixels for characters, bolts and flying cells.
 //!
-//! A character is a stack of layers: body, outfit, armour, blade and gun.
+//! A character is a stack of layers: a sheathed blade, body, outfit, armour and
+//! the weapon in hand.
 //! Each layer is a row in a table with the same IDs as `game::items`. The
 //! tables have the length of the item tables, so a new item needs a new row.
 //! An ID without a row draws nothing.
@@ -8,7 +9,7 @@
 //! Swings and kicks are drawn from the game state. [`Effects`] adds what one
 //! state cannot show: shots, impacts, hits and deaths.
 use game::items::{ARMOUR, BLADES, GUNS, KICK, OUTFITS, Strike};
-use game::{Action, Bolt, CELL, Character, FULL_HEALTH, Flying, Game, HEIGHT, Vector, WIDTH};
+use game::{Action, Bolt, CELL, Character, FULL_HEALTH, Flying, Game, HEIGHT, Hand, Vector, WIDTH};
 
 type Rgb = [u8; 3];
 /// Letters name colours in the layer's palette. Other letters are clear.
@@ -209,9 +210,17 @@ const RED: Rgb = [255, 20, 50];
 const SWEEP: Rgb = [175, 170, 255];
 const JET: Rgb = [120, 255, 250];
 
-/// Colour of the gun and its bolts, also for the header.
+/// Colour of the gun and its bolts.
 pub fn gun_colour(id: u8) -> Rgb {
     GUN_LOOKS.get(usize::from(id)).map_or(WHITE, |l| l.colour)
+}
+
+/// Colour of the weapon in hand, for the header.
+pub fn weapon_colour(c: &Character) -> Rgb {
+    match c.hand {
+        Hand::Gun => gun_colour(c.loadout.ranged),
+        Hand::Sword => SWEEP,
+    }
 }
 
 /// Contact with acid and plasma together takes at most this much per tick.
@@ -230,6 +239,8 @@ struct Seen {
     character: Character,
     /// Ticks since the last shot, up to `FLASH_TICKS`.
     shot: u8,
+    /// Row of the gun that fired it.
+    gun: u8,
 }
 
 enum Kind {
@@ -267,12 +278,16 @@ pub struct Effects {
 impl Effects {
     /// Call right before `Game::step`.
     pub fn before(&mut self, game: &Game) {
-        let shots: Vec<u8> = self.seen.iter().map(|s| s.shot).collect();
+        let shots: Vec<_> = self.seen.iter().map(|s| (s.shot, s.gun)).collect();
         self.seen.clear();
         self.seen
-            .extend(game.characters().iter().enumerate().map(|(i, c)| Seen {
-                character: *c,
-                shot: shots.get(i).copied().unwrap_or(FLASH_TICKS),
+            .extend(game.characters().iter().enumerate().map(|(i, c)| {
+                let (shot, gun) = shots.get(i).copied().unwrap_or((FLASH_TICKS, 0));
+                Seen {
+                    character: *c,
+                    shot,
+                    gun,
+                }
             }));
         self.stops.clear();
         self.stops.extend(
@@ -314,11 +329,11 @@ impl Effects {
         }
         for (i, (seen, c)) in self.seen.iter_mut().zip(game.characters()).enumerate() {
             let old = &seen.character;
-            seen.shot = if c.gun_cooldown > old.gun_cooldown {
-                0
+            if c.gun_cooldown > old.gun_cooldown {
+                (seen.shot, seen.gun) = (0, fired(c));
             } else {
-                (seen.shot + 1).min(FLASH_TICKS)
-            };
+                seen.shot = (seen.shot + 1).min(FLASH_TICKS);
+            }
             let at = cell(c.position);
             let lost = old.health.saturating_sub(c.health);
             if lost > CONTACT_UNITS {
@@ -353,11 +368,22 @@ impl Effects {
     }
 }
 
+/// Row of the gun that a character fired in this tick. The second shot is known
+/// by its longer pause.
+fn fired(c: &Character) -> u8 {
+    let row = |id: u8| GUNS.get(usize::from(id));
+    match row(c.loadout.ranged).and_then(|g| g.second) {
+        Some(id) if row(id).is_some_and(|g| g.interval == c.gun_cooldown) => id,
+        _ => c.loadout.ranged,
+    }
+}
+
 /// A shot that starts and stops within one tick never shows as a bolt. Follow
 /// the aim instead. The shot has already lifted what it hit, so this can be a
 /// cell or two behind the true spot. One picture stands for a whole fan.
 fn point_blank(game: &Game, c: &Character) -> Option<((i32, i32), Rgb)> {
-    let gun = GUNS.get(usize::from(c.loadout.ranged))?;
+    let row = fired(c);
+    let gun = GUNS.get(usize::from(row))?;
     let owner = game.characters().iter().position(|o| std::ptr::eq(o, c))? as u8;
     let fired_at = game.world().tick().checked_sub(1)?;
     let left = game.bolts().iter().flatten();
@@ -365,16 +391,14 @@ fn point_blank(game: &Game, c: &Character) -> Option<((i32, i32), Rgb)> {
     if left.count() >= usize::from(gun.pellets) {
         return None;
     }
-    let ahead = if c.facing_right { 1 } else { -1 };
-    let (dx, dy) =
-        direction((c.input.aim.0.into(), c.input.aim.1.into())).unwrap_or((ahead as f32, 0.0));
+    let (dx, dy) = direction(c.aim())?;
     let part = |d: f32| (d * gun.speed as f32) as i32;
     stop(
         game,
         &Bolt {
             owner,
-            gun: c.loadout.ranged,
-            position: c.centre(),
+            gun: row,
+            position: c.shoulder(),
             velocity: (part(dx), part(dy)),
             remaining: i32::from(gun.range) * CELL,
             fired_at,
@@ -531,7 +555,7 @@ fn draw_front(image: &mut Image, game: &Game, effects: &Effects) {
     }
     for (seen, c) in effects.seen.iter().zip(characters) {
         if seen.shot < FLASH_TICKS && c.health != 0 {
-            draw_flash(image, c, seen.shot);
+            draw_flash(image, c, seen.gun, seen.shot);
         }
     }
     for bolt in game.bolts().iter().flatten() {
@@ -575,23 +599,22 @@ fn draw_front(image: &mut Image, game: &Game, effects: &Effects) {
     }
 }
 
-/// The blade measures from the centre of the rounded-down box, and so does
-/// this. Visits the cells of the arc with their distance and their angle from
+/// The blade measures from the shoulder, and so does this. Visits the cells of the arc with their distance and their angle from
 /// the aim in degrees, negative on the side where the sweep starts.
 fn arc_cells(c: &Character, mut visit: impl FnMut(i32, i32, f32, f32)) {
     let Some(blade) = BLADES.get(usize::from(c.loadout.melee)) else {
         return;
     };
-    let (left, top) = cell(c.position);
-    let (ox, oy) = (left + WIDTH / 2, top + c.height() / 2);
+    // The middle line lies between two columns, the shoulder within a row.
+    let (ox, oy) = cell(c.shoulder());
     let Some((ax, ay)) = direction((c.swing.aim.0.into(), c.swing.aim.1.into())) else {
         return;
     };
     let side = swing_side(c);
     let reach = i32::from(blade.reach);
-    for y in -reach..reach {
+    for y in -reach..=reach {
         for x in -reach..reach {
-            let (dx, dy) = (x as f32 + 0.5, y as f32 + 0.5);
+            let (dx, dy) = (x as f32 + 0.5, y as f32);
             let distance = dx.hypot(dy);
             let angle = side * (ax * dy - ay * dx).atan2(ax * dx + ay * dy).to_degrees();
             if distance <= reach as f32 && angle.abs() <= f32::from(blade.arc_degrees) / 2.0 {
@@ -661,8 +684,8 @@ fn draw_blade(image: &mut Image, c: &Character) {
     };
     let (sin, cos) = (swing_side(c) * blade_angle(blade, age).to_radians()).sin_cos();
     let (dx, dy) = (ax * cos - ay * sin, ax * sin + ay * cos);
-    let (left, top) = cell(c.position);
-    let (ox, oy) = ((left + WIDTH / 2) as f32, (top + c.height() / 2) as f32);
+    let (x, y) = cell(c.shoulder());
+    let (ox, oy) = (x as f32, y as f32 + 0.5);
     let edge = look.colours[0].1;
     let across = if dx.abs() > dy.abs() { (0, 1) } else { (1, 0) };
     // Half steps leave no gaps on diagonals.
@@ -679,7 +702,7 @@ fn draw_blade(image: &mut Image, c: &Character) {
     }
 }
 
-/// How far from the body centre the aim marker sits, just outside the blade.
+/// How far from the shoulder the aim marker sits, just outside the blade.
 const MARKER: std::ops::Range<i32> = 16..19;
 
 /// A short stroke towards the aim. The next blade swing and shot go through
@@ -688,15 +711,15 @@ fn draw_aim(image: &mut Image, c: &Character) {
     if c.health == 0 {
         return;
     }
-    let ahead = if c.facing_right { 1.0 } else { -1.0 };
-    let (dx, dy) = direction((c.input.aim.0.into(), c.input.aim.1.into())).unwrap_or((ahead, 0.0));
-    let (left, top) = cell(c.position);
-    let (ox, oy) = (left + WIDTH / 2, top + c.height() / 2);
+    let Some((dx, dy)) = direction(c.aim()) else {
+        return;
+    };
+    let (ox, oy) = cell(c.shoulder());
     // Work to the right and mirror, so both sides look the same.
     let right = dx > 0.0 || dx == 0.0 && c.facing_right;
     let at = |r: i32| {
         let x = (dx.abs() * r as f32).floor() as i32;
-        let y = (dy * r as f32).floor() as i32;
+        let y = (dy * r as f32 + 0.5).floor() as i32;
         (if right { ox + x } else { ox - 1 - x }, oy + y)
     };
     for (x, y) in MARKER.map(at) {
@@ -754,10 +777,13 @@ fn draw_kick(image: &mut Image, c: &Character) {
 }
 
 /// A flash in front of the barrel: narrow for one bolt, wide for a fan.
-fn draw_flash(image: &mut Image, c: &Character, age: u8) {
-    let Some(look) = GUN_LOOKS.get(usize::from(c.loadout.ranged)) else {
+fn draw_flash(image: &mut Image, c: &Character, gun: u8, age: u8) {
+    let Some(look) = GUN_LOOKS.get(usize::from(gun)) else {
         return;
     };
+    if c.hand != Hand::Gun {
+        return;
+    }
     let grip = Grip::new((WIDTH, c.height()), c);
     let (left, top) = cell(c.position);
     let length = if look.double { 6 } else { 4 } - i32::from(age);
@@ -1026,16 +1052,17 @@ enum Layer {
     Body,
     Outfit,
     Armour,
-    Blade,
-    Gun,
+    /// On the back while the gun is in hand.
+    Sheath,
+    Hand,
 }
 /// From back to front.
 const LAYERS: [Layer; 5] = [
-    Layer::Blade,
+    Layer::Sheath,
     Layer::Body,
     Layer::Outfit,
     Layer::Armour,
-    Layer::Gun,
+    Layer::Hand,
 ];
 
 /// Room for the body and everything that sticks out of it on each side.
@@ -1116,19 +1143,28 @@ impl Figure {
                     self.art(right, 0, look.art, look.colours);
                 }
             }
-            Layer::Blade => {
-                // `draw_blade` shows it while it is off the back.
-                if c.swing.action != Action::Blade
+            Layer::Sheath => {
+                if c.hand == Hand::Gun
                     && let Some(look) = BLADE_LOOKS.get(usize::from(c.loadout.melee))
                 {
                     self.art(right, 0, look.art, look.colours);
                 }
             }
-            Layer::Gun => {
-                if let Some(look) = GUN_LOOKS.get(usize::from(c.loadout.ranged)) {
-                    self.gun(look, c, body);
+            Layer::Hand => match c.hand {
+                Hand::Gun => {
+                    if let Some(look) = GUN_LOOKS.get(usize::from(c.loadout.ranged)) {
+                        self.gun(look, c, body);
+                    }
                 }
-            }
+                // `draw_blade` shows a swing.
+                Hand::Sword => {
+                    if c.swing.action != Action::Blade
+                        && let Some(look) = BLADE_LOOKS.get(usize::from(c.loadout.melee))
+                    {
+                        self.sword(look, c);
+                    }
+                }
+            },
         }
     }
 
@@ -1187,6 +1223,19 @@ impl Figure {
         }
     }
 
+    /// Held up in front, ready to strike.
+    fn sword(&mut self, look: &Blade, c: &Character) {
+        let mut grip = Grip::new(self.size, c);
+        grip.along = (0.6, -0.8);
+        let edge = look.colours[0].1;
+        for i in 0..=10 * self.size.1 / GRID.1 {
+            for (across, colour) in [(0.0, WHITE), (1.0, edge)] {
+                let (x, y) = grip.at(i as f32, across);
+                self.put(x, y, colour);
+            }
+        }
+    }
+
     /// Darken the world beside and above the figure so it stands out from
     /// every material. The ground below the feet keeps its colour. When hurt,
     /// the rim turns red. The figure keeps its colours, so it still shows
@@ -1224,15 +1273,19 @@ struct Grip {
 impl Grip {
     fn new(size: (i32, i32), c: &Character) -> Self {
         let ahead = if c.facing_right { 1 } else { -1 };
-        let aim = (i32::from(c.input.aim.0), i32::from(c.input.aim.1));
-        let (dx, dy) = direction(aim)
-            .or_else(|| direction((ahead, 1)))
-            .unwrap_or_default();
+        // Without an aim the weapon hangs a little.
+        let aim = if c.input.aim == (0, 0) {
+            (ahead, 1)
+        } else {
+            c.aim()
+        };
+        let (dx, dy) = direction(aim).unwrap_or_default();
         Self {
             size,
             start: (
                 size.0 as f32 * 5.0 / GRID.0 as f32,
-                size.1 as f32 * 5.5 / GRID.1 as f32,
+                // The middle of the third row, like `Character::shoulder`.
+                2.5 * size.1 as f32 / c.height() as f32,
             ),
             along: (dx.abs(), dy),
             right: if aim.0 == 0 {
@@ -1390,8 +1443,8 @@ mod tests {
         let slots: [Slot; 4] = [
             (Layer::Outfit, OUTFITS.len(), |l| &mut l.outfit),
             (Layer::Armour, ARMOUR.len(), |l| &mut l.armour),
-            (Layer::Blade, BLADES.len(), |l| &mut l.melee),
-            (Layer::Gun, GUNS.len(), |l| &mut l.ranged),
+            (Layer::Sheath, BLADES.len(), |l| &mut l.melee),
+            (Layer::Hand, GUNS.len(), |l| &mut l.ranged),
         ];
         for size in SIZES {
             for (pose, c) in poses() {
@@ -1525,8 +1578,9 @@ mod tests {
                 ] {
                     let mut c = standing();
                     c.loadout.ranged = ranged as u8;
-                    c.input.aim = aim;
-                    let figure = layer(size, Layer::Gun, &c);
+                    // From the shoulder.
+                    c.input.aim = (aim.0, aim.1 - 4);
+                    let figure = layer(size, Layer::Hand, &c);
                     let find = |colour| painted(&figure).find(|p| p.2 == colour).unwrap();
                     let (hand, tip) = (find([255, 214, 186]), find(look.tip));
                     let points = |from: i32, to: i32, aim: i16| {
@@ -1674,7 +1728,7 @@ mod tests {
         let pixels = canvas(60, 60, |image| draw_characters(image, &[standing()], 0));
         let at = |x: i32, y: i32| pixels[(y * 60 + x) as usize];
         assert_eq!(at(22, 19), [33, 33, 33, 255]);
-        assert_eq!(at(20 + WIDTH, 20 + 1), [99, 99, 99, 255]);
+        assert_eq!(at(20 + WIDTH, 20), [99, 99, 99, 255]);
         assert_eq!(at(20 + WIDTH, 20 + HEIGHT - 1), [33, 33, 33, 255]);
         for x in 0..60 {
             assert_eq!(at(x, 20 + HEIGHT), [99, 99, 99, 255]);
@@ -1784,7 +1838,7 @@ mod tests {
                 );
                 let mut far = 0.0_f32;
                 for &(x, y) in &arc {
-                    let d = (x as f32 - 2.5, y as f32 - 5.5);
+                    let d = (x as f32 - 2.5, y as f32 - 2.0);
                     let length = d.0.hypot(d.1);
                     far = far.max(length);
                     let along = d.0 * f32::from(aim.0) + d.1 * f32::from(aim.1);
@@ -1808,10 +1862,11 @@ mod tests {
     fn the_aim_marker_sits_outside_the_blade_and_mirrors() {
         for (x, y) in [(9, 0), (100, -3), (7, 7), (1, -40), (0, 9), (0, -9), (0, 0)] {
             let mut c = standing();
-            c.input.aim = (x, y);
+            // From the shoulder, except for no aim at all.
+            c.input.aim = if (x, y) == (0, 0) { (0, 0) } else { (x, y - 4) };
             let mut right = changed(|image| draw_aim(image, &c));
             for &(i, j) in &right {
-                let d = (i as f32 - 2.5, j as f32 - 5.5);
+                let d = (i as f32 - 2.5, j as f32 - 2.0);
                 assert!(d.0.hypot(d.1) > f32::from(BLADES[0].reach), "{x} {y}");
                 let ahead = if (x, y) == (0, 0) {
                     (1.0, 0.0)
@@ -1938,14 +1993,14 @@ mod tests {
                 draw_kick(image, &c);
                 draw_characters(image, &[c], 0);
                 draw_blade(image, &c);
-                draw_flash(image, &c, 0);
+                draw_flash(image, &c, c.loadout.ranged, 0);
                 draw_bars(image, &c, true, 0);
                 draw_death(image, &c, true, 5);
             });
             assert!(seen.len() > 40);
         }
         assert!(changed(|image| draw_bolt(image, &bolt(id, 30, 30, (900, 0)))).is_empty());
-        assert_eq!(gun_colour(id), WHITE);
+        assert_eq!(weapon_colour(&c), WHITE);
     }
 
     /// Runs ticks through the real game and keeps the effects up to date.
@@ -1975,12 +2030,12 @@ mod tests {
             }
         }
         assert_eq!(wall, 24);
-        play(&mut game, &mut effects, Input::ATTACK, (30, 0));
+        play(&mut game, &mut effects, Input::ATTACK, (30, -4));
         assert_eq!(effects.seen[0].shot, 0);
         assert!(effects.seen[1..].iter().all(|s| s.shot == FLASH_TICKS));
         let mut ticks = 0;
         while effects.active.is_empty() {
-            play(&mut game, &mut effects, 0, (30, 0));
+            play(&mut game, &mut effects, 0, (30, -4));
             ticks += 1;
             assert!(ticks < 40, "the shot never landed");
         }
@@ -1998,14 +2053,21 @@ mod tests {
         };
         assert_eq!(impact(&effects), None, "the hit is shown instead");
         for _ in 0..NUMBER_TICKS {
-            play(&mut game, &mut effects, 0, (30, 0));
+            play(&mut game, &mut effects, 0, (30, -4));
         }
         assert!(effects.active.is_empty());
-        // Straight down into the floor.
-        play(&mut game, &mut effects, Input::ATTACK, (0, 30));
+        // Into a post right in front.
+        for y in 138..147 {
+            let post = Cell::new(Material::Alloy);
+            game.world_mut().set(31, y, post).unwrap();
+        }
+        play(&mut game, &mut effects, Input::ATTACK, (30, -4));
         assert!(game.bolts().iter().all(Option::is_none));
         let (x, y) = impact(&effects).expect("a shot that never showed as a bolt");
-        assert!(x == 25 && (154..157).contains(&y), "({x}, {y})");
+        assert!(
+            (30..33).contains(&x) && (138..147).contains(&y),
+            "({x}, {y})"
+        );
         // Through the air to the ledge above.
         for _ in 0..20 {
             play(&mut game, &mut effects, 0, (0, -30));
@@ -2023,9 +2085,9 @@ mod tests {
     #[test]
     fn a_shot_stopped_inside_the_shooters_own_body_shows_where() {
         let (mut game, mut effects) = (Game::arena(42), Effects::default());
-        let (x, y) = cell(game.characters()[0].centre());
+        let (x, y) = cell(game.characters()[0].shoulder());
         for x in x - 4..x + 4 {
-            for y in y - 4..154 {
+            for y in y - 7..154 {
                 let dust = Cell::new(Material::Regolith);
                 game.world_mut().set(x as u32, y as u32, dust).unwrap();
             }
@@ -2105,15 +2167,15 @@ mod tests {
         c.swing = swing(Action::Kick, KICK.strike.windup, (1, 0));
         let kick = rows(&|image| draw_kick(image, &c));
         assert_eq!(kick, (top, HEIGHT - 1));
-        // The blade starts at the middle of the low body, as in the game.
+        // The blade starts at the shoulder of the low body, as in the game.
         c.swing = swing(Action::Blade, BLADES[0].strike.windup, (0, -1));
         let reach = i32::from(BLADES[0].reach);
         let sweep = rows(&|image| draw_sweep(image, &c));
-        assert_eq!(sweep.0, top + c.height() / 2 - reach);
-        c.input.aim = (9, 0);
+        let shoulder = top + 2;
+        assert_eq!(sweep.0, shoulder + 1 - reach);
+        c.input.aim = (9, -1);
         let marker = rows(&|image| draw_aim(image, &c));
-        let middle = top + c.height() / 2;
-        assert_eq!(marker, (middle - 1, middle + 1));
+        assert_eq!(marker, (shoulder - 1, shoulder + 1));
     }
 
     /// A shot over a crouched character shows its spark on the wall behind. On
