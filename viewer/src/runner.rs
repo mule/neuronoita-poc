@@ -597,7 +597,13 @@ impl Runner {
         );
         let side = PIXELS_PER_CELL as usize;
         let mut count = [[0u8; ACROSS]; ACROSS];
-        for (y, line) in tile.colour.chunks_exact(SIDE as usize).enumerate() {
+        for (y, line) in tile
+            .colour
+            .as_chunks::<{ SIDE as usize }>()
+            .0
+            .iter()
+            .enumerate()
+        {
             let row = &mut count[(y + in_y) / side];
             for (x, pixel) in line.iter().enumerate() {
                 row[(x + in_x) / side] += u8::from(pixel[3] != 0);
