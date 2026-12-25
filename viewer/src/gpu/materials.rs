@@ -5,12 +5,12 @@
 //! The metal sheet covers the whole picture, not only today's metal, so metal
 //! painted later has a surface too. The shader finds the edges in the live
 //! cells.
-use super::scene::{ART, hash};
+use super::scene::ART;
+use game::Lamp;
 use sim::{Material, World};
+use viewer::art::{self, Area, hash};
 
 type Colour = [f32; 3];
-/// Left, top, right and bottom. The last two are outside.
-type Area = [i32; 4];
 const W: i32 = ART.0 as i32;
 const H: i32 = ART.1 as i32;
 
@@ -21,8 +21,11 @@ const RUST: Colour = [0.52, 0.27, 0.15];
 const BRICK: Colour = [0.34, 0.27, 0.33];
 const CONCRETE: Colour = [0.36, 0.35, 0.42];
 
-/// Two pictures one above the other: the wall, then metal.
-pub struct Materials {
+const BOARD: Colour = [0.10, 0.10, 0.13];
+const CORD: Colour = [0.07, 0.07, 0.09];
+
+/// One painted picture of the whole scene.
+pub struct Sheet {
     /// RGBA8. Alpha is 0 where the wall is open to the sky.
     pub colour: Vec<u8>,
     /// RGBA8: the direction it faces, gloss and height.
@@ -30,12 +33,19 @@ pub struct Materials {
 }
 
 /// `world` is the scene at tick 0.
-pub fn paint(world: &World) -> Materials {
-    let ([mut colour, mut surface], [metal, metal_surface]) =
-        (wall().bytes(), sheet(world).bytes());
-    colour.extend(metal);
-    surface.extend(metal_surface);
-    Materials { colour, surface }
+pub fn metal(world: &World) -> Sheet {
+    sheet(world).picture()
+}
+
+/// The back wall with what is fixed to it: posts, cables and the boards of
+/// these lamps. The boards stay when a lamp breaks. Whatever hangs in the open
+/// hangs from the metal of `world`.
+pub fn wall(world: &World, lamps: &[Lamp]) -> Sheet {
+    let mut wall = bricks();
+    posts(&mut wall, world);
+    cables(&mut wall);
+    boards(&mut wall, world, lamps);
+    wall.picture()
 }
 
 /// Smooth noise from 0 to 1.
@@ -186,7 +196,27 @@ impl Layer {
             }
         });
     }
-    fn bytes(&self) -> [Vec<u8>; 2] {
+    /// A cable that sags between two points.
+    fn cable(&mut self, a: (i32, i32), b: (i32, i32), sag: f32, thick: i32) {
+        let [ax, ay, bx, by] = [a.0, a.1, b.0, b.1].map(|v| v as f32);
+        let steps = ((bx - ax).abs() + (by - ay).abs() + sag) as i32 * 2;
+        for i in 0..=steps {
+            let t = i as f32 / steps.max(1) as f32;
+            let x = (ax + (bx - ax) * t) as i32;
+            let y = (ay + (by - ay) * t + sag * 4.0 * t * (1.0 - t)) as i32;
+            for k in 0..thick {
+                if let Some(p) = self.at(x, y + k) {
+                    *p = Pixel {
+                        colour: CORD,
+                        height: p.height.max(2.0) + if k == 0 { 2.0 } else { 1.0 },
+                        gloss: 0.3,
+                        solid: true,
+                    };
+                }
+            }
+        }
+    }
+    fn picture(&self) -> Sheet {
         let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0) as u8;
         let mut colour = Vec::with_capacity(self.0.len() * 4);
         let mut surface = Vec::with_capacity(self.0.len() * 4);
@@ -213,7 +243,7 @@ impl Layer {
                 ]);
             }
         }
-        [colour, surface]
+        Sheet { colour, surface }
     }
 }
 
@@ -283,17 +313,11 @@ fn sheet(world: &World) -> Layer {
 /// How far down the wall is broken off at a column, in art pixels.
 fn broken(x: i32) -> f32 {
     let ragged = 40.0 * (clouds(x as f32 * 0.045, 3.0, 51) - 0.5) + 6.0 * hash(x / 5, 0, 52);
-    let top = match x {
-        0..=150 => -99.0,
-        151..=330 => 120.0,
-        331..=470 => 206.0,
-        _ => 150.0,
-    };
-    top + ragged
+    art::wall_top(x) + ragged
 }
 
 /// Brickwork and concrete ribs, broken open to the sky.
-fn wall() -> Layer {
+fn bricks() -> Layer {
     let mut l = Layer::new();
     l.each([0, 0, W, H], |x, y, p| {
         if (y as f32) < broken(x) + 5.0 * hash(x / 5, y / 4, 52) {
@@ -336,11 +360,118 @@ fn wall() -> Layer {
             }
         });
     }
+    for r in art::WINDOWS {
+        window(&mut l, r);
+    }
     l.pipe([0, 272, 180, 280], dim(STEEL, 0.7), 3.0);
     l.pipe([0, 284, 172, 290], dim(RUST, 0.8), 3.0);
     l.pipe([352, 262, 566, 270], dim(TEAL, 0.7), 3.0);
     l.panels([350, 276, 436, 306], (28, 18), &[DARK, TEAL], 2.0, 0.4);
     l
+}
+
+/// A tall window without glass. Its bars are left.
+fn window(l: &mut Layer, r: Area) {
+    let [left, top, right, bottom] = r;
+    l.plate([left - 4, top - 4, right + 4, bottom + 5], DARK, 3.0, 0.4);
+    l.each(r, |_, _, p| *p = Pixel::default());
+    for x in (left + 18..right - 6).step_by(19) {
+        l.plate([x, top, x + 3, bottom], DARK, 3.0, 0.4);
+    }
+    for y in (top + 26..bottom - 8).step_by(28) {
+        l.plate([left, y, right, y + 2], DARK, 3.0, 0.4);
+    }
+}
+
+/// The first art pixel below the metal over this one.
+fn metal_above(world: &World, (x, y): (i32, i32)) -> Option<i32> {
+    let metal = |y: i32| {
+        world
+            .get((x / 2) as u32, y as u32)
+            .is_some_and(|c| c.material == Material::Alloy)
+    };
+    let from = y / 2;
+    (0..from).rev().find(|&y| metal(y)).map(|y| 2 * y + 2)
+}
+
+/// Lattice posts from the ground to the platforms above.
+fn posts(l: &mut Layer, world: &World) {
+    for x in [92, 160, 276, 356, 410, 450, 486, 546, 600] {
+        let Some(top) = metal_above(world, (x, 300)) else {
+            continue;
+        };
+        l.each([x, top, x + 6, 308], |px, y, p| {
+            let across = px - x;
+            let lace =
+                (y - top + across).rem_euclid(12) < 2 || (y - top - across).rem_euclid(12) < 2;
+            if across == 0 || across == 5 || lace {
+                *p = Pixel {
+                    colour: dim(STEEL, 0.55),
+                    height: 5.0,
+                    gloss: 0.4,
+                    solid: true,
+                };
+            }
+        });
+    }
+}
+
+fn cables(l: &mut Layer) {
+    l.cable((62, 108), (190, 72), 24.0, 2);
+    l.cable((276, 72), (372, 94), 34.0, 2);
+    l.cable((280, 70), (368, 152), 22.0, 1);
+    l.cable((436, 94), (570, 96), 38.0, 2);
+    l.cable((430, 94), (486, 150), 22.0, 1);
+    l.cable((10, 110), (84, 168), 18.0, 1);
+    // Torn off. Its end throws sparks.
+    l.cable((402, 94), art::TORN, 7.0, 1);
+}
+
+/// A dark board behind each sign, with its tubes unlit. In the open it hangs
+/// on two rods.
+fn boards(l: &mut Layer, world: &World, lamps: &[Lamp]) {
+    let area = |lamp: &Lamp| lamp.area.map(i32::from);
+    for (i, lamp) in lamps.iter().enumerate() {
+        if !art::is_sign(lamp) {
+            if lamp.caged {
+                let [left, top, right, _] = area(lamp);
+                l.plate([left - 2, top - 3, right + 2, top], DARK, 6.0, 0.6);
+            }
+            continue;
+        }
+        // Lamps that break together share a board.
+        let same = |l: &&Lamp| l.id == lamp.id && art::is_sign(l);
+        if lamps[..i].iter().any(|l| same(&l)) {
+            continue;
+        }
+        let mut r = area(lamp);
+        for other in lamps.iter().filter(same).map(area) {
+            r = [
+                r[0].min(other[0]),
+                r[1].min(other[1]),
+                r[2].max(other[2]),
+                r[3].max(other[3]),
+            ];
+        }
+        let r = [r[0] - 4, r[1] - 4, r[2] + 4, r[3] + 4];
+        for x in [r[0] + 5, r[2] - 6] {
+            let open = l.at(x, r[1] - 1).is_some_and(|p| !p.solid);
+            if let Some(top) = metal_above(world, (x, r[1])).filter(|_| open) {
+                l.cable((x, top), (x, r[1]), 0.0, 1);
+            }
+        }
+        l.plate(r, BOARD, 5.0, 0.5);
+    }
+    for lamp in lamps.iter().filter(|l| art::is_sign(l)) {
+        let colour = lamp.colour.map(|c| 0.10 + 0.12 * f32::from(c) / 255.0);
+        for (x, y) in art::tubes(lamp) {
+            if let Some(p) = l.at(x, y) {
+                p.colour = colour;
+                p.height += 1.0;
+                p.gloss = 0.8;
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -350,10 +481,12 @@ mod tests {
     #[test]
     fn metal_has_a_surface_everywhere_and_the_wall_is_open_above() {
         let game = game::Game::arena(42);
-        let m = paint(game.world());
+        let (wall, metal) = (wall(game.world(), game.lamps()), metal(game.world()));
         let size = (W * H) as usize;
-        assert_eq!((m.colour.len(), m.surface.len()), (size * 8, size * 8));
-        let (wall, metal) = m.colour.as_chunks::<4>().0.split_at(size);
+        for m in [&wall, &metal] {
+            assert_eq!((m.colour.len(), m.surface.len()), (size * 4, size * 4));
+        }
+        let [wall, metal] = [&wall, &metal].map(|m| m.colour.as_chunks::<4>().0);
         // Whatever cell is painted later, it is not a black hole.
         for (i, p) in metal.iter().enumerate() {
             assert!(p[3] == 255 && p[..3].iter().any(|&c| c > 8), "{i}: {p:?}");
@@ -383,7 +516,50 @@ mod tests {
     #[test]
     fn painting_is_the_same_every_time() {
         let game = game::Game::arena(42);
-        let (a, b) = (paint(game.world()), paint(game.world()));
-        assert!(a.colour == b.colour && a.surface == b.surface);
+        let paint = || {
+            let world = game.world();
+            [metal(world), wall(world, game.lamps())].map(|m| (m.colour, m.surface))
+        };
+        assert!(paint() == paint());
+    }
+
+    #[test]
+    fn a_sign_has_a_board_with_dark_tubes_and_hangs_from_metal() {
+        let game = game::Game::arena(42);
+        let bare = wall(game.world(), &[]).colour;
+        let full = wall(game.world(), game.lamps()).colour;
+        let at = |picture: &[u8], x: usize, y: usize| {
+            let i = (y * 640 + x) * 4;
+            <[u8; 4]>::try_from(&picture[i..i + 4]).unwrap()
+        };
+        // RAMEN hangs in front of the sky, below a platform that ends at 96.
+        assert_eq!(at(&bare, 594, 113)[3], 0);
+        assert_eq!(at(&full, 594, 113)[3], 255);
+        assert_eq!(at(&bare, 589, 105)[3], 0);
+        assert_eq!(at(&full, 589, 105)[3], 255);
+        assert_eq!(at(&full, 589, 105), at(&full, 589, 100));
+        // Unlit tubes are still lighter than the board, which has some rust.
+        let tubes = art::tubes(&game.lamps()[3]);
+        let mean = |lit: bool| {
+            let inside = (116..123).flat_map(|y| (588..617).map(move |x| (x, y)));
+            let red: Vec<_> = inside
+                .filter(|p| tubes.contains(p) == lit)
+                .map(|(x, y)| u32::from(at(&full, x as usize, y as usize)[0]))
+                .collect();
+            red.iter().sum::<u32>() / red.len() as u32
+        };
+        assert!(mean(true) > mean(false) + 10);
+    }
+
+    #[test]
+    fn the_torn_cable_and_the_leak_are_in_free_cells() {
+        let game = game::Game::arena(42);
+        for (x, y) in [art::TORN, art::LEAK] {
+            let cell = game.world().get(x as u32 / 2, y as u32 / 2).unwrap();
+            assert_eq!(cell.material, Material::Empty);
+        }
+        let wall = wall(game.world(), game.lamps());
+        let end = ((art::TORN.1 * W + art::TORN.0) * 4) as usize;
+        assert_eq!(wall.colour[end + 3], 255);
     }
 }

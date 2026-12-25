@@ -3,6 +3,7 @@
 use game::{CELL, Game, Lamp, MAX_CHARACTERS, light};
 use sim::Material;
 use viewer::{
+    art::{self, hash},
     effects::{Dot, Kind},
     sprite,
 };
@@ -125,16 +126,6 @@ impl Figures {
     }
 }
 
-/// Fixed noise from 0 to 1.
-pub fn hash(x: i32, y: i32, seed: u32) -> f32 {
-    let mut h = (x as u32).wrapping_mul(0x9e37_79b1)
-        ^ (y as u32).wrapping_mul(0x85eb_ca77)
-        ^ seed.wrapping_mul(0xc2b2_ae3d);
-    h = (h ^ (h >> 15)).wrapping_mul(0x2c1b_3c6d);
-    h = (h ^ (h >> 12)).wrapping_mul(0x297a_2d39);
-    ((h ^ (h >> 15)) & 0xffff) as f32 / 65535.0
-}
-
 /// A tone for each cell, in layers like sand. The game's cells have none.
 pub fn tones() -> Vec<u8> {
     let tone = |x: i32, y: i32| {
@@ -174,10 +165,27 @@ pub fn shining(game: &Game) -> impl Iterator<Item = &Lamp> {
     game.lamps().iter().filter(|l| !game.lamp_broken(l.id))
 }
 
+/// Marks the signs with a bad contact in a picture of art pixels: every fourth
+/// lamp of those that are signs.
+pub fn contacts(lamps: &[Lamp]) -> Vec<[u8; 4]> {
+    let mut picture = vec![[0; 4]; (ART.0 * ART.1) as usize];
+    for lamp in lamps.iter().filter(|l| l.id % 4 == 2 && art::is_sign(l)) {
+        for (x, y) in art::tubes(lamp) {
+            let (Ok(x), Ok(y)) = (u32::try_from(x), u32::try_from(y)) else {
+                continue;
+            };
+            if x < ART.0 && y < ART.1 {
+                picture[(y * ART.0 + x) as usize] = [lamp.id, 0, 0, 0];
+            }
+        }
+    }
+    picture
+}
+
 /// What shines and moves. Jets, gun flashes and the light that spills from a
 /// torch come from the game's list, each as strong as in the rules. A torch's
-/// beam waits for sharp shadows (E4.9). The glow of a bolt is not in the
-/// rules. It is only for the picture.
+/// beam waits for sharp shadows (E4.9). A bolt's light is not in the rules. It
+/// is only for the picture.
 pub fn action(game: &Game, dots: &mut Vec<Dot>) {
     let mut add = |kind, at, half, colour: [f32; 3], strength: f32| {
         let [r, g, b] = colour.map(|c| c * strength);
@@ -189,16 +197,12 @@ pub fn action(game: &Game, dots: &mut Vec<Dot>) {
         });
     };
     let square = |colour: [u8; 3]| colour.map(|c| (f32::from(c) / 255.0).powi(2));
-    let art = |v: i32| v as f32 * 2.0 / CELL as f32;
+    let pixels = |v: i32| v as f32 * 2.0 / CELL as f32;
     for bolt in game.bolts().iter().flatten() {
-        let at = (art(bolt.position.0), art(bolt.position.1));
-        add(
-            Kind::Glow,
-            at,
-            7.0,
-            square(sprite::gun_colour(bolt.gun)),
-            1.6,
-        );
+        let at = (pixels(bolt.position.0), pixels(bolt.position.1));
+        let colour = square(sprite::gun_colour(bolt.gun));
+        add(Kind::Glow, at, 7.0, colour, 1.6);
+        add(Kind::Light, at, 5.0, colour, 0.3);
     }
     for light in game.lights().iter().filter(|l| l.cone.is_none()) {
         let at = (light.at.0 as f32, light.at.1 as f32);
@@ -215,9 +219,35 @@ pub fn action(game: &Game, dots: &mut Vec<Dot>) {
     }
 }
 
+/// Smoke, then what is seen, then light. Each is drawn into its own picture.
+pub fn picture_of(kind: Kind) -> usize {
+    match kind {
+        Kind::Smoke(_) => 0,
+        Kind::Spark | Kind::Glow => 1,
+        Kind::Light => 2,
+    }
+}
+
+/// How many particles of each picture to draw, the first ones of each, when at
+/// most `most` fit. Light goes before sparks and sparks before smoke, because
+/// light changes what the player can make out.
+pub fn room(dots: &[Dot], most: usize) -> [usize; 3] {
+    let mut count = [0; 3];
+    for dot in dots {
+        count[picture_of(dot.kind)] += 1;
+    }
+    let mut left = most;
+    for n in count.iter_mut().rev() {
+        *n = left.min(*n);
+        left -= *n;
+    }
+    count
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gpu::shaders;
     use game::{Character, Input, Loadout, scene::Description};
     use sim::{Cell, World};
 
@@ -383,6 +413,88 @@ mod tests {
         dots.iter().copied().filter(|d| d.kind == kind).collect()
     }
 
+    /// Adds up what the shaders do with `SKY` and `ABOVE` on every eighth
+    /// art pixel of the arena. City windows, rain and sparks give no light at
+    /// all, so this is everything that comes from outside.
+    #[test]
+    fn the_sky_leaves_a_hidden_place_hidden() {
+        let game = Game::arena(42);
+        let wall = super::super::materials::wall(game.world(), &[]).colour;
+        let open: Vec<bool> = wall.as_chunks::<4>().0.iter().map(|p| p[3] == 0).collect();
+        let metal: Vec<bool> = game
+            .world()
+            .cells()
+            .iter()
+            .map(|c| c.material == Material::Alloy)
+            .collect();
+        let grey = |[r, g, b]: [f32; 3]| 0.4 * r + 0.4 * g + 0.2 * b;
+        let [top, low] = shaders::SKY.map(grey);
+        let mut most = 0.0f32;
+        for (x, y) in (4..360)
+            .step_by(8)
+            .flat_map(|y| (4..640).step_by(8).map(move |x| (x, y)))
+        {
+            let mut sum = 0.0;
+            for turn in 0..32 {
+                let (up, right) = (turn as f32 * std::f32::consts::TAU / 32.0).sin_cos();
+                let at = |i: i32| {
+                    (
+                        x as f32 + right * (2 * i) as f32,
+                        y as f32 - up * (2 * i) as f32,
+                    )
+                };
+                for i in 0.. {
+                    let (x, y) = at(i);
+                    if y < 0.0 {
+                        sum += grey(shaders::ABOVE);
+                    }
+                    if !(0.0..360.0).contains(&y) || !(0.0..640.0).contains(&x) {
+                        break;
+                    }
+                    let (x, y) = (x as usize, y as usize);
+                    if metal[y / 2 * 320 + x / 2] {
+                        break;
+                    }
+                    if open[y * 640 + x] {
+                        sum += 2.0 * (top + (low - top) * y as f32 / 360.0);
+                    }
+                }
+            }
+            most = most.max(sum / 32.0);
+        }
+        let units = |light: f32| (light * light::UNIT as f32) as u32;
+        assert!(light::meter(units(most)) < light::HIDDEN * 3 / 4, "{most}");
+        assert!(light::meter(units(most)) > light::HIDDEN / 4, "{most}");
+    }
+
+    #[test]
+    fn only_small_signs_stutter() {
+        let game = Game::arena(42);
+        let marked = contacts(game.lamps());
+        let count = marked.iter().filter(|p| p[0] != 0).count();
+        assert_eq!(count, 90, "the letters of RAMEN");
+    }
+
+    #[test]
+    fn light_is_dropped_last_when_there_are_too_many() {
+        let dot = |kind| Dot {
+            kind,
+            at: (0.0, 0.0),
+            half: 1.0,
+            colour: [1.0; 4],
+        };
+        let mut dots = vec![dot(Kind::Smoke(0.5)); 50];
+        dots.extend([dot(Kind::Spark); 30]);
+        dots.extend([dot(Kind::Glow); 10]);
+        dots.extend([dot(Kind::Light); 20]);
+        assert_eq!(room(&dots, 200), [50, 40, 20]);
+        assert_eq!(room(&dots, 110), [50, 40, 20]);
+        assert_eq!(room(&dots, 80), [20, 40, 20]);
+        assert_eq!(room(&dots, 25), [0, 5, 20]);
+        assert_eq!(room(&dots, 7), [0, 0, 7]);
+        assert_eq!(room(&[], 7), [0; 3]);
+    }
+
     #[test]
     fn flashes_and_bolts_shine() {
         let mut game = game(1);
@@ -392,7 +504,13 @@ mod tests {
         let glows = of(&dots, Kind::Glow);
         assert_eq!(glows.len(), 2, "the bolt and the flash");
         assert_eq!(glows[0].at.0, bolt.position.0 as f32 / 128.0);
-        assert_eq!(of(&dots, Kind::Light).len(), 1);
+        // The bolt's own light is weak next to the flash.
+        let lights = of(&dots, Kind::Light);
+        assert_eq!(lights.len(), 2);
+        assert!(
+            lights[0].colour[1] < 0.1 * lights[1].colour[1],
+            "{lights:?}"
+        );
     }
 
     /// The jet, the gun's flash and what spills from a torch.
@@ -403,7 +521,9 @@ mod tests {
         let mut most = 0;
         for tick in 0..60 {
             let held = Input::JUMP | if tick > 30 { Input::FIRE } else { 0 };
-            let dots = of(&shone(&mut game, held), Kind::Light);
+            let mut dots = of(&shone(&mut game, held), Kind::Light);
+            // The bolts come first, and are not in the rules.
+            dots.drain(..game.bolts().iter().flatten().count());
             // The beam waits for sharp shadows (E4.9).
             let round = game.lights().iter().filter(|l| l.cone.is_none());
             let round: Vec<_> = round.collect();

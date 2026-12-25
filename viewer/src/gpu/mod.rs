@@ -11,7 +11,10 @@ use macroquad::miniquad::{self as mq, *};
 use macroquad::prelude::{RenderTarget, Texture2D, get_internal_gl, render_target};
 use scene::{ART, CELLS};
 use shaders as sh;
-use viewer::effects::{Dot, Kind};
+use viewer::{
+    art,
+    effects::{Dot, Kind},
+};
 
 // `Slot`, `TILE` and `FOOT` are for the baked sprites (E4.7).
 #[allow(unused_imports)]
@@ -24,12 +27,17 @@ const GLOWS: usize = 6;
 /// Light is also worked out for a few rows below the picture.
 const LIT: (u32, u32) = (640, 384);
 const MAX_DOTS: usize = 6000;
+/// The art's picture: the wall, metal and signs below each other, and the city
+/// to the right of them. One picture leaves a texture free for others.
+const SHEET: (u32, u32) = (ART.0 + art::CITY.0 as u32, art::CITY.1 as u32);
+const _: () = assert!(SHEET.1 == 3 * ART.1);
 /// The scene without characters is drawn at this size.
 const STILL: (u32, u32) = ART;
 
 type Ctx<'a> = &'a mut dyn RenderingBackend;
 
-/// Uniforms: time and scale, then one row for each figure.
+/// Uniforms: time, scale and whether there is haze, then one row for each
+/// figure.
 type Uniforms = [[f32; 4]; 1 + SLOTS];
 
 #[derive(Clone, Copy)]
@@ -122,8 +130,19 @@ struct Recipe<'a> {
 fn pipeline(ctx: Ctx, recipe: Recipe) -> Result<(Pipeline, ShaderId), String> {
     let dots = recipe.name.starts_with("dots");
     let vertex = if dots { sh::DOT_VERTEX } else { sh::VERTEX };
+    let colour = |[r, g, b]: [f32; 3]| format!("vec3({r:?},{g:?},{b:?})");
     let fragment = format!(
-        "{}const int SLOTS={SLOTS};\n{}",
+        "{}
+const int SLOTS={SLOTS}, INDOORS={};
+const vec3 SKY_TOP={}, SKY_LOW={}, ABOVE={};
+uniform vec4 u[{}];
+{}{}",
+        sh::HEAD,
+        art::INDOORS,
+        colour(sh::SKY[0]),
+        colour(sh::SKY[1]),
+        colour(sh::ABOVE),
+        recipe.uniforms.max(1),
         sh::COMMON,
         recipe.fragment
     );
@@ -290,7 +309,7 @@ impl Pipelines {
             all.push(made);
             Ok::<_, String>(made.0)
         };
-        let lights = ["cells", "field", "art", "chars", "add", "smoke", "lights"];
+        let lights = ["cells", "field", "art", "chars", "smoke", "lights"];
         let picture = [
             "cells", "field", "light", "art", "artn", "chars", "add", "smoke", "prev", "fill",
             "fill2",
@@ -303,7 +322,7 @@ impl Pipelines {
             ring: make("ring", sh::CASCADE, &["scene", "upper"], 2, None)?,
             scene: make("scene", sh::SCENE, &picture, 1 + SLOTS, None)?,
             up: make("glow", sh::BLUR_UP, &["src"], 1, sum)?,
-            grade: make("grade", sh::GRADE, &["hdr", "bloom"], 0, None)?,
+            grade: make("grade", sh::GRADE, &["hdr", "bloom"], 1, None)?,
             shine: make("dots that shine", sh::DOT, &[], 0, sum)?,
             smoke: make("dots of smoke", sh::DOT, &[], 0, over)?,
             all,
@@ -315,11 +334,11 @@ impl Pipelines {
 /// shader and picture: the version a window reports is often just the one that
 /// it asked for.
 pub fn able() -> Result<(), String> {
-    let needed = (2 * LIT.0).max(3 * ART.1);
+    let needed = (2 * LIT.0).max(SHEET.0);
     let largest = largest();
     if largest < needed {
         return Err(format!(
-            "it needs pictures {needed} pixels high, and this takes {largest}"
+            "it needs pictures {needed} pixels wide, and this takes {largest}"
         ));
     }
     let ctx = renderer();
@@ -395,6 +414,10 @@ pub struct Gpu {
     tick: Option<u64>,
     /// The lamps that the signs' picture shows.
     lamps: Vec<game::Lamp>,
+    /// The lamps whose boards are on the wall. None before the first picture.
+    boards: Option<Vec<game::Lamp>>,
+    /// Particles, haze, rain and the lens. `VIEWER_EFFECTS=off` leaves them out.
+    effects: bool,
     tones: Vec<u8>,
     bytes: Vec<u8>,
     particles: Vec<Dot>,
@@ -415,10 +438,22 @@ impl Gpu {
         let index: Vec<u16> = (0..MAX_DOTS as u16)
             .flat_map(|i| [0, 1, 2, 0, 2, 3].map(|k| i * 4 + k))
             .collect();
-        let materials = materials::paint(world);
-        let mut colour = materials.colour;
-        // Room for the signs, which `draw` paints.
-        colour.resize(colour.len() + (ART.0 * ART.1 * 4) as usize, 0);
+        // Room for the wall and the signs, which `draw` paints.
+        let metal = materials::metal(world);
+        let mut sheet = vec![[0; 4]; (SHEET.0 * SHEET.1) as usize];
+        let rows = metal.colour.as_chunks::<4>().0.chunks(ART.0 as usize);
+        let lines = sheet.chunks_mut(SHEET.0 as usize);
+        for (line, row) in lines.skip(ART.1 as usize).zip(rows) {
+            line[..row.len()].copy_from_slice(row);
+        }
+        let city = art::city();
+        let lines = sheet.chunks_mut(SHEET.0 as usize);
+        for (line, row) in lines.zip(city.chunks(art::CITY.0)) {
+            line[ART.0 as usize..].copy_from_slice(row);
+        }
+        let mut surface = vec![0; metal.surface.len()];
+        surface.extend(metal.surface);
+        surface.resize((ART.0 * SHEET.1 * 4) as usize, 0);
         let cells = vec![0; (CELLS.0 * CELLS.1 * 4) as usize];
         Ok(Self {
             quad: ctx.new_buffer(
@@ -438,8 +473,8 @@ impl Gpu {
             ),
             dots_index: ctx.new_buffer(BufferType::IndexBuffer, fixed, BufferSource::slice(&index)),
             pipes,
-            art: upload(ctx, ART.0, 3 * ART.1, &colour),
-            artn: upload(ctx, ART.0, 2 * ART.1, &materials.surface),
+            art: upload(ctx, SHEET.0, SHEET.1, sheet.as_flattened()),
+            artn: upload(ctx, ART.0, SHEET.1, &surface),
             chars: upload(ctx, 1, 1, &[0; 4]),
             chars_size: (1, 1),
             cells: upload(ctx, CELLS.0, CELLS.1, &cells),
@@ -461,6 +496,8 @@ impl Gpu {
             uniforms: [[0.; 4]; 1 + SLOTS],
             tick: None,
             lamps: Vec::new(),
+            boards: None,
+            effects: std::env::var_os("VIEWER_EFFECTS").is_none_or(|v| v != "off"),
             tones: scene::tones(),
             bytes: cells,
             particles: Vec::new(),
@@ -514,23 +551,15 @@ impl Gpu {
     /// Particles, smoke first because it is drawn into its own picture.
     fn particles(&mut self, ctx: Ctx) {
         self.vertices.clear();
-        let mut count = [0; 3];
-        for (i, count) in count.iter_mut().enumerate() {
-            for dot in &self.particles {
+        let count = scene::room(&self.particles, MAX_DOTS);
+        for (i, &count) in count.iter().enumerate() {
+            let of = |dot: &&Dot| scene::picture_of(dot.kind) == i;
+            for dot in self.particles.iter().filter(of).take(count) {
                 let kind = match dot.kind {
                     Kind::Spark => 0.,
                     Kind::Glow | Kind::Light => 0.5,
                     Kind::Smoke(shape) => 1. + shape,
                 };
-                let list = match dot.kind {
-                    Kind::Smoke(_) => 0,
-                    Kind::Spark | Kind::Glow => 1,
-                    Kind::Light => 2,
-                };
-                if list != i || self.vertices.len() == MAX_DOTS * 4 {
-                    continue;
-                }
-                *count += 1;
                 for (u, v) in [(0., 0.), (1., 0.), (1., 1.), (0., 1.)] {
                     let place = |at: f32, k: f32| at + (k * 2. - 1.) * dot.half;
                     self.vertices.push(Vertex {
@@ -545,6 +574,7 @@ impl Gpu {
         if !self.vertices.is_empty() {
             ctx.buffer_update(self.dots, BufferSource::slice(&self.vertices));
         }
+        let count = count.map(|n| n as i32);
         for (pipe, to, first, count) in [
             (&self.pipes.smoke, self.smoke.pass, 0, count[0]),
             (&self.pipes.shine, self.add.pass, count[0], count[1]),
@@ -565,18 +595,17 @@ impl Gpu {
         }
     }
 
-    /// Spread the light of everything that `uniforms` and `dots` show: what
-    /// glows, smoke, and light that is not seen itself.
-    fn light(&self, ctx: Ctx, uniforms: &Uniforms, dots: [&Target; 3]) {
+    /// Spread the light of the scene: `lights` and all that shines in cells,
+    /// signs and figures. `smoke` dims it.
+    fn light(&self, ctx: Ctx, uniforms: &Uniforms, smoke: &Target, lights: &Target) {
         let pipes = &self.pipes;
         let images = [
             self.cells,
             self.field[0].tex,
             self.art,
             self.chars,
-            dots[0].tex,
-            dots[1].tex,
-            dots[2].tex,
+            smoke.tex,
+            lights.tex,
         ];
         self.run(ctx, (&pipes.emit, self.emit[0].pass), &images, uniforms);
         for pair in self.emit.windows(2) {
@@ -636,16 +665,26 @@ impl Gpu {
         self.particles.clear();
         // First, so that they never lack room.
         scene::action(game, &mut self.particles);
-        self.particles.extend_from_slice(dots);
+        if self.effects {
+            self.particles.extend_from_slice(dots);
+        }
         scene::cells(game, &self.tones, &mut self.bytes);
 
         self.start(0);
         ctx.texture_update(self.cells, &self.bytes);
+        let (w, h) = (ART.0 as i32, ART.1 as i32);
+        if self.boards.as_deref() != Some(game.lamps()) {
+            let wall = materials::wall(game.world(), game.lamps());
+            ctx.texture_update_part(self.art, 0, 0, w, h, &wall.colour);
+            ctx.texture_update_part(self.artn, 0, 0, w, h, &wall.surface);
+            let contacts = scene::contacts(game.lamps());
+            ctx.texture_update_part(self.artn, 0, 2 * h, w, h, contacts.as_flattened());
+            self.boards = Some(game.lamps().to_vec());
+        }
         if !scene::shining(game).eq(self.lamps.iter()) {
             self.lamps = scene::shining(game).copied().collect();
             let mut signs = vec![[0; 4]; (ART.0 * ART.1) as usize];
-            viewer::art::signs(&self.lamps, &mut signs);
-            let (w, h) = (ART.0 as i32, ART.1 as i32);
+            art::signs(&self.lamps, &mut signs);
             ctx.texture_update_part(self.art, 0, 2 * h, w, h, signs.as_flattened());
         }
         let (w, h) = figures.size();
@@ -671,12 +710,14 @@ impl Gpu {
 
         // Ticks, not a clock: a pause stands still and a replay looks the same.
         // An hour of ticks stays exact, and patterns repeat after it.
-        self.uniforms[0] = [(tick % 216_000) as f32 / 60., figures.scale as f32, 0., 0.];
+        let time = (tick % 216_000) as f32 / 60.;
+        let effects = f32::from(u8::from(self.effects));
+        self.uniforms[0] = [time, figures.scale as f32, effects, 0.];
         for (row, slot) in self.uniforms[1..].iter_mut().zip(&figures.slots) {
             let flag = |on| f32::from(u8::from(on));
             *row = [slot.at.0, slot.at.1, flag(slot.shown), flag(slot.hurt)];
         }
-        self.light(ctx, &self.uniforms, [&self.add, &self.smoke, &self.lights]);
+        self.light(ctx, &self.uniforms, &self.smoke, &self.lights);
         self.scene.swap(0, 1);
         self.scene(ctx, &self.scene, &self.uniforms, (&self.add, &self.smoke));
         let mut from = &self.scene[0];
@@ -691,7 +732,8 @@ impl Gpu {
             self.run(ctx, to, &[pair[1].tex], &numbers);
         }
         let to = (&self.pipes.grade, self.out.render_pass.raw_miniquad_id());
-        self.run(ctx, to, &[self.scene[0].tex, self.glow[0].tex], &[]);
+        let images = [self.scene[0].tex, self.glow[0].tex];
+        self.run(ctx, to, &images, &self.uniforms[..1]);
         self.stop();
     }
 
@@ -704,7 +746,7 @@ impl Gpu {
         let mut empty: Uniforms = [[0.; 4]; 1 + SLOTS];
         empty[0] = self.uniforms[0];
         self.start(1);
-        self.light(ctx, &empty, [&self.nothing; 3]);
+        self.light(ctx, &empty, &self.nothing, &self.nothing);
         self.still.swap(0, 1);
         self.scene(ctx, &self.still, &empty, (&self.nothing, &self.nothing));
         self.stop();
