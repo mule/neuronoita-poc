@@ -66,7 +66,7 @@ impl Game {
             (MAX_BOLTS, MAX_FLYING)
         };
         Self {
-            light: light::State::new(&world, lamps, rooms),
+            light: light::State::new(&world, &characters, lamps, rooms),
             world,
             characters: characters.into_boxed_slice(),
             previous_held: 0,
@@ -131,7 +131,7 @@ impl Game {
             }
         }
         melee::step(&mut self.world, &mut self.characters, &mut self.flying);
-        ranged::step(
+        let fired = ranged::step(
             &mut self.world,
             &mut self.characters,
             &mut self.bolts,
@@ -143,7 +143,7 @@ impl Game {
         for c in &mut self.characters {
             health::step(&self.world, c);
         }
-        self.light.step(&self.world, &self.characters, &self.bolts);
+        self.light.step(&self.world, &self.characters, fired);
     }
 }
 
