@@ -6,12 +6,13 @@
 //! a new one on the tick after the last recovery tick. Presses during an action
 //! are ignored. With both buttons new on the same tick, the blade wins.
 //!
-//! Both attacks work from the rounded-down 6×12 box. The blade measures from
-//! the centre of that box, which lies on a cell corner, and uses cell centres,
-//! so a mirrored scene gives a mirrored result. An empty aim means straight
+//! Both attacks work from the rounded-down box, 6 cells wide and 12 high, or 7
+//! while crouching. The blade measures from a cell corner, the centre of that
+//! box or half a cell above it while crouching, and uses cell centres, so a
+//! mirrored scene gives a mirrored result. An empty aim means straight
 //! ahead. An aim with a horizontal part turns the character towards it.
 use crate::{
-    Action, CELL, Character, Flying, HEIGHT, Input, Swing, Vector, WIDTH,
+    Action, CELL, Character, Flying, Input, Swing, Vector, WIDTH,
     debris::{cell, lift},
     health,
     items::{BLADES, Blade, KICK, Strike},
@@ -139,7 +140,7 @@ fn strike_targets(
             continue;
         }
         let (x, y) = corner(t);
-        if (y..y + HEIGHT).any(|y| (x..x + WIDTH).any(|x| touches(x, y))) {
+        if (y..y + t.height()).any(|y| (x..x + WIDTH).any(|x| touches(x, y))) {
             health::hit(t, damage, push);
             swing.hits |= bit;
         }
@@ -191,7 +192,7 @@ fn slash(
     let c = characters[attacker];
     let mut swing = c.swing;
     let (x, y) = corner(&c);
-    let (ox, oy) = (x + WIDTH / 2, y + HEIGHT / 2);
+    let (ox, oy) = (x + WIDTH / 2, y + c.height() / 2);
     let a = (i64::from(swing.aim.0), i64::from(swing.aim.1));
     let s = &blade.strike;
     let reach = i32::from(blade.reach);
@@ -311,15 +312,16 @@ fn kick(
     if !c.movement.grounded
         && !swing.wall_kicked
         && (0..i32::from(k.wall_distance))
-            .any(|n| (y..y + HEIGHT).any(|y| cell(world, column(n), y).material == Alloy))
+            .any(|n| (y..y + c.height()).any(|y| cell(world, column(n), y).material == Alloy))
     {
         c.velocity.0 = -dir * k.wall_push;
         c.velocity.1 = c.velocity.1.min(-k.wall_rise);
         swing.wall_kicked = true;
     }
     let s = &k.strike;
-    let (width, height) = (i32::from(k.width), i32::from(k.height));
-    let top = y + HEIGHT - height;
+    // A crouching body kicks no higher than its own head, which may touch metal.
+    let (width, height) = (i32::from(k.width), i32::from(k.height).min(c.height()));
+    let top = y + c.height() - height;
     let front = (column(0).min(column(width - 1)), top);
     let touches = |x: i32, y: i32| {
         (0..width).contains(&(x - front.0)) && (0..height).contains(&(y - front.1))
@@ -464,7 +466,7 @@ pub fn step(world: &mut World, characters: &mut [Character], flying: &mut [Optio
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{FULL_HEALTH, Game, Loadout, MAX_FLYING, debris, items::PLATE};
+    use crate::{FULL_HEALTH, Game, HEIGHT, LOW, Loadout, MAX_FLYING, debris, items::PLATE};
     use sim::{Cell, Material};
 
     const EIGHT: [(i16, i16); 8] = [
@@ -1559,6 +1561,79 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// The same place, crouched on the same feet.
+    fn crouched(mut c: Character) -> Character {
+        c.movement.low = true;
+        c.position.1 += (HEIGHT - LOW) * CELL;
+        c
+    }
+
+    #[test]
+    fn a_high_swing_misses_a_crouching_body() {
+        for side in [1, -1] {
+            for (aim, ducks) in [((side, -3), true), ((side, 0), false)] {
+                for low in [false, true] {
+                    let mut w = world(80, 40);
+                    let target = actor(30 + i32::from(side) * 10, 10);
+                    let target = if low { crouched(target) } else { target };
+                    let mut cs = [actor(30, 10), target];
+                    swing(&mut w, &mut cs, &mut pool(8), Input::BLADE, aim, 18);
+                    let hit = if low && ducks { 0 } else { BLADE_HIT };
+                    assert_eq!(cs[1].pending_damage, hit, "{aim:?} low {low}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_low_swing_starts_lower() {
+        // Reach straight up from the cell corner in the middle: 14 rows.
+        for (low, middle) in [(false, 26), (true, 28)] {
+            for (row, reached) in [(middle - 14, true), (middle - 15, false)] {
+                let mut w = world(60, 60);
+                fill(&mut w, 22, row, 1, 1, Regolith);
+                let c = actor(20, 20);
+                let mut cs = [if low { crouched(c) } else { c }];
+                swing(&mut w, &mut cs, &mut pool(8), Input::BLADE, (0, -1), 18);
+                let moved = material(&w, 22, row) == Empty;
+                assert_eq!(moved, reached, "low {low} row {row}");
+            }
+        }
+    }
+
+    /// Standing, the kick box is ten rows from the feet up. Crouching, it ends
+    /// at the head, so nothing above a thin ceiling moves.
+    #[test]
+    fn a_crouching_kick_stays_below_its_own_head() {
+        for low in [false, true] {
+            let mut w = world(60, 40);
+            fill(&mut w, 26, 10, 8, 12, Regolith);
+            let c = actor(20, 10);
+            let mut cs = [if low { crouched(c) } else { c }];
+            let mut f = pool(200);
+            swing(&mut w, &mut cs, &mut f, Input::KICK, (1, 0), 16);
+            let first = 22 - if low { LOW } else { 10 };
+            for y in 10..22 {
+                let expected = if y < first { Regolith } else { Empty };
+                assert_eq!(material(&w, 26, y), expected, "low {low} row {y}");
+            }
+        }
+        // A kick from either pose reaches a crouching body.
+        for low in [false, true] {
+            let c = actor(20, 10);
+            let mut cs = [if low { crouched(c) } else { c }, crouched(actor(28, 10))];
+            swing(
+                &mut world(60, 40),
+                &mut cs,
+                &mut pool(8),
+                Input::KICK,
+                (1, 0),
+                16,
+            );
+            assert_eq!(cs[1].pending_damage, KICK_HIT);
         }
     }
 }
