@@ -436,31 +436,105 @@ pub fn draw(game: &Game, effects: &Effects, pixels: &mut [u8]) {
     for flying in game.flying().iter().flatten() {
         draw_flying(&mut image, flying);
     }
-    let characters = game.characters();
-    for c in characters {
-        draw_sweep(&mut image, c);
-        draw_kick(&mut image, c);
+    draw_behind(&mut image, game, effects);
+    draw_characters(&mut image, game.characters(), world.tick());
+    draw_front(&mut image, game, effects);
+}
+
+/// Side of a figure's tile in cells.
+pub const TILE: i32 = 32;
+/// The cell of a tile where the body's left column and the ground meet. A
+/// crouching body keeps its feet there.
+pub const FOOT: (i32, i32) = (13, 26);
+
+/// One living character alone on a clear RGBA8 tile, without the dark rim, for
+/// a renderer that lights it. A swung blade is one of the marks.
+pub fn draw_figure(c: &Character, player: bool, tick: u64, tile: &mut [u8]) {
+    tile.fill(0);
+    let mut image = Image {
+        pixels: tile.as_chunks_mut().0,
+        width: TILE,
+    };
+    for (x, y, colour) in standing_cells(c, player, tick) {
+        image.put(FOOT.0 + x, FOOT.1 - c.height() + y, colour);
+    }
+}
+
+/// Everything `draw` shows besides the world, flying cells and living figures:
+/// attacks, bolts, hits, deaths, the aim, bars and numbers. The buffer is as
+/// large as the world and has straight alpha, 0 where there is no mark.
+pub fn draw_marks(game: &Game, effects: &Effects, pixels: &mut [u8]) {
+    pixels.fill(0);
+    let world = game.world();
+    let mut image = Image {
+        pixels: pixels.as_chunks_mut().0,
+        width: world.width() as i32,
+    };
+    draw_behind(&mut image, game, effects);
+    for (i, c) in game.characters().iter().enumerate() {
+        if c.health != 0 {
+            let (left, top) = cell(c.position);
+            for (x, y, _) in standing_cells(c, i == 0, world.tick()) {
+                if let Some(pixel) = image.pixel(left + x, top + y) {
+                    *pixel = [0; 4];
+                }
+            }
+        }
+    }
+    draw_front(&mut image, game, effects);
+    // The helpers blend as if on black, so colours are dimmed by their alpha.
+    for [r, g, b, a] in image.pixels {
+        if (1..255).contains(a) {
+            for channel in [r, g, b] {
+                *channel = (u16::from(*channel) * 255 / u16::from(*a)).min(255) as u8;
+            }
+        }
+    }
+}
+
+/// The cells of a figure, from the top left corner of its body.
+fn standing_cells(c: &Character, player: bool, tick: u64) -> impl Iterator<Item = (i32, i32, Rgb)> {
+    let size = (WIDTH, c.height());
+    let mut figure = Figure::new(size);
+    for layer in LAYERS {
+        figure.layer(layer, c, player, tick);
+    }
+    let span = |size: i32| (size - SIDE) / 2..(size + SIDE) / 2;
+    span(size.1)
+        .flat_map(move |y| span(size.0).map(move |x| (x, y)))
+        .filter_map(move |(x, y)| figure.get(x, y).map(|colour| (x, y, colour)))
+}
+
+/// Marks that figures cover.
+fn draw_behind(image: &mut Image, game: &Game, effects: &Effects) {
+    for c in game.characters() {
+        draw_sweep(image, c);
+        draw_kick(image, c);
     }
     for effect in &effects.active {
         if let Kind::Death { character, player } = &effect.kind {
-            draw_death(&mut image, character, *player, effect.age);
+            draw_death(image, character, *player, effect.age);
         }
     }
-    draw_characters(&mut image, characters, world.tick());
+}
+
+/// Marks that cover the figures.
+fn draw_front(image: &mut Image, game: &Game, effects: &Effects) {
+    let characters = game.characters();
     for c in characters {
-        draw_blade(&mut image, c);
+        draw_blade(image, c);
     }
     for (seen, c) in effects.seen.iter().zip(characters) {
         if seen.shot < FLASH_TICKS && c.health != 0 {
-            draw_flash(&mut image, c, seen.shot);
+            draw_flash(image, c, seen.shot);
         }
     }
     for bolt in game.bolts().iter().flatten() {
-        draw_bolt(&mut image, bolt);
+        draw_bolt(image, bolt);
     }
     for effect in &effects.active {
         match effect.kind {
-            Kind::Impact(colour) => draw_burst(&mut image, effect.at, effect.age, colour),
+            Kind::Impact(colour) => draw_burst(image, effect.at, effect.age, colour),
             Kind::Hit { target, .. } if effect.age < HIT_TICKS => {
                 // Follow the target, since most attacks push it.
                 let (x, y) = characters
@@ -468,16 +542,16 @@ pub fn draw(game: &Game, effects: &Effects, pixels: &mut [u8]) {
                     .filter(|c| c.health != 0)
                     .map_or(effect.at, |c| cell(c.position));
                 let height = characters.get(target).map_or(HEIGHT, Character::height);
-                draw_hit(&mut image, (x, y), height, effect.age);
+                draw_hit(image, (x, y), height, effect.age);
             }
             _ => {}
         }
     }
     if let Some(player) = characters.first() {
-        draw_aim(&mut image, player);
+        draw_aim(image, player);
     }
     for (i, c) in characters.iter().enumerate().rev() {
-        draw_bars(&mut image, c, i == 0, world.tick());
+        draw_bars(image, c, i == 0, game.world().tick());
     }
     for effect in &effects.active {
         if let Kind::Hit {
@@ -491,7 +565,7 @@ pub fn draw(game: &Game, effects: &Effects, pixels: &mut [u8]) {
                 .filter(|c| c.health != 0)
                 .map_or(effect.at, |c| cell(c.position));
             let top = y - 11 - 6 * line - i32::from(effect.age / 12);
-            draw_number(&mut image, (x + WIDTH / 2, top), points);
+            draw_number(image, (x + WIDTH / 2, top), points);
         }
     }
 }
@@ -858,7 +932,7 @@ fn cell((x, y): Vector) -> (i32, i32) {
 }
 
 /// A fresh character also has zero ticks since damage, but full health.
-fn hurt(c: &Character) -> bool {
+pub fn hurt(c: &Character) -> bool {
     c.health < FULL_HEALTH && c.ticks_since_damage < HURT_TICKS
 }
 
@@ -878,10 +952,11 @@ impl Image<'_> {
 
     /// Separates bright art from any material behind it.
     fn darken(&mut self, x: i32, y: i32) {
-        if let Some([r, g, b, _]) = self.pixel(x, y) {
+        if let Some([r, g, b, a]) = self.pixel(x, y) {
             for channel in [r, g, b] {
                 *channel /= 3;
             }
+            *a = 255 - (255 - *a) / 3;
         }
     }
 
@@ -891,6 +966,8 @@ impl Image<'_> {
             for (old, new) in pixel.iter_mut().zip(colour) {
                 *old = (f32::from(*old) + (f32::from(new) - f32::from(*old)) * strength) as u8;
             }
+            let clear = f32::from(255 - pixel[3]) * (1.0 - strength);
+            pixel[3] = 255 - clear as u8;
         }
     }
 
@@ -2064,6 +2141,125 @@ mod tests {
             };
             let spark = stop(&game, &bolt).map(|(at, _)| at);
             assert_eq!(spark, low.then_some(wall));
+        }
+    }
+
+    /// Replays every attack and calls `check` after each tick.
+    fn every_attack(mut check: impl FnMut(&Game, &Effects)) {
+        let text = include_str!("../../game/tests/fixtures/attacks.rec");
+        let recording = game::record::Recording::decode(text).unwrap();
+        let (mut game, mut effects) = (Game::arena(42), Effects::default());
+        for (n, input) in recording.runs {
+            for _ in 0..n {
+                effects.before(&game);
+                game.step(input);
+                effects.after(&game);
+                check(&game, &effects);
+            }
+        }
+    }
+
+    fn over(below: [u8; 4], above: [u8; 4]) -> [u8; 4] {
+        let a = u32::from(above[3]);
+        let mix = |b, t| ((u32::from(b) * (255 - a) + u32::from(t) * a + 127) / 255) as u8;
+        [0, 1, 2, 3].map(|i| if i == 3 { 255 } else { mix(below[i], above[i]) })
+    }
+
+    #[test]
+    fn marks_over_the_world_and_its_figures_give_the_whole_picture() {
+        let mut compared = 0;
+        let mut marked = 0;
+        every_attack(|game, effects| {
+            // Swings and deaths lie behind the figures and tint their rims.
+            let behind = game
+                .characters()
+                .iter()
+                .any(|c| c.swing.action != Action::Idle)
+                || effects
+                    .active
+                    .iter()
+                    .any(|e| matches!(e.kind, Kind::Death { .. }));
+            if behind || game.world().tick() % 3 != 0 {
+                return;
+            }
+            let size = game.world().cells().len() * 4;
+            let (mut whole, mut parts, mut marks) = (vec![0; size], vec![0; size], vec![9; size]);
+            crate::frame::rgba(game.world(), &mut whole).unwrap();
+            parts.copy_from_slice(&whole);
+            draw(game, effects, &mut whole);
+            let mut image = Image {
+                pixels: parts.as_chunks_mut().0,
+                width: 320,
+            };
+            for flying in game.flying().iter().flatten() {
+                draw_flying(&mut image, flying);
+            }
+            draw_characters(&mut image, game.characters(), game.world().tick());
+            draw_marks(game, effects, &mut marks);
+            let cells = |p: &[u8]| p.as_chunks::<4>().0.to_vec();
+            for (i, ((want, below), mark)) in cells(&whole)
+                .into_iter()
+                .zip(cells(&parts))
+                .zip(cells(&marks))
+                .enumerate()
+            {
+                let got = over(below, mark);
+                let far = want.iter().zip(got).any(|(a, b)| a.abs_diff(b) > 2);
+                assert!(
+                    !far,
+                    "tick {} cell {i}: {want:?} {got:?}",
+                    game.world().tick()
+                );
+                marked += usize::from(mark[3] != 0);
+            }
+            compared += 1;
+        });
+        assert!(compared > 100 && marked > 1000, "{compared} {marked}");
+    }
+
+    #[test]
+    fn marks_behind_a_figure_do_not_cover_it() {
+        let mut covered = 0;
+        every_attack(|game, effects| {
+            let player = &game.characters()[0];
+            if player.swing.action != Action::Kick || player.health == 0 {
+                return;
+            }
+            let mut marks = vec![0; game.world().cells().len() * 4];
+            draw_marks(game, effects, &mut marks);
+            let (left, top) = cell(player.position);
+            // The kick's box starts beside the body, where the leg reaches.
+            for (x, y, _) in painted(&whole((WIDTH, player.height()), player)) {
+                let i = ((top + y) * 320 + left + x) as usize * 4 + 3;
+                covered += usize::from(marks[i] != 0);
+            }
+        });
+        assert!(covered < 40, "{covered} cells of the player are covered");
+    }
+
+    #[test]
+    fn a_figure_alone_has_the_cells_of_the_whole_picture_and_a_clear_ground() {
+        for (pose, c) in poses().into_iter().chain([("crouched", crouched())]) {
+            let picture = canvas(100, 60, |image| draw_characters(image, &[c], 0));
+            let mut tile = vec![7; (TILE * TILE * 4) as usize];
+            draw_figure(&c, true, 0, &mut tile);
+            let (left, top) = cell(c.position);
+            let mut shown = 0;
+            for (i, pixel) in tile.as_chunks::<4>().0.iter().enumerate() {
+                let (x, y) = (i as i32 % TILE - FOOT.0, i as i32 / TILE - FOOT.1);
+                if pixel[3] == 0 {
+                    assert_eq!(*pixel, [0; 4], "{pose}");
+                    continue;
+                }
+                let at = (top + c.height() + y) * 100 + left + x;
+                assert_eq!(*pixel, picture[at as usize], "{pose} {x} {y}");
+                shown += 1;
+            }
+            assert_eq!(
+                shown,
+                painted(&whole((WIDTH, c.height()), &c)).count(),
+                "{pose}"
+            );
         }
     }
 }

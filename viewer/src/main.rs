@@ -1,12 +1,16 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 mod cli;
+// Macroquad hands out the graphics context only through an unsafe function.
+#[allow(unsafe_code)]
+mod gpu;
 
 use cli::{Options, Tape};
 use game::{
-    Character, Input, items,
+    Character, Game, Input, items,
     record::{Recording, Scene},
 };
+use gpu::{Figures, Gpu, Look};
 use macroquad::input::utils::{register_input_subscriber, repeat_all_miniquad_input};
 use macroquad::miniquad::conf::{LinuxBackend, Platform};
 use macroquad::miniquad::{EventHandler, KeyMods};
@@ -23,14 +27,14 @@ fn main() {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
         println!(
-            "viewer [--seed N] [--scene arena|chamber|stress] [--record FILE | --replay FILE] [--frames N]\nA/D run, Space/W jump or hold for jet, S sink, Q gun, T outfit.\nMouse aim, left button shoot, right button or E blade, F kick.\nController: left stick or D-pad run, right stick aim, A or LT jump and jet, RT shoot, RB or X blade, LB or B kick, Y gun, D-pad up outfit, Start pause, Back reset.\nP pause, . step, R reset, N next seed, Esc quit. B paint, 0-6 material, wheel radius, left drag."
+            "viewer [--seed N] [--scene arena|chamber|stress] [--record FILE | --replay FILE] [--frames N] [--plain]\nA/D run, Space/W jump or hold for jet, S sink, Q gun, T outfit.\nMouse aim, left button shoot, right button or E blade, F kick.\nController: left stick or D-pad run, right stick aim, A or LT jump and jet, RT shoot, RB or X blade, LB or B kick, Y gun, D-pad up outfit, Start pause, Back reset.\nP pause, . step, R reset, N next seed, Esc quit. B paint, 0-6 material, wheel radius, left drag.\n--plain draws flat colours instead of materials and light. The chamber and stress scenes always do."
         );
         return;
     }
     let Some(mut options) = Options::parse(args.iter().map(|arg| arg.to_str().unwrap_or_default()))
     else {
         eprintln!(
-            "Usage: viewer [--seed <u64>] [--scene arena|chamber|stress] [--record FILE | --replay FILE] [--frames <positive integer>]"
+            "Usage: viewer [--seed <u64>] [--scene arena|chamber|stress] [--record FILE | --replay FILE] [--frames <positive integer>] [--plain]"
         );
         std::process::exit(2);
     };
@@ -225,7 +229,10 @@ struct Play {
     /// Input for each tick of an arena benchmark, repeated from its start.
     route: Vec<Input>,
     effects: Effects,
+    particles: viewer::effects::Effects,
     cycle_stress: bool,
+    /// Why the picture is not the usual one, for the header.
+    note: &'static str,
 }
 
 /// The fixed recording with every attack, one input per tick.
@@ -266,6 +273,7 @@ impl Play {
         if reset {
             self.tape.stop(session.game(), "reset");
             self.effects = Effects::default();
+            self.particles = Default::default();
             session.control(if pressed(KeyCode::N) {
                 Control::NextSeed
             } else {
@@ -308,8 +316,10 @@ impl Play {
                 }
             }
             self.effects.before(session.game());
+            self.particles.before(session.game());
             session.step(self.tape.input(input));
             self.effects.after(session.game());
+            self.particles.after(session.game());
             self.tape.after_tick(session.game());
             if self.cycle_stress && session.world().tick() == 120 {
                 *session.world_mut() = scene::stress(session.world().seed());
@@ -322,6 +332,10 @@ impl Play {
 struct Timings {
     cpu: Vec<Duration>,
     intervals: Vec<Duration>,
+    /// Preparing the new look and handing it over, part of `cpu`.
+    drawing: Vec<Duration>,
+    /// Graphics card time of pictures and of stills, in milliseconds.
+    card: [Vec<f64>; 2],
     discarded: u64,
 }
 
@@ -365,7 +379,22 @@ impl Timings {
             samples[(95 * n).div_ceil(100) - 1].as_secs_f64() * 1000.0
         };
         println!("Frames: {frames} ({n} measured)");
-        println!("Ticks + RGBA p95: {:.3} ms", p95(&mut self.cpu));
+        if self.drawing.is_empty() {
+            println!("Ticks + RGBA p95: {:.3} ms", p95(&mut self.cpu));
+        } else {
+            println!("Ticks + drawing p95: {:.3} ms", p95(&mut self.cpu));
+            println!("Drawing p95: {:.3} ms", p95(&mut self.drawing));
+        }
+        for (name, mut ms) in ["Graphics card", "Scene without characters"]
+            .into_iter()
+            .zip(self.card)
+        {
+            if !ms.is_empty() {
+                ms.sort_unstable_by(f64::total_cmp);
+                let at = |percent: usize| ms[(percent * ms.len()).div_ceil(100) - 1];
+                println!("{name} median {:.3} ms, p95 {:.3} ms", at(50), at(95));
+            }
+        }
         println!("Frame interval p95: {:.3} ms", p95(&mut self.intervals));
         println!(
             "Frames >25 ms: {slow}/{n} ({:.3}%)",
@@ -566,19 +595,22 @@ fn equipment(p: &Character) -> Vec<(String, Color)> {
     ]
 }
 
-fn draw(session: &Session, texture: &Texture2D, view: Viewport, brush: &Brush, play: &Play) {
+/// `layers` cover the view, the first at the back.
+fn draw(session: &Session, layers: &[&Texture2D], view: Viewport, brush: &Brush, play: &Play) {
     let world = session.world();
     clear_background(BLACK);
-    draw_texture_ex(
-        texture,
-        view.x,
-        view.y,
-        WHITE,
-        DrawTextureParams {
-            dest_size: Some(vec2(view.width, view.height)),
-            ..Default::default()
-        },
-    );
+    for texture in layers {
+        draw_texture_ex(
+            texture,
+            view.x,
+            view.y,
+            WHITE,
+            DrawTextureParams {
+                dest_size: Some(vec2(view.width, view.height)),
+                ..Default::default()
+            },
+        );
+    }
     let (mx, my) = mouse_position();
     if play.painting
         && let Some((x, y)) = view.cell(world, mx, my)
@@ -623,6 +655,7 @@ fn draw(session: &Session, texture: &Texture2D, view: Viewport, brush: &Brush, p
     }
     status += "   ";
     status += &play.tape.status;
+    status += play.note;
     parts.push((status, WHITE));
     // The whole line scales down together to fit the window.
     let widths: Vec<_> = parts
@@ -649,6 +682,141 @@ fn draw(session: &Session, texture: &Texture2D, view: Viewport, brush: &Brush, p
     }
 }
 
+/// The new look, and the figures that stand in it.
+struct Scenery {
+    gpu: Gpu,
+    figures: Figures,
+}
+
+impl Scenery {
+    fn new(world: &sim::World) -> Self {
+        let gpu = Gpu::new(world).unwrap_or_else(|error| {
+            eprintln!("{error}");
+            std::process::exit(1);
+        });
+        Self {
+            gpu,
+            figures: Figures::new(1),
+        }
+    }
+
+    fn draw(&mut self, game: &Game, play: &Play, view: Viewport) {
+        self.figures.sprites(game);
+        let dpi = macroquad::miniquad::window::dpi_scale();
+        let size = gpu::picture_size(view.width * dpi, view.height * dpi, u32::MAX);
+        self.gpu
+            .draw(game, &self.figures, play.particles.dots(), size);
+    }
+
+    /// Stops if the picture lacks its materials, light or figures, or if the
+    /// still has figures.
+    fn check(&self, game: &Game) {
+        let image = self.gpu.picture().get_texture_data();
+        let light = |v: u8| (f32::from(v) / 255.0).powf(2.2);
+        let pixels: Vec<_> = image.bytes.as_chunks::<4>().0.to_vec();
+        let pixels: Vec<_> = pixels.iter().map(|p| p.map(light)).collect();
+        let picture = Shown {
+            pixels,
+            width: usize::from(image.width),
+        };
+        let (width, pixels) = self.gpu.read_still();
+        let problem = missing(game, &picture, &Shown { pixels, width });
+        assert!(problem.is_none(), "{}", problem.unwrap());
+    }
+}
+
+/// A picture of the whole world in linear light, top row first.
+struct Shown {
+    pixels: Vec<[f32; 4]>,
+    width: usize,
+}
+
+impl Shown {
+    /// Mean colour of a cell.
+    fn cell(&self, world: &sim::World, x: u32, y: u32) -> [f32; 3] {
+        let height = self.pixels.len() / self.width;
+        let span = |i: u32, cells: u32, size: usize| {
+            let edge = |i: u32| i as usize * size / cells as usize;
+            edge(i)..edge(i + 1).max(edge(i) + 1)
+        };
+        let mut sum = [0.0; 3];
+        let mut count = 0.0;
+        for row in span(y, world.height(), height) {
+            for column in span(x, world.width(), self.width) {
+                let pixel = self.pixels[row * self.width + column];
+                (0..3).for_each(|i| sum[i] += pixel[i]);
+                count += 1.0;
+            }
+        }
+        sum.map(|v| v / count)
+    }
+}
+
+/// What is wrong with a picture of the arena and with its still, if anything.
+fn missing(game: &Game, picture: &Shown, still: &Shown) -> Option<String> {
+    let world = game.world();
+    let mean = |shown: &Shown, cells: &[(u32, u32)]| {
+        let mut sum = [0.0; 3];
+        for &(x, y) in cells {
+            let c = shown.cell(world, x, y);
+            (0..3).for_each(|i| sum[i] += c[i] / cells.len() as f32);
+        }
+        sum
+    };
+    let all = |material: Material| -> Vec<_> {
+        let cells = (0..world.height()).flat_map(|y| (0..world.width()).map(move |x| (x, y)));
+        cells
+            .filter(|&(x, y)| world.get(x, y).unwrap().material == material)
+            .collect()
+    };
+    for (name, shown) in [("picture", picture), ("still", still)] {
+        let [r, g, b] = mean(shown, &all(Material::Acid));
+        if g < 0.05 || g < 1.5 * r || g < 2.0 * b {
+            return Some(format!("the {name} has no glowing acid: {r} {g} {b}"));
+        }
+        let [r, _, b] = mean(shown, &all(Material::Coolant));
+        if b < 0.01 || b < 1.5 * r {
+            return Some(format!("the {name} has no blue coolant: {r} {b}"));
+        }
+        for material in [Material::Alloy, Material::Regolith] {
+            let light: Vec<_> = all(material)
+                .into_iter()
+                .map(|(x, y)| shown.cell(world, x, y).iter().sum::<f32>())
+                .collect();
+            let mean = light.iter().sum::<f32>() / light.len() as f32;
+            let vary = light.iter().map(|v| (v - mean).abs()).sum::<f32>() / light.len() as f32;
+            if mean < 0.003 || vary < 0.1 * mean {
+                return Some(format!("the {name} has flat {material:?}: {mean} {vary}"));
+            }
+        }
+    }
+    let side = viewer::sprite::TILE;
+    let mut tile = vec![0; (side * side * 4) as usize];
+    for (i, c) in game.characters().iter().enumerate() {
+        if c.health == 0 {
+            continue;
+        }
+        viewer::sprite::draw_figure(c, i == 0, world.tick(), &mut tile);
+        let (foot, unit) = (viewer::sprite::FOOT, game::CELL);
+        let left = c.position.0.div_euclid(unit) - foot.0;
+        let top = c.position.1.div_euclid(unit) + c.height() - foot.1;
+        let body: Vec<_> = (0..side * side)
+            .filter(|&at| tile[at as usize * 4 + 3] != 0)
+            .map(|at| (left + at % side, top + at / side))
+            .filter(|&(x, y)| x >= 0 && y >= 0)
+            .map(|(x, y)| (x as u32, y as u32))
+            .filter(|&(x, y)| world.get(x, y).is_some())
+            .collect();
+        let [seen, gone] = [picture, still].map(|p| mean(p, &body).into_iter().sum::<f32>());
+        if seen < 0.05 || gone > 0.5 * seen {
+            return Some(format!(
+                "character {i} shines {seen} in the picture and {gone} in the still"
+            ));
+        }
+    }
+    None
+}
+
 async fn run(options: Options, tape: Tape) {
     let mut session = match options.scene {
         Scene::Arena => Session::arena(options.seed),
@@ -672,6 +840,14 @@ async fn run(options: Options, tape: Tape) {
     let events = (!benchmark).then(register_input_subscriber);
     let mut gamepads = (!benchmark).then(Gamepads::new);
     let world = session.world();
+    let size = (world.width(), world.height());
+    let (look, why) = gpu::pick(options.plain, size, gpu::able);
+    if let Some(why) = why {
+        println!("Plain look: this graphics card cannot draw the new one, {why}.");
+        play.note = "   Plain look: old graphics card";
+    }
+    let mut scenery = (look == Look::Full).then(|| Scenery::new(world));
+    let checking = std::env::var_os("VIEWER_CHECK_IMAGE").is_some();
     let mut image = Image::gen_image_color(world.width() as u16, world.height() as u16, BLACK);
     let texture = Texture2D::from_image(&image);
     texture.set_filter(FilterMode::Nearest);
@@ -753,20 +929,54 @@ async fn run(options: Options, tape: Tape) {
             #[cfg(windows)]
             macroquad::miniquad::window::set_cursor_grab(brush.down);
         }
-        rgba(session.world(), &mut image.bytes).expect("image matches scene dimensions");
-        viewer::sprite::draw(session.game(), &play.effects, &mut image.bytes);
+        let measured = options
+            .frames
+            .is_some_and(|limit| limit <= 120 || frame > 120);
+        let drawing = Instant::now();
+        if let Some(scenery) = &mut scenery {
+            let times = scenery.gpu.times();
+            if measured {
+                for (all, ms) in timings.card.iter_mut().zip(times) {
+                    all.extend(ms);
+                }
+            }
+            viewer::sprite::draw_marks(session.game(), &play.effects, &mut image.bytes);
+            scenery.draw(session.game(), &play, view);
+            // As often as player sight will need it.
+            if checking && (frame % 2 == 0 || options.frames == Some(frame)) {
+                scenery.gpu.draw_still();
+            }
+            if measured {
+                timings.drawing.push(drawing.elapsed());
+            }
+        } else {
+            rgba(session.world(), &mut image.bytes).expect("image matches scene dimensions");
+            viewer::sprite::draw(session.game(), &play.effects, &mut image.bytes);
+        }
         let cost = cpu.elapsed();
         texture.update(&image);
-        draw(&session, &texture, view, &brush, &play);
-        if options.frames == Some(frame) && std::env::var_os("VIEWER_CHECK_IMAGE").is_some() {
+        let scene = scenery.as_ref().map(|s| s.gpu.picture());
+        let layers: Vec<_> = scene.into_iter().chain([&texture]).collect();
+        draw(&session, &layers, view, &brush, &play);
+        if options.frames == Some(frame) && checking {
             // Read the actual framebuffer. Bars and status alone cannot pass.
             let screen = get_screen_data();
             let (pixels, _) = screen.bytes.as_chunks::<4>();
-            assert!(
-                pixels.iter().any(|p| p[2] > 200 && p[0] < 40) && pixels.iter().any(|p| p[2] < 50),
-                "blank scene"
-            );
-            if options.scene == Scene::Arena && benchmark && frame == 120 {
+            if let Some(scenery) = &scenery {
+                assert!(
+                    pixels.iter().any(|p| p[1] > 150 && p[2] < 100)
+                        && pixels.iter().any(|p| p[1] < 50),
+                    "blank window"
+                );
+                scenery.check(session.game());
+            } else {
+                assert!(
+                    pixels.iter().any(|p| p[2] > 200 && p[0] < 40)
+                        && pixels.iter().any(|p| p[2] < 50),
+                    "blank scene"
+                );
+            }
+            if scenery.is_none() && options.scene == Scene::Arena && benchmark && frame == 120 {
                 assert!(
                     pixels.iter().any(|p| p[..3] == [255, 45, 175]),
                     "missing player"
@@ -776,12 +986,18 @@ async fn run(options: Options, tape: Tape) {
         }
         next_frame().await;
         let now = Instant::now();
-        elapsed = now - start;
+        let interval = now - start;
         start = now;
+        // A slow machine must check the same moment as a fast one.
+        elapsed = if checking {
+            Duration::from_secs(1) / 60
+        } else {
+            interval
+        };
         if let Some(limit) = options.frames {
-            if limit <= 120 || frame > 120 {
+            if measured {
                 timings.cpu.push(cost);
-                timings.intervals.push(elapsed);
+                timings.intervals.push(interval);
                 timings.discarded += discarded;
             }
             if frame == limit {
@@ -827,6 +1043,57 @@ mod tests {
                 focused: true,
             },
         )
+    }
+
+    /// The arena one pixel per cell, in light that a good picture could have.
+    fn good_picture(game: &Game, figures: bool) -> Shown {
+        let world = game.world();
+        let mut pixels: Vec<_> = (0..world.height())
+            .flat_map(|y| (0..world.width()).map(move |x| (x, y)))
+            .map(|(x, y)| {
+                let grain = 1.0 + ((x + y) % 2) as f32;
+                match world.get(x, y).unwrap().material {
+                    Material::Acid => [0.1, 0.5, 0.0, 1.0],
+                    Material::Coolant => [0.0, 0.02, 0.1, 1.0],
+                    Material::Alloy | Material::Regolith => [0.01 * grain; 4],
+                    _ => [0.0; 4],
+                }
+            })
+            .collect();
+        for c in game.characters().iter().filter(|_| figures) {
+            let (left, top) = (c.position.0 / game::CELL, c.position.1 / game::CELL);
+            for y in top - 8..top + c.height() {
+                for x in left - 8..left + 16 {
+                    pixels[(y * 320 + x) as usize] = [0.5; 4];
+                }
+            }
+        }
+        Shown { pixels, width: 320 }
+    }
+
+    #[test]
+    fn the_picture_check_wants_materials_and_figures_but_none_in_the_still() {
+        let game = Game::arena(42);
+        let [full, still] = [true, false].map(|figures| good_picture(&game, figures));
+        assert_eq!(missing(&game, &full, &still), None);
+        let problem = |picture: &Shown, still: &Shown| missing(&game, picture, still).unwrap();
+        for grey in [0.0, 0.5, 1.0] {
+            let flat = Shown {
+                pixels: vec![[grey; 4]; 640 * 360],
+                width: 640,
+            };
+            assert!(problem(&flat, &still).contains("the picture has no"));
+            assert!(problem(&full, &flat).contains("the still has no"));
+        }
+        assert!(problem(&still, &still).contains("character 0 shines"));
+        assert!(problem(&full, &full).contains("in the still"));
+        let mut smooth = good_picture(&game, true);
+        for (pixel, cell) in smooth.pixels.iter_mut().zip(game.world().cells()) {
+            if cell.material == Material::Alloy {
+                *pixel = [0.01; 4];
+            }
+        }
+        assert!(problem(&smooth, &still).contains("flat Alloy"));
     }
 
     #[test]

@@ -33,6 +33,12 @@ Use the number row or keypad to select a material. The header shows the selected
 
 While painting is on, the mouse buttons do not attack. E and F still do. A controller can move and jump but not attack.
 
+### The two looks
+
+The arena has textured metal, dust, liquids and gas, with glow and soft light. The figures, attacks, bars and header mean the same as before. The new look needs a graphics card that runs OpenGL 3.3 shaders. Without one the viewer prints a line that starts with “Plain look:”, shows a short note in the header and draws flat colours.
+
+`--plain` always draws flat colours. The chamber and the stress scene have no new look. If a shader fails to build, the viewer names it, shows the card's message and exits with code 1. Start it with `--plain` until that is fixed.
+
 ### Aiming
 
 A short white mark near the character points at the aim. The character always faces that side, so running away from the aim shows as running backwards. Aiming straight up or down keeps the current side. The blade and the kick take their direction when you press. They keep it to the end even if you move the aim, and the character turns only afterwards.
@@ -114,7 +120,7 @@ cargo run --release -p viewer --locked -- --scene stress --frames 720
 
 `--frames` disables the brush, takes a positive frame count and exits after reporting timings. Runs longer than 120 frames skip the first 120 samples. Shorter runs and the 120-frame smoke test report all samples. In a bounded stress run the viewer rebuilds the scene every 120 ticks with the same seed. A frame crossing that boundary replays the excess ticks on the fresh scene.
 
-In a bounded arena run the viewer plays attacks.rec and repeats its input if the run is longer. CPU timing covers controls, ticks, any rebuild, sprites and RGBA conversion. It stops before texture upload. Frame intervals include upload, drawing and the wait for the next frame. All p95 values use nearest rank. After the arena run, the viewer separately times paired game steps from that recording and isolated world steps from the same seed, one pair per requested frame with the same warm-up count. It reports p95 of the differences floored at zero. This estimates game overhead and includes timing noise. Once gameplay modifies the grid, the baseline world may also diverge.
+In a bounded arena run the viewer plays attacks.rec and repeats its input if the run is longer. CPU timing covers controls, ticks, any rebuild, sprites and RGBA conversion. It stops before texture upload. In the new look it covers sprites and the calls that draw the picture instead of RGBA conversion. The report then also has the drawing alone and the time the graphics card spent, read a few frames later. Frame intervals include upload, drawing and the wait for the next frame. All p95 values use nearest rank. After the arena run, the viewer separately times paired game steps from that recording and isolated world steps from the same seed, one pair per requested frame with the same warm-up count. It reports p95 of the differences floored at zero. This estimates game overhead and includes timing noise. Once gameplay modifies the grid, the baseline world may also diverge.
 
 ### Attack build timings, 2026-12-22
 

@@ -68,8 +68,21 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y xvfb xauth libgl1 libgl1-mesa-dri libxi6 libxkbcommon0
           cargo +stable build --release -p viewer --locked
-          for scene in Arena Chamber; do
-            timeout 60 xvfb-run -a -s "-screen 0 1280x800x24" ./target/release/viewer --scene "${scene,,}" --frames 120 | tee viewer.log
+          draw() {
+            local scene=$1
+            shift
+            timeout 600 xvfb-run -a -s "-screen 0 1280x800x24" "$@" ./target/release/viewer --scene "${scene,,}" --frames 120 $plain | tee viewer.log
             grep -Fx "$scene visible at frame 120" viewer.log
             grep -Fx 'Frames: 120 (120 measured)' viewer.log
-          done
+          }
+          # The arena in the new look, slow without a graphics card. Its report has
+          # a line for the card.
+          plain= draw Arena
+          grep '^Graphics card median' viewer.log
+          plain=--plain draw Arena
+          if grep '^Graphics card median' viewer.log; then exit 1; fi
+          plain= draw Chamber
+          # A card that refuses the new look's shaders says so and draws the plain
+          # one. Mesa's cache crashes with a forced version.
+          plain= draw Arena env MESA_SHADER_CACHE_DISABLE=true MESA_GL_VERSION_OVERRIDE=2.1 MESA_GLSL_VERSION_OVERRIDE=120
+          grep '^Plain look: this graphics card cannot draw the new one' viewer.log
