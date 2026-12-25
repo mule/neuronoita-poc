@@ -44,15 +44,17 @@ impl Game {
 }
 ```
 
-- **The grid:** 160×90 tiles of 2×2 cells. Light falls as one over distance. Metal and dust block it.
+- **The grid:** 160×90 tiles of 2×2 cells. Light falls as one over distance. Metal and dust block it: a metal wall one cell thick lets 4% through, a floor of three cells less than a thousandth (E4.9).
 - **Light bar:** the light on a body, averaged, as 0 to 255. Below 50 is "hidden", above 130 is "lit".
 - **Turns:** at most one fixed lamp is worked out per tick. Whose turn it is belongs to the state and the digest.
 - **Not in the rules:** bounced light and figure shadows. A shadow shaped by an animation would make hiding depend on a leg moving.
-- **Rooms lit by bounce:** if a room looks lit but the rules call it dark, it gets a small fixed amount of light in the rules.
+- **Rooms lit by bounce:** if a room looks lit but the rules call it dark, it gets a small fixed amount of light in the rules. The arena has one such place, below the red ledge above the NEURO sign (E4.9). A light over the whole arena was tried and dropped: it lifted dark corners with a weak lamp nearby above "hidden".
 - **Picture-only lights:** city windows, rain glints and glowing eyes stay in the viewer, and must be too weak to make a hidden place look lit.
 - **Swinging lamps** hang still in Epic 4. In the light test only the picture swung them. A lamp that swings must swing in the rules, which would re-cast its light every tick.
 
 **Agreement check.** The viewer compares the finished picture with the rules' grid, tile by tile. No tile may be "lit" in one and "hidden" in the other. The darkness test met this, with 3–9% of open tiles one band off, but it had **no bounced light**. This is the main unknown when the two are joined. The check runs with player sight off, because that darkens whatever is not in view.
+
+**Exception at the edge of a torch beam (E4.9).** A tile that the side of a torch beam crosses, or that lies right beside such a tile, may be lit in one and hidden in the other if an open tile directly beside it has the picture's band in the rules, and if no more than three such tiles touch. Everywhere else, and always without a torch, the check stays strict.
 
 ### Input and recording
 

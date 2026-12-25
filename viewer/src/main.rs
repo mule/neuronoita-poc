@@ -10,7 +10,7 @@ use game::{
     Character, Game, Hand, Input, items,
     record::{Recording, Scene},
 };
-use gpu::{Figures, Gpu, Look, SLOTS, Slot};
+use gpu::{Agreement, Contrast, Figures, Gpu, Look, Quality, SLOTS, Slot, agree};
 use macroquad::input::utils::{register_input_subscriber, repeat_all_miniquad_input};
 use macroquad::miniquad::conf::{LinuxBackend, Platform};
 use macroquad::miniquad::{EventHandler, KeyMods};
@@ -19,6 +19,7 @@ use sim::{Material, scene};
 use std::time::{Duration, Instant};
 use viewer::atlas::{self, Atlas};
 use viewer::brush::paint;
+use viewer::effects::Dot;
 use viewer::frame::{Viewport, rgba};
 use viewer::input::{Aimer, Controls, PadAxis, PadButton, PadEvent, PadFrame, Pads, STAY_LOW};
 use viewer::runner::{self, Runner};
@@ -97,6 +98,7 @@ impl EventHandler for Focus {
             'f' => KeyCode::F,
             'x' => KeyCode::X,
             'c' => KeyCode::C,
+            'm' => KeyCode::M,
             _ => return,
         });
     }
@@ -255,6 +257,8 @@ struct Play {
     /// The baked figures. None in the plain look.
     runner: Option<Runner>,
     cycle_stress: bool,
+    /// Of the picture, for the header.
+    contrast: Contrast,
     /// Why the picture is not the usual one, for the header.
     note: &'static str,
 }
@@ -696,6 +700,9 @@ fn draw(session: &Session, layers: &[&Texture2D], view: Viewport, brush: &Brush,
     if session.game().characters().first().is_some_and(|p| p.torch) {
         status += "   Torch";
     }
+    if play.contrast != Contrast::default() {
+        status += &format!("   {:?} shadows", play.contrast);
+    }
     if play.painting {
         status += &format!(
             "   {}   Radius {}",
@@ -768,9 +775,8 @@ impl Scenery {
         }
     }
 
-    fn draw(&mut self, game: &Game, play: &Play, view: Viewport) {
+    fn draw(&mut self, game: &Game, runner: &Runner, dots: &[Dot], view: Viewport) {
         self.figures.clear();
-        let runner = play.runner.as_ref().expect("the new look has figures");
         for (i, c) in game.characters().iter().enumerate().take(SLOTS) {
             let slot = Slot {
                 at: runner.corner(i, c),
@@ -783,8 +789,7 @@ impl Scenery {
         }
         let dpi = macroquad::miniquad::window::dpi_scale();
         let size = gpu::picture_size(view.width * dpi, view.height * dpi, u32::MAX);
-        self.gpu
-            .draw(game, &mut self.figures, play.particles.dots(), size);
+        self.gpu.draw(game, &mut self.figures, dots, size);
     }
 
     /// Stops if the picture lacks its materials, light or figures, or if the
@@ -801,6 +806,67 @@ impl Scenery {
         let (width, pixels) = self.gpu.read_still();
         let problem = missing(game, runner, &picture, &Shown { pixels, width });
         assert!(problem.is_none(), "{}", problem.unwrap());
+    }
+
+    /// Play a moment and draw it until its bounces have settled.
+    fn stage(&mut self, runner: &mut Runner, game: &mut Game, inputs: &[Input]) {
+        self.gpu.forget();
+        runner.restart();
+        for &input in inputs {
+            game.step(input);
+            runner.tick(game);
+        }
+        runner.compose(game, |i| is_dummy(game, i));
+        self.settle(game, runner);
+    }
+
+    /// Each picture adds a bounce.
+    fn settle(&mut self, game: &Game, runner: &Runner) {
+        let view = Viewport::fit(game.world(), 320.0, 180.0);
+        (0..10).for_each(|_| self.draw(game, runner, &[], view));
+    }
+
+    /// Compare the picture's light with the rules' in every contrast and print
+    /// the numbers. Player sight has no part in it. Returns the moments in which
+    /// a place looks lit and is hidden, or the other way round.
+    fn disagreements(
+        &mut self,
+        runner: &mut Runner,
+        moments: impl IntoIterator<Item = agree::Moment>,
+    ) -> Vec<String> {
+        let usual = self.gpu.contrast;
+        let mut wrong = vec![];
+        for (name, inputs, mut game) in moments {
+            self.stage(runner, &mut game, &inputs);
+            for contrast in Contrast::ALL {
+                self.gpu.contrast = contrast;
+                self.settle(&game, runner);
+                let agreement = Agreement::new(&game, &self.gpu.read_light(false));
+                let line = format!("{name}, {contrast:?}: {}", agreement.summary());
+                println!("{line}");
+                if !agreement.holds() {
+                    wrong.push(line);
+                }
+            }
+        }
+        self.gpu.contrast = usual;
+        wrong
+    }
+
+    /// The largest difference between the stills of two moments that differ
+    /// only in their characters, as light and as a picture.
+    fn traces(&mut self, runner: &mut Runner) -> [f32; 2] {
+        let [quiet, busy] = agree::quiet_and_busy().map(|(_, inputs, mut game)| {
+            self.stage(runner, &mut game, &inputs);
+            (0..10).for_each(|_| self.gpu.draw_still());
+            let picture = self.gpu.read_still().1.into_flattened();
+            (game, self.gpu.read_light(true), picture)
+        });
+        assert!(quiet.0.world().cells() == busy.0.world().cells());
+        [(quiet.1, busy.1), (quiet.2, busy.2)].map(|(a, b)| {
+            let apart = a.iter().zip(&b).map(|(a, b)| (a - b).abs());
+            apart.fold(0.0, f32::max)
+        })
     }
 }
 
@@ -922,6 +988,23 @@ async fn run(options: Options, tape: Tape) {
     }
     let mut scenery = (look == Look::Full).then(|| Scenery::new(world, options.frames.is_some()));
     play.runner = scenery.is_some().then(|| Runner::new(baked()));
+    if let Some(scenery) = &mut scenery
+        && let Ok(name) = std::env::var("VIEWER_QUALITY")
+    {
+        scenery.gpu.quality = Quality::named(&name).unwrap_or_else(|| {
+            eprintln!("VIEWER_QUALITY is low, mid or high, not {name}");
+            std::process::exit(2);
+        });
+    }
+    if std::env::var_os("VIEWER_CHECK_LIGHT").is_some() {
+        let (Some(scenery), Some(runner)) = (&mut scenery, &mut play.runner) else {
+            panic!("only the new look has light to check");
+        };
+        let moments = agree::moments().into_iter().chain(agree::poses());
+        let wrong = scenery.disagreements(runner, moments);
+        println!("The picture and the rules disagree {} times", wrong.len());
+        return;
+    }
     let checking = std::env::var_os("VIEWER_CHECK_IMAGE").is_some();
     let mut image = Image::gen_image_color(world.width() as u16, world.height() as u16, BLACK);
     let texture = Texture2D::from_image(&image);
@@ -970,6 +1053,12 @@ async fn run(options: Options, tape: Tape) {
                     || key == KeyCode::P && pad.pause
                     || key == KeyCode::R && pad.restart)
         };
+        if let Some(scenery) = &mut scenery
+            && pressed(KeyCode::M)
+        {
+            scenery.gpu.contrast = scenery.gpu.contrast.next();
+            play.contrast = scenery.gpu.contrast;
+        }
         let toggle = interactive && pressed(KeyCode::B);
         let mouse = interactive && play.mouse_attacks(&mut brush, toggle);
         let swap = if focus.turned(units, mouse && focused) {
@@ -1023,8 +1112,8 @@ async fn run(options: Options, tape: Tape) {
                 let game = session.game();
                 runner.compose(game, |i| is_dummy(game, i));
                 viewer::sprite::draw_marks(game, &play.effects, runner, &mut image.bytes);
+                scenery.draw(game, runner, play.particles.dots(), view);
             }
-            scenery.draw(session.game(), &play, view);
             // As often as player sight will need it.
             if checking && (frame % 2 == 0 || options.frames == Some(frame)) {
                 scenery.gpu.draw_still();
@@ -1046,14 +1135,19 @@ async fn run(options: Options, tape: Tape) {
             // Read the actual framebuffer. Bars and status alone cannot pass.
             let screen = get_screen_data();
             let (pixels, _) = screen.bytes.as_chunks::<4>();
-            if let Some(scenery) = &scenery {
+            if let Some(scenery) = &mut scenery {
                 assert!(
                     pixels.iter().any(|p| p[1] > 150 && p[2] < 100)
                         && pixels.iter().any(|p| p[1] < 50),
                     "blank window"
                 );
-                if let Some(runner) = &play.runner {
+                if let Some(runner) = &mut play.runner {
                     scenery.check(session.game(), runner);
+                    let wrong = scenery.disagreements(runner, agree::moments());
+                    assert!(wrong.is_empty(), "looks lit and is hidden: {wrong:#?}");
+                    let traces = scenery.traces(runner);
+                    println!("Traces of characters in the still: {traces:?}");
+                    assert!(traces.iter().all(|t| *t < 0.001), "{traces:?}");
                 }
             } else {
                 assert!(

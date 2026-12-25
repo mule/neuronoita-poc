@@ -407,9 +407,13 @@ fn material(world: &World, x: i32, y: i32) -> Option<Material> {
 
 /// Light passing one cell of each material, of 256, for a tile's width of
 /// travel through a quarter of it. From the picture's absorption per pixel.
+///
+/// Metal blocks. A sheet of one cell fills half of its tiles, so 4% of the
+/// light passes it, and less than a thousandth passes three cells. No ray of
+/// the picture passes either.
 fn pass(m: Material) -> u64 {
     match m {
-        Alloy => 182,
+        Alloy => 48,
         Regolith => 190,
         Coolant => 253,
         Acid => 248,
@@ -840,6 +844,45 @@ mod tests {
                 shut.light_at(402, 262) < open.light_at(402, 262) / 8,
                 "wall"
             );
+        }
+    }
+
+    /// The arena has walls of one cell and floors of three. Both must look and
+    /// be dark behind, wherever they lie on the grid of tiles.
+    #[test]
+    fn thin_metal_blocks_and_a_fresh_hole_lets_light_through() {
+        let scene = || room(vec![lamp(0, 322, 182)]);
+        let open = Game::from_scene(scene());
+        for at in [180, 181] {
+            for (thick, most) in [(1, 25), (3, 1000)] {
+                let mut wall = scene();
+                fill(&mut wall.world, [at, 0, at + thick, 170], Alloy);
+                let mut floor = scene();
+                let row = at - 70;
+                fill(&mut floor.world, [0, row, 320, row + thick], Alloy);
+                // Straight behind it, and at a slant.
+                for (scene, places) in [
+                    (wall, [(402, 182), (402, 262)]),
+                    (floor, [(322, 262), (402, 262)]),
+                ] {
+                    let mut game = Game::from_scene(scene);
+                    for (x, y) in places {
+                        let (got, all) = (game.light_at(x, y), open.light_at(x, y));
+                        assert!(got < all / most, "{thick} at {at}: {got} of {all}");
+                    }
+                    // A cut through the side that faces the lamp.
+                    let (x, y) = places[0];
+                    let hole = if x == 322 {
+                        [156, row, 166, row + thick]
+                    } else {
+                        [at, 86, at + thick, 96]
+                    };
+                    fill(game.world_mut(), hole, Empty);
+                    idle(&mut game, 1);
+                    let (got, all) = (game.light_at(x, y), open.light_at(x, y));
+                    assert!(got > all * 9 / 10, "hole {thick} at {at}: {got} of {all}");
+                }
+            }
         }
     }
 
@@ -1389,6 +1432,6 @@ mod tests {
                 }
             });
         }
-        assert_eq!(format!("{hash:016x}"), "5f3dc67a6026192b");
+        assert_eq!(format!("{hash:016x}"), "9eac515a482bc417");
     }
 }

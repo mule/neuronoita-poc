@@ -1,6 +1,7 @@
 //! What the renderer needs to know about one moment of the game, without
 //! touching the graphics card.
-use game::{CELL, Game, Lamp, MAX_CHARACTERS, light};
+use super::lamps::{Choice, Small};
+use game::{CELL, Game, Lamp, MAX_CHARACTERS};
 use sim::Material;
 use viewer::{
     art::{self, hash},
@@ -62,6 +63,8 @@ pub struct Figures {
     pub slots: [Slot; SLOTS],
     /// Colours and then surfaces, one slot after the other.
     pixels: Vec<u8>,
+    /// What each figure covers of its tile, in art pixels.
+    areas: [[f32; 4]; SLOTS],
     versions: [u32; SLOTS],
     changed: [bool; SLOTS],
 }
@@ -72,6 +75,7 @@ impl Figures {
             scale,
             slots: [Slot::default(); SLOTS],
             pixels: vec![0; TILE * SLOTS * TILE * 2 * 4 * scale * scale],
+            areas: [[0.0; 4]; SLOTS],
             versions: [0; SLOTS],
             changed: [true; SLOTS],
         }
@@ -95,6 +99,25 @@ impl Figures {
         first.copy_from_slice(colour);
         second.copy_from_slice(surface);
         self.changed[i] = true;
+        self.areas[i] = covered(colour, TILE * self.scale).map(|v| v as f32 / self.scale as f32);
+    }
+
+    /// Each slot and the box around its figure, in art pixels of the picture.
+    /// Shadows look for a figure only there.
+    pub fn shades(&self) -> impl Iterator<Item = (&Slot, [f32; 4])> {
+        self.slots.iter().zip(&self.areas).map(|(slot, area)| {
+            let (x, y) = slot.at;
+            let [left, top, right, bottom] = *area;
+            (
+                slot,
+                [
+                    x + left - 1.0,
+                    y + top - 1.0,
+                    x + right + 1.0,
+                    y + bottom + 1.0,
+                ],
+            )
+        })
     }
 
     /// Visit the slots that changed since the last visit, or all, with their
@@ -112,6 +135,26 @@ impl Figures {
     pub fn clear(&mut self) {
         self.slots = [Slot::default(); SLOTS];
     }
+}
+
+/// The box around everything that is not clear, or nothing at all.
+fn covered(colour: &[u8], side: usize) -> [usize; 4] {
+    let mut area = [side, side, 0, 0];
+    for (y, row) in colour.chunks_exact(4 * side).enumerate() {
+        let solid = |p: &[u8; 4]| p[3] > 127;
+        let row = row.as_chunks::<4>().0;
+        let (Some(first), Some(last)) = (row.iter().position(solid), row.iter().rposition(solid))
+        else {
+            continue;
+        };
+        area = [
+            area[0].min(first),
+            area[1].min(y),
+            area[2].max(last + 1),
+            y + 1,
+        ];
+    }
+    if area[2] == 0 { [0; 4] } else { area }
 }
 
 /// A tone for each cell, in layers like sand. The game's cells have none.
@@ -170,11 +213,11 @@ pub fn contacts(lamps: &[Lamp]) -> Vec<[u8; 4]> {
     picture
 }
 
-/// What shines and moves. Jets, gun flashes and the light that spills from a
-/// torch come from the game's list, each as strong as in the rules. A torch's
-/// beam waits for sharp shadows (E4.9). A bolt's light is not in the rules. It
-/// is only for the picture.
-pub fn action(game: &Game, dots: &mut Vec<Dot>) {
+/// What shines and moves. Jets, gun flashes and torches come from the game's
+/// list, each as strong as in the rules. Here is only the part of their light
+/// that throws no sharp shadows. A bolt's light is not in the rules. It is only
+/// for the picture.
+pub fn action(game: &Game, small: &[Small], choice: &Choice, dots: &mut Vec<Dot>) {
     let mut add = |kind, at, half, colour: [f32; 3], strength: f32| {
         let [r, g, b] = colour.map(|c| c * strength);
         dots.push(Dot {
@@ -192,18 +235,28 @@ pub fn action(game: &Game, dots: &mut Vec<Dot>) {
         add(Kind::Glow, at, 7.0, colour, 1.6);
         add(Kind::Light, at, 5.0, colour, 0.3);
     }
-    for light in game.lights().iter().filter(|l| l.cone.is_none()) {
-        let at = (light.at.0 as f32, light.at.1 as f32);
-        let colour = square(light.colour);
-        // Spread over a dot that fades outwards, a third of a full circle.
-        let half = 5.0;
-        let area = std::f32::consts::PI * half * half / 3.0;
-        let pixel = light::power(light.colour, 1000, 100).max(1) as f32 / 1000.0;
-        let strength = light.power as f32 / pixel / area;
-        add(Kind::Light, at, half, colour, strength);
+    for light in small.iter().filter(|l| !l.is_fixed()) {
+        let colour = light.light.map(|c| c * light.spill);
+        let soft = 1.0 - choice.share(light.key);
+        if soft > 0.0 {
+            // Spread over a dot that fades outwards, a third of a full circle.
+            // Seen from one pixel away, its light comes from all around.
+            let half = 5.0;
+            let area = std::f32::consts::PI * half * half / 3.0;
+            let strength = soft * std::f32::consts::TAU / area;
+            add(Kind::Light, light.at, half, colour, strength);
+        }
         // A faint haze around it. The sprites have the flames and flashes.
-        let seen = (light.power as f32 / (12 * light::UNIT) as f32).min(1.0);
-        add(Kind::Glow, at, 14.0, colour, 0.25 * seen.sqrt());
+        let power = super::lamps::grey(colour);
+        let seen = (power / 12.0).min(1.0);
+        let tint = colour.map(|c| c / power.max(1e-6));
+        add(
+            Kind::Glow,
+            light.at,
+            14.0,
+            tint,
+            0.25 * seen.sqrt() * light.glow(),
+        );
     }
 }
 
@@ -235,8 +288,8 @@ pub fn room(dots: &[Dot], most: usize) -> [usize; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gpu::shaders;
-    use game::{Character, Input, Loadout, scene::Description};
+    use crate::gpu::{lamps::small, shaders};
+    use game::{Character, Input, Loadout, light, scene::Description};
     use sim::World;
 
     fn game(count: i32) -> Game {
@@ -321,6 +374,30 @@ mod tests {
     }
 
     #[test]
+    fn shadows_look_for_a_figure_only_where_it_is() {
+        let side = 2 * TILE;
+        let mut tile = vec![0; side * side * 4];
+        assert_eq!(covered(&tile, side), [0; 4]);
+        for (x, y) in [(20, 30), (41, 50), (24, 99)] {
+            tile[(y * side + x) * 4 + 3] = 255;
+        }
+        assert_eq!(covered(&tile, side), [20, 30, 42, 100]);
+        let mut figures = Figures::new(2);
+        let slot = Slot {
+            at: (100.0, 200.0),
+            shown: true,
+            hurt: false,
+        };
+        figures.set(1, slot, 1, &tile, &tile);
+        // One art pixel more on each side, for the soft edge.
+        let (_, area) = figures.shades().nth(1).unwrap();
+        assert_eq!(area, [109.0, 214.0, 122.0, 251.0]);
+        // The box follows the picture that the card has, not a newer one.
+        figures.set(1, slot, 1, &vec![255; tile.len()], &tile);
+        assert_eq!(figures.shades().nth(1).unwrap().1, area);
+    }
+
+    #[test]
     fn cells_keep_their_place_and_flying_ones_fill_only_gaps() {
         let mut game = Game::arena(42);
         let tones = tones();
@@ -346,7 +423,8 @@ mod tests {
     fn shone(game: &mut Game, held: u16) -> Vec<Dot> {
         game.step(Input { held, aim: (30, 0) });
         let mut dots = vec![];
-        action(game, &mut dots);
+        // Without a choice nothing is sharp, so all of the light is soft.
+        action(game, &small(game), &Choice::default(), &mut dots);
         dots
     }
 
@@ -465,13 +543,15 @@ mod tests {
             let mut dots = of(&shone(&mut game, held), Kind::Light);
             // The bolts come first, and are not in the rules.
             dots.drain(..game.bolts().iter().flatten().count());
-            // The beam waits for sharp shadows (E4.9).
+            // A beam always has sharp shadows, so it is not among them.
             let round = game.lights().iter().filter(|l| l.cone.is_none());
             let round: Vec<_> = round.collect();
             assert_eq!(dots.len(), round.len());
             most = most.max(round.len());
             for (dot, light) in dots.iter().zip(round) {
-                assert_eq!(dot.at, (light.at.0 as f32, light.at.1 as f32));
+                // A flash starts from the middle of its tile.
+                let off = |a: f32, b: i32| (a - b as f32).abs();
+                assert!(off(dot.at.0, light.at.0) <= 2.0 && off(dot.at.1, light.at.1) <= 2.0);
                 // The fall-off of the shader's DOT over all pixels.
                 let mut sum = 0.0;
                 for (x, y) in (-9..9).flat_map(|y| (-9..9).map(move |x| (x, y))) {
@@ -483,7 +563,8 @@ mod tests {
                 let [red, green, blue] = light.colour.map(|c| f32::from(c) / 255.0);
                 assert!((r / g - red / green).abs() < 0.01 && (b / g - blue / green).abs() < 0.01);
                 let one = game::light::power(light.colour, 1000, 100) as f32 / 1000.0;
-                let power = (r / red).powi(2) * one;
+                // `power` counts on tubes that flicker. These do not.
+                let power = (r / red).powi(2) * one / 0.94;
                 assert!(
                     (power / light.power as f32 - 1.0).abs() < 0.05,
                     "{light:?} {power}"
