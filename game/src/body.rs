@@ -1,5 +1,5 @@
 use crate::{
-    Action, CELL, Character, GRAVITY, HEIGHT, Input, WIDTH,
+    Action, CELL, Character, GRAVITY, HEIGHT, Input, LOW, WIDTH,
     items::{ARMOUR, OUTFITS},
 };
 use sim::{
@@ -23,15 +23,18 @@ const GROUND_RECHARGE: u16 = 8;
 const AIR_RECHARGE: u16 = 1;
 /// Two loose grains carry the body and one does not.
 const DUST_SUPPORT: usize = 2;
-/// Liquid controls the body once it fills one third of it.
+/// A crouching body moves at this percentage of its running speed.
+const LOW_RUN: i32 = 40;
+/// Liquid controls the body once it fills one third of a standing one. The same
+/// four rows count for a crouching body, or it would stand up and duck in turns.
 const SWIM_CELLS: i32 = WIDTH * HEIGHT / 3;
 
 fn material(w: &World, x: i32, y: i32) -> Material {
     w.get(x as u32, y as u32).map_or(Alloy, |c| c.material)
 }
 
-fn blocked(w: &World, x: i32, y: i32) -> bool {
-    (y..y + HEIGHT).any(|j| (x..x + WIDTH).any(|i| material(w, i, j) == Alloy))
+fn blocked(w: &World, x: i32, y: i32, h: i32) -> bool {
+    (y..y + h).any(|j| (x..x + WIDTH).any(|i| material(w, i, j) == Alloy))
 }
 
 fn dust(w: &World, x: i32, row: i32) -> bool {
@@ -41,12 +44,12 @@ fn dust(w: &World, x: i32, row: i32) -> bool {
         >= DUST_SUPPORT
 }
 
-fn supported(w: &World, x: i32, y: i32) -> bool {
-    (x..x + WIDTH).any(|i| material(w, i, y + HEIGHT) == Alloy) || dust(w, x, y + HEIGHT)
+fn supported(w: &World, x: i32, feet: i32) -> bool {
+    (x..x + WIDTH).any(|i| material(w, i, feet) == Alloy) || dust(w, x, feet)
 }
 
-fn liquid(w: &World, x: i32, y: i32) -> i32 {
-    (y..y + HEIGHT)
+fn liquid(w: &World, x: i32, y: i32, h: i32) -> i32 {
+    (y..y + h)
         .map(|j| {
             (x..x + WIDTH)
                 .filter(|&i| matches!(material(w, i, j), Acid | Coolant))
@@ -56,14 +59,14 @@ fn liquid(w: &World, x: i32, y: i32) -> i32 {
 }
 
 // Only search after a paint overlap. Minimise squared distance, then row, then column.
-fn escape(w: &World, x: i32, y: i32) -> Option<(i32, i32)> {
+fn escape(w: &World, x: i32, y: i32, h: i32) -> Option<(i32, i32)> {
     let range = -ESCAPE_RADIUS..=ESCAPE_RADIUS;
     let mut best = ESCAPE_RADIUS * ESCAPE_RADIUS + 1;
     let mut spot = None;
     for dy in range.clone() {
         for dx in range.clone() {
             let d = dx * dx + dy * dy;
-            if d < best && !blocked(w, x + dx, y + dy) {
+            if d < best && !blocked(w, x + dx, y + dy, h) {
                 spot = Some((x + dx, y + dy));
                 best = d;
             }
@@ -73,14 +76,14 @@ fn escape(w: &World, x: i32, y: i32) -> Option<(i32, i32)> {
 }
 
 // Test headroom over the old footprint before moving across a riser.
-fn traverse(w: &World, x: i32, y: i32, dir: i32, walking: bool) -> Option<i32> {
+fn traverse(w: &World, x: i32, y: i32, h: i32, dir: i32, walking: bool) -> Option<i32> {
     let next = x + dir;
     for rise in 0..=if walking { STEP_HEIGHT } else { 0 } {
         let top = y - rise;
         if rise > 0 && (x..x + WIDTH).any(|i| material(w, i, top) == Alloy) {
             break;
         }
-        if !(blocked(w, next, top) || walking && dust(w, next, top + HEIGHT - 1)) {
+        if !(blocked(w, next, top, h) || walking && dust(w, next, top + h - 1)) {
             return Some(top);
         }
     }
@@ -97,15 +100,16 @@ fn horizontal(w: &World, c: &mut Character, walking: bool, buried: bool) {
     if target % CELL == 0 {
         target += dir;
     }
+    let h = c.height();
     let goal = target.div_euclid(CELL);
     let mut x = c.position.0 / CELL;
     // Also probe the column after the goal, so pushing on a wall gives no speed.
     loop {
         let y = c.position.1 / CELL;
-        let mut step = traverse(w, x, y, dir, walking && supported(w, x, y));
+        let mut step = traverse(w, x, y, h, dir, walking && supported(w, x, y + h));
         // Shallow dust is a step. A deeply buried body wades through instead.
         if step.is_none() && buried {
-            step = traverse(w, x, y, dir, false);
+            step = traverse(w, x, y, h, dir, false);
         }
         let Some(top) = step else {
             // Stopped in column x. The end of step centres it.
@@ -128,10 +132,11 @@ fn vertical(w: &World, c: &mut Character) {
     let x = c.position.0 / CELL;
     let target = c.position.1 + c.velocity.1;
     let dir = c.velocity.1.signum();
+    let h = c.height();
     let mut y = c.position.1 / CELL;
     while y != target.div_euclid(CELL) {
         let hit = if dir > 0 {
-            supported(w, x, y)
+            supported(w, x, y + h)
         } else {
             (x..x + WIDTH).any(|i| material(w, i, y - 1) == Alloy)
         };
@@ -153,6 +158,25 @@ fn launch(c: &mut Character) {
     c.movement.grounded = false;
 }
 
+/// Crouch or stand up with the feet where they are. Down is held on land. A
+/// jump stands up first, also one pressed just before landing. Only metal
+/// overhead keeps a body low, and [`accelerate`] refuses it the jump and jet.
+fn posture(w: &World, c: &mut Character, ground: bool, swimming: bool) {
+    let tall = HEIGHT - LOW;
+    let jump = c.input.held & Input::JUMP != 0 || c.movement.early_jump > 0;
+    let wants = c.input.held & Input::DOWN != 0 && !swimming && !jump;
+    if c.movement.low {
+        let (x, y) = (c.position.0.div_euclid(CELL), c.position.1.div_euclid(CELL));
+        if !wants && !blocked(w, x, y - tall, tall) {
+            c.movement.low = false;
+            c.position.1 -= tall * CELL;
+        }
+    } else if wants && ground {
+        c.movement.low = true;
+        c.position.1 += tall * CELL;
+    }
+}
+
 fn accelerate(c: &mut Character, ground: bool, swimming: bool) {
     let outfit = &OUTFITS[c.loadout.outfit as usize];
     let armour = &ARMOUR[c.loadout.armour as usize];
@@ -164,6 +188,11 @@ fn accelerate(c: &mut Character, ground: bool, swimming: bool) {
         c.facing_right = c.input.aim.0 > 0;
     }
     let speed = outfit.run * i32::from(armour.run_percent) / 100;
+    let speed = if c.movement.low {
+        speed * LOW_RUN / 100
+    } else {
+        speed
+    };
     let accel = if ground {
         outfit.ground_accel
     } else {
@@ -175,7 +204,9 @@ fn accelerate(c: &mut Character, ground: bool, swimming: bool) {
         c.velocity.0 = c.velocity.0.clamp(-SWIM_LIMIT, SWIM_LIMIT);
     }
 
-    let pressed = c.pressed & Input::JUMP != 0;
+    // Holding jump stands up, so a body that is still low has no room for one.
+    let jump = held & Input::JUMP != 0 && !c.movement.low;
+    let pressed = jump && c.pressed & Input::JUMP != 0;
     if ground {
         c.movement.late_jump = JUMP_WINDOW;
     }
@@ -186,7 +217,7 @@ fn accelerate(c: &mut Character, ground: bool, swimming: bool) {
         c.movement.jump_held = JET_HOLD;
         c.movement.early_jump = JUMP_WINDOW;
     } else {
-        c.movement.jump_held = if held & Input::JUMP != 0 {
+        c.movement.jump_held = if jump {
             c.movement.jump_held.saturating_add(1)
         } else {
             0
@@ -218,8 +249,9 @@ fn accelerate(c: &mut Character, ground: bool, swimming: bool) {
 /// Advance one living body against the grid before the material simulation.
 pub fn step(w: &World, c: &mut Character) {
     let (mut x, mut y) = (c.position.0.div_euclid(CELL), c.position.1.div_euclid(CELL));
-    if blocked(w, x, y) {
-        let Some(spot) = escape(w, x, y) else {
+    let mut h = c.height();
+    if blocked(w, x, y, h) {
+        let Some(spot) = escape(w, x, y, h) else {
             *c = Character::new(c.spawn, c.loadout);
             return;
         };
@@ -231,17 +263,23 @@ pub fn step(w: &World, c: &mut Character) {
     if c.position.0 % CELL == 0 {
         c.position.0 += MIDDLE;
     }
-    let wet = liquid(w, x, y);
+    let mut wet = liquid(w, x, y, h);
+    let ground = c.velocity.1 >= 0 && supported(w, x, y + h);
+    posture(w, c, ground, wet >= SWIM_CELLS);
+    if c.height() != h {
+        h = c.height();
+        y = c.position.1.div_euclid(CELL);
+        wet = liquid(w, x, y, h);
+    }
     let swimming = wet >= SWIM_CELLS;
-    let ground = c.velocity.1 >= 0 && supported(w, x, y);
     accelerate(c, ground, swimming);
     let airborne = !c.movement.grounded;
 
     // Dust passes through the torso. Lift at most one row when it reaches the soles.
-    let buried = dust(w, x, y + HEIGHT - 1) && c.velocity.1 >= 0;
+    let buried = dust(w, x, y + h - 1) && c.velocity.1 >= 0;
     if buried {
         c.velocity.1 = 0;
-        if !blocked(w, x, y - 1) {
+        if !blocked(w, x, y - 1, h) {
             c.position.1 = (y - 1) * CELL;
         }
     }
@@ -250,14 +288,14 @@ pub fn step(w: &World, c: &mut Character) {
     vertical(w, c);
     x = c.position.0 / CELL;
     y = c.position.1 / CELL;
-    let now = liquid(w, x, y);
+    let now = liquid(w, x, y, h);
     c.movement.landing_speed = if wet == 0 && now > 0 { impact } else { 0 };
     c.movement.submerged = now >= SWIM_CELLS;
     if c.movement.submerged {
         c.velocity.1 = c.velocity.1.min(SWIM_LIMIT);
         c.velocity.0 = c.velocity.0.clamp(-SWIM_LIMIT, SWIM_LIMIT);
     }
-    c.movement.grounded = c.velocity.1 >= 0 && supported(w, x, y);
+    c.movement.grounded = c.velocity.1 >= 0 && supported(w, x, y + h);
     if c.movement.grounded {
         c.position.1 = y * CELL;
         c.velocity.1 = 0;
@@ -713,8 +751,8 @@ mod tests {
 
     #[test]
     fn every_scene_mirrors_exactly() {
-        let mut seen = [false; 5];
-        for scene in 0..6 {
+        let mut seen = [false; 6];
+        for scene in 0..7 {
             let sand = matches!(scene, 2 | 3);
             for seed in 0..if sand { 6 } else { 24_u32 } {
                 let mut w = World::new(90, 70, 42).unwrap();
@@ -735,17 +773,24 @@ mod tests {
                         fill(&mut w, 38, 0, 1, 70, Alloy);
                         fill(&mut w, 47, 20, 1, 50, Alloy);
                     }
+                    // A ceiling that only a crouching body fits under.
+                    6 => fill(&mut w, 20, 50, 50, 11, Alloy),
                     _ => {}
                 }
                 let start = [40, 0, 84][seed as usize % 3];
                 let mut c = actor(start, if seed % 2 == 0 { 58 } else { 30 });
-                if scene == 1 && seed % 3 == 0 || scene == 2 {
+                if matches!(scene, 1 | 6) && seed % 3 == 0 || scene == 2 {
                     c = actor(start, 10);
                 }
                 c.loadout.outfit = (seed / 2 % 2) as u8;
                 c.loadout.armour = (seed / 4 % 2) as u8;
                 let mut random = seed * 7919 + scene + 1;
                 let mut held = 0;
+                if scene == 6 && seed % 3 == 1 {
+                    // Start low in the gap, which is nine rows high.
+                    c = actor(45, 63);
+                    c.movement.low = true;
+                }
                 let end = mirror_run(&mut w, c, 200, sand, |t| {
                     random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
                     if t % 7 == 0 {
@@ -760,10 +805,15 @@ mod tests {
                 seen[1] |= end.movement.submerged;
                 seen[2] |= !end.movement.grounded && !end.movement.submerged;
                 seen[3] |= end.position.0 == mid(0) || end.position.0 == mid(84);
-                seen[4] |= dust(&w, end.position.0 / CELL, end.position.1 / CELL + HEIGHT);
+                seen[4] |= dust(
+                    &w,
+                    end.position.0 / CELL,
+                    end.position.1 / CELL + end.height(),
+                );
+                seen[5] |= end.movement.low;
             }
         }
-        assert_eq!(seen, [true; 5]);
+        assert_eq!(seen, [true; 6]);
     }
 
     #[test]
@@ -1056,5 +1106,347 @@ mod tests {
                 assert_eq!(c.position.1, 488 * CELL, "{id} {on} {off}");
             }
         }
+    }
+
+    fn feet(c: &Character) -> i32 {
+        c.position.1.div_euclid(CELL) + c.height()
+    }
+    fn column(c: &Character) -> i32 {
+        c.position.0.div_euclid(CELL)
+    }
+    fn hold(w: &World, c: &mut Character, held: u16, ticks: u32) {
+        for _ in 0..ticks {
+            tick(w, c, held);
+        }
+    }
+    /// 120×80 cells with a metal floor whose top row is 60.
+    fn hall() -> World {
+        let mut w = World::new(120, 80, 42).unwrap();
+        fill(&mut w, 0, 60, 120, 20, Alloy);
+        w
+    }
+
+    #[test]
+    fn down_crouches_on_the_same_feet_and_walks_at_two_fifths() {
+        let w = hall();
+        let mut c = actor(20, 48);
+        hold(&w, &mut c, 0, 2);
+        tick(&w, &mut c, Input::DOWN);
+        assert_eq!((c.movement.low, c.position.1), (true, 53 * CELL));
+        assert!(c.movement.grounded);
+        for (outfit, armour, run) in [(0, 0, 320), (0, 1, 272), (1, 0, 241), (1, 1, 204)] {
+            for (dir, sign) in [(Input::RIGHT, 1), (Input::LEFT, -1)] {
+                let mut c = actor(60, 48);
+                c.loadout.outfit = outfit;
+                c.loadout.armour = armour;
+                hold(&w, &mut c, dir, 20);
+                assert_eq!(c.velocity.0, sign * run);
+                hold(&w, &mut c, dir | Input::DOWN, 20);
+                assert_eq!(c.velocity.0, sign * (run * 2 / 5));
+                assert_eq!(feet(&c), 60);
+            }
+        }
+        // Letting go stands up at once.
+        tick(&w, &mut c, 0);
+        assert_eq!((c.movement.low, c.position.1), (false, 48 * CELL));
+    }
+
+    /// A gap of 7 to 11 cells stops a standing body and lets a crouching one
+    /// through. In it nobody stands up, jumps or lights the jet.
+    #[test]
+    fn a_low_gap_keeps_the_body_low() {
+        for (gap, fits) in [(6, false), (7, true), (9, true), (11, true)] {
+            let mut w = hall();
+            fill(&mut w, 40, 20, 30, 40 - gap, Alloy);
+            let mut c = actor(20, 48);
+            hold(&w, &mut c, Input::RIGHT, 90);
+            assert_eq!(column(&c) + WIDTH, 40, "{gap}");
+            hold(&w, &mut c, Input::RIGHT | Input::DOWN, 60);
+            assert_eq!(column(&c) > 40, fits, "{gap}");
+            if !fits {
+                continue;
+            }
+            hold(&w, &mut c, 0, 5);
+            assert!(c.movement.low);
+            c.energy = 100;
+            for t in 1..=30 {
+                tick(&w, &mut c, Input::JUMP);
+                assert!(c.movement.low && c.movement.grounded && !c.movement.jet);
+                assert_eq!((c.velocity.1, c.movement.jump_held), (0, 0));
+                assert_eq!((c.energy, feet(&c)), ((100 + 8 * t).min(200), 60));
+                assert_eq!(c.input.held, Input::JUMP, "the input is left alone");
+            }
+            // It stands up by itself once its whole width is clear.
+            while c.movement.low {
+                tick(&w, &mut c, Input::RIGHT);
+            }
+            // The tick after its last column left the metal.
+            assert_eq!((column(&c), feet(&c)), (71, 60));
+            hold(&w, &mut c, Input::RIGHT, 20);
+            assert_eq!(c.velocity.0, 320);
+        }
+    }
+
+    #[test]
+    fn a_jump_stands_up_first() {
+        let w = hall();
+        let mut c = actor(20, 48);
+        hold(&w, &mut c, Input::DOWN, 5);
+        // Down is still held. The jump is the standing one, from the same feet.
+        tick(&w, &mut c, Input::DOWN | Input::JUMP);
+        assert!(!c.movement.low);
+        assert_eq!((c.position.1, c.velocity.1), (48 * CELL - 345, -345));
+        // Down cannot crouch again before the landing.
+        let mut air = 0;
+        while !c.movement.grounded {
+            assert!(!c.movement.low);
+            tick(&w, &mut c, Input::DOWN);
+            air += 1;
+        }
+        assert!(air > 40);
+        tick(&w, &mut c, Input::DOWN);
+        assert!(c.movement.low && feet(&c) == 60);
+        // One row too few to stand: nothing happens.
+        let mut w = hall();
+        fill(&mut w, 20, 48, 6, 1, Alloy);
+        let mut c = actor(20, 48);
+        (c.position.1, c.movement.low) = (53 * CELL, true);
+        hold(&w, &mut c, Input::JUMP, 20);
+        assert_eq!((c.movement.low, c.position.1), (true, 53 * CELL));
+    }
+
+    /// A jump stored just before landing is not lost to a crouch, and a low
+    /// body never holds one.
+    #[test]
+    fn an_early_jump_wins_over_a_crouch() {
+        let w = hall();
+        let mut c = actor(20, 48);
+        c.position.1 -= 600;
+        c.velocity.1 = 256;
+        tick(&w, &mut c, Input::JUMP | Input::DOWN);
+        assert!(c.movement.early_jump > 0);
+        let mut launched = false;
+        for _ in 0..5 {
+            tick(&w, &mut c, Input::DOWN);
+            assert!(!c.movement.low);
+            launched |= c.velocity.1 < -300;
+        }
+        assert!(launched);
+        // The ground comes to the feet instead, before the body lands.
+        let mut c = actor(20, 48);
+        c.movement.early_jump = 3;
+        tick(&w, &mut c, Input::DOWN);
+        assert!(!c.movement.low && c.velocity.1 < 0);
+    }
+
+    /// Dust from above is no ceiling: it runs past the body as it always did.
+    #[test]
+    fn dust_does_not_pin_a_crouching_body() {
+        let mut w = hall();
+        fill(&mut w, 30, 46, 30, 7, Regolith);
+        let mut c = actor(40, 48);
+        (c.position.1, c.movement.low) = (53 * CELL, true);
+        hold(&w, &mut c, Input::DOWN, 3);
+        assert!(c.movement.low);
+        tick(&w, &mut c, 0);
+        assert!(!c.movement.low && feet(&c) == 60);
+        // The same place under metal holds it down.
+        fill(&mut w, 30, 46, 30, 7, Alloy);
+        (c.position.1, c.movement.low) = (53 * CELL, true);
+        hold(&w, &mut c, 0, 3);
+        assert!(c.movement.low);
+    }
+
+    #[test]
+    fn dust_lifts_a_crouching_body_one_row_a_tick() {
+        let mut w = hall();
+        fill(&mut w, 0, 50, 120, 10, Regolith);
+        let mut c = actor(20, 48);
+        (c.position.1, c.movement.low) = (53 * CELL, true);
+        for t in 1..=10 {
+            tick(&w, &mut c, Input::DOWN);
+            assert_eq!((c.movement.low, feet(&c)), (true, 60 - t));
+        }
+        hold(&w, &mut c, Input::DOWN, 5);
+        assert_eq!(feet(&c), 50);
+        // Under metal it stops against the ceiling.
+        fill(&mut w, 0, 44, 120, 1, Alloy);
+        fill(&mut w, 0, 45, 120, 15, Regolith);
+        (c.position.1, c.movement.low) = (53 * CELL, true);
+        hold(&w, &mut c, Input::DOWN, 20);
+        assert_eq!(c.position.1, 45 * CELL);
+    }
+
+    #[test]
+    fn steps_are_climbed_low_and_liquid_ends_it() {
+        for (rows, climbs) in [(4, true), (5, false)] {
+            let mut w = hall();
+            fill(&mut w, 40, 60 - rows, 40, rows, Alloy);
+            let mut c = actor(20, 48);
+            hold(&w, &mut c, Input::RIGHT | Input::DOWN, 100);
+            assert!(c.movement.low);
+            assert_eq!(column(&c) > 40, climbs);
+            assert_eq!(feet(&c), if climbs { 56 } else { 60 });
+        }
+        // In liquid the same key sinks and the body is a standing one.
+        let mut w = hall();
+        fill(&mut w, 0, 20, 120, 40, Coolant);
+        let mut c = actor(20, 28);
+        let mut free = c;
+        hold(&w, &mut c, Input::DOWN, 20);
+        hold(&w, &mut free, 0, 20);
+        assert!(!c.movement.low && c.movement.submerged);
+        assert!(feet(&c) > feet(&free), "Down sinks faster");
+        // Also on the bottom of the pool.
+        hold(&w, &mut c, Input::DOWN, 200);
+        assert_eq!((c.movement.low, feet(&c)), (false, 60));
+    }
+
+    /// Four rows of liquid stand a crouching body up, three do not, and at no
+    /// depth does it change its mind every tick.
+    #[test]
+    fn wading_does_not_flicker_between_poses() {
+        for rows in 0..=14 {
+            let mut w = hall();
+            if rows > 0 {
+                fill(&mut w, 0, 60 - rows, 120, rows, Coolant);
+            }
+            let mut c = actor(20, 48);
+            let mut changes = 0;
+            for _ in 0..60 {
+                let before = c.movement.low;
+                tick(&w, &mut c, Input::DOWN | Input::RIGHT);
+                changes += u32::from(before != c.movement.low);
+            }
+            assert_eq!((c.movement.low, changes), (rows < 4, u32::from(rows < 4)));
+            // A body that comes in low stands up, unless metal is in the way.
+            for ceiling in [false, true] {
+                if ceiling {
+                    fill(&mut w, 0, 40, 120, 10, Alloy);
+                }
+                let mut c = actor(20, 48);
+                (c.position.1, c.movement.low) = (53 * CELL, true);
+                hold(&w, &mut c, Input::DOWN, 3);
+                assert_eq!(c.movement.low, rows < 4 || ceiling, "{rows}");
+            }
+        }
+    }
+
+    /// Falling with the key held stands until the feet touch, and a crouching
+    /// body that walks off an edge stays low.
+    #[test]
+    fn falling_keeps_the_pose_until_the_ground() {
+        let w = hall();
+        let mut c = actor(20, 18);
+        while !c.movement.grounded {
+            assert!(!c.movement.low);
+            tick(&w, &mut c, Input::DOWN);
+        }
+        tick(&w, &mut c, Input::DOWN);
+        assert!(c.movement.low && feet(&c) == 60);
+
+        let mut w = hall();
+        fill(&mut w, 0, 40, 30, 4, Alloy);
+        let mut c = actor(22, 28);
+        hold(&w, &mut c, Input::DOWN, 2);
+        let mut air = 0;
+        for _ in 0..90 {
+            tick(&w, &mut c, Input::DOWN | Input::RIGHT);
+            air += u32::from(!c.movement.grounded);
+            assert!(c.movement.low);
+        }
+        assert!(air > 5 && feet(&c) == 60);
+    }
+
+    #[test]
+    fn painted_metal_frees_a_crouching_body_by_its_own_height() {
+        // The nearest gap is 7 rows high, one row up. A standing body does not
+        // fit in it and starts over instead.
+        for low in [true, false] {
+            let mut w = World::new(80, 60, 42).unwrap();
+            fill(&mut w, 0, 10, 50, 40, Alloy);
+            fill(&mut w, 15, 29, 16, 7, Empty);
+            let mut c = actor(60, 48);
+            c.position = (20 * CELL, 30 * CELL);
+            c.velocity = (300, -300);
+            c.movement.low = low;
+            tick(&w, &mut c, Input::DOWN);
+            if low {
+                assert_eq!(c.position, (mid(20), 29 * CELL));
+                assert_eq!((c.movement.low, c.velocity), (true, (0, 0)));
+            } else {
+                assert_eq!((c.position, c.movement.low), (c.spawn, false));
+            }
+        }
+        // Without any room it starts over, standing.
+        let mut w = World::new(80, 60, 42).unwrap();
+        fill(&mut w, 0, 0, 50, 60, Alloy);
+        let mut c = actor(60, 48);
+        (c.position, c.movement.low) = ((20 * CELL, 30 * CELL), true);
+        tick(&w, &mut c, Input::DOWN);
+        assert_eq!((c.position, c.movement.low), (c.spawn, false));
+        // Metal painted over the crouching head only counts once it stands up.
+        let mut w = hall();
+        let mut c = actor(20, 48);
+        hold(&w, &mut c, Input::DOWN, 2);
+        let before = c.position;
+        fill(&mut w, 20, 48, 6, 5, Alloy);
+        hold(&w, &mut c, 0, 10);
+        assert_eq!((c.position, c.movement.low), (before, true));
+        fill(&mut w, 20, 48, 6, 5, Empty);
+        tick(&w, &mut c, 0);
+        assert!(!c.movement.low);
+    }
+
+    /// Random keys among ledges, gaps, dust and pools. Whatever happens, the
+    /// feet stay put when the pose changes, no pose overlaps metal, and a low
+    /// body neither flies nor stores a jump.
+    #[test]
+    fn crouching_holds_its_rules_under_random_input() {
+        let (mut lows, mut stuck) = (0, 0);
+        for seed in 0..12_u32 {
+            let mut w = World::new(160, 80, 42).unwrap();
+            fill(&mut w, 0, 70, 160, 10, Alloy);
+            fill(&mut w, 60, 40, 30, 21, Alloy);
+            fill(&mut w, 100, 66, 10, 4, Alloy);
+            fill(&mut w, 120, 70, 20, 6, Coolant);
+            fill(&mut w, 30, 20, 15, 20, Regolith);
+            let mut c = actor([10, 50, 95][seed as usize % 3], 58);
+            c.loadout.outfit = (seed % 2) as u8;
+            if seed % 3 == 1 {
+                // Start in the gap, which is nine rows high.
+                c = actor(70, 63);
+                c.movement.low = true;
+            }
+            let mut random = seed * 7919 + 1;
+            let mut held = 0;
+            for t in 0..600 {
+                random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                if t % 9 == 0 {
+                    held = (random >> 20) as u16 & 15;
+                    if random >> 30 != 0 {
+                        held |= Input::DOWN;
+                    }
+                }
+                let (low, old) = (c.movement.low, c);
+                tick(&w, &mut c, held);
+                let m = c.movement;
+                let (x, y) = (column(&c), c.position.1.div_euclid(CELL));
+                assert!(!blocked(&w, x, y, c.height()), "{seed} {t}");
+                if m.low {
+                    lows += 1;
+                    stuck += u32::from(held & Input::DOWN == 0);
+                    assert!(!m.jet && m.early_jump == 0 && m.jump_held == 0);
+                    assert!(low || old.velocity.1 >= 0, "started in the air");
+                }
+                if low != m.low {
+                    // At most a climbed step and a row of dust up, a fall down.
+                    let moved = feet(&c) - feet(&old);
+                    assert!((-5..=3).contains(&moved), "{seed} {t} {moved}");
+                }
+                w.step();
+            }
+        }
+        assert!(lows > 500 && stuck > 50, "{lows} {stuck}");
     }
 }

@@ -1,4 +1,4 @@
-use crate::{CELL, Character, FULL_HEALTH, HEIGHT, Vector, WIDTH, items};
+use crate::{CELL, Character, FULL_HEALTH, Vector, WIDTH, items};
 use sim::{Material, World};
 
 const UNITS_PER_POINT: u16 = 60;
@@ -27,11 +27,11 @@ fn contact_damage(world: &World, character: &Character) -> u32 {
     let width = world.width() as i32;
     let height = world.height() as i32;
     let (px, py) = character.position;
-    // The body is exactly WIDTH x HEIGHT cells from its rounded-down corner.
+    // The body is exactly WIDTH x height() cells from its rounded-down corner.
     let min_x = px.div_euclid(CELL).max(0);
     let max_x = (px.div_euclid(CELL) + WIDTH - 1).min(width - 1);
     let min_y = py.div_euclid(CELL).max(0);
-    let max_y = (py.div_euclid(CELL) + HEIGHT - 1).min(height - 1);
+    let max_y = (py.div_euclid(CELL) + character.height() - 1).min(height - 1);
 
     let mut acid = 0u32;
     let mut plasma = 0u32;
@@ -101,7 +101,7 @@ pub fn step(world: &World, character: &mut Character) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Action, Game, Input, Loadout, Movement, Swing, arena, items::PLATE};
+    use crate::{Action, Game, HEIGHT, Input, LOW, Loadout, Movement, Swing, arena, items::PLATE};
     use sim::Cell;
 
     fn place_cells(world: &mut World, origin: (u32, u32), material: Material, count: usize) {
@@ -723,6 +723,27 @@ mod tests {
                     );
                     assert_eq!(c.respawn_ticks, 0);
                 }
+            }
+        }
+    }
+
+    /// Fire over a crouching head does not burn, and all seven rows below do.
+    #[test]
+    fn contact_covers_only_the_low_body_while_crouching() {
+        for low in [false, true] {
+            // Feet on row 22 in both poses.
+            let rows = if low { LOW } else { HEIGHT };
+            for y in 8..24 {
+                let mut world = World::new(32, 32, 42).unwrap();
+                world
+                    .set(12, y as u32, Cell::new(Material::Plasma))
+                    .unwrap();
+                let mut c = Character::new((10 * CELL + 9, (22 - rows) * CELL), Loadout::default());
+                c.movement.low = low;
+                step(&world, &mut c);
+                let inside = (22 - rows..22).contains(&y);
+                let expected = FULL_HEALTH - if inside { 10 } else { 0 };
+                assert_eq!(c.health, expected, "low {low} row {y}");
             }
         }
     }
