@@ -1,0 +1,34 @@
+# The picture of each item. An ID is the row in the tables of game/src/items.rs.
+# A row here that has no item yet does no harm. docs/assets.md explains the use.
+
+# outfit: ID, colours in palettes.txt, model parts that are drawn
+outfit 0 runner body pack
+outfit 1 lift body pack
+
+# armour: ID, colours it puts over the outfit's, or - for none
+armour 0 -
+armour 1 plate
+
+# gun and blade: ID, picture, tip ahead of and above the grip, hands when aiming
+# box: from and to along the aim, from and to upwards, half depth, material,
+# tone, and how much of its height is left at the far end
+# Only an ID and a picture, such as "gun 2 pistol": looks like the one above
+gun 0 pistol 0.215 0.035 1
+box -0.03 0.17 0.005 0.062 0.026 metal 0.85
+box 0.17 0.215 0.015 0.05 0.018 dark 0.9
+box -0.022 0.022 -0.06 0.01 0.018 dark 0.9
+box 0.075 0.15 0.026 0.045 0.031 coil 0.75
+
+gun 1 scatter 0.36 0.035 2
+box -0.11 0.17 0.0 0.072 0.03 dark 1
+box 0.17 0.36 0.038 0.076 0.026 metal 0.95
+box 0.17 0.35 -0.008 0.026 0.026 metal 0.7
+box 0.17 0.27 -0.035 -0.008 0.032 dark 1
+box -0.02 0.022 -0.062 0.01 0.02 dark 0.9
+box -0.17 -0.11 -0.025 0.055 0.024 metal 0.7
+box -0.01 0.13 0.035 0.058 0.035 coil 0.6
+
+blade 0 blade 0.64 0 1
+box -0.05 0.05 -0.014 0.014 0.016 metal 0.8
+box 0.05 0.075 -0.035 0.035 0.022 metal 1
+box 0.075 0.66 -0.030 0.030 0.02 blade 0.7 0.35

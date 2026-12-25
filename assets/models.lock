@@ -1,0 +1,52 @@
+# The source files behind the sprites. They are in the private repository
+# mule/neuronoita-assets and must never be committed here.
+#   SHA-256, file, licence note
+# own         our own Meshy output on a paid plan, on Meshy's rig
+# library     clip from Meshy's library, may be passed on only inside our output
+# own-motion  motion made from our own text on a paid plan, on Meshy's rig
+bb26cf3b5c83837e50dbc9bc24d297c28d7d22cd66d1213cddc28fb278dcf6df  runner/character.glb  own
+342c1a49a3ec694f5a9e5305a1d66ebee737c59039842f681297c4e8eea041e5  runner/walking.glb  library
+de9021ca7864435876e4354286378ffdff8174790127b3bd609ed43011c18d24  runner/running.glb  library
+9e3b54ba653156e38dd0c714432f8f72bc9f5bbe832214fba70db9c59fb75d10  clips/4-attack.glb  library
+2acb80d3db2325ec39ae0eea31b7783f21541d21f469c288efb0fd05355593b1  clips/7-fly-up.glb  library
+fc39eb4363955ba0794fc3618af8fb20ab443d237b0a66950b245c16efa2076c  clips/89-stance.glb  library
+0abfe66226f1ea0a89a7fc185d3898138e31237afa23a3c81e0ff1e0bb5ed9ca  clips/97-left-slash.glb  library
+701fafe5abf7bda782829a324a03fd6a165bf1c7b08c75775d7771464dd22813  clips/98-run-shoot.glb  library
+ca9e284b50eb638ad7745a749afc35acc6dee97773c4688759a6db845977752d  clips/99-reaping.glb  library
+a3021079e22c450ce4f316858a2b3cefcf022eacd577c7b7542f5d1f1ff5cf70  clips/102-judgment.glb  library
+1c72b3970d86f4dd2baac631115624e6f0bb213fd831b186c18e8eea64ee4005  clips/128-hammer.glb  library
+1ef933d9ff2018da55a3730c77067918b93df84eca9e2e8cb777707ecf4b81db  clips/148-parry-back.glb  library
+ef500ccf6f94e37e955fa4854693aec392bf67e364537d17a28c059efa26c26a  clips/149-two-hand-parry.glb  library
+42197fc02e5536d55902671326b640f5b39c4e3c790dfae4fb9c5295db2f49f3  clips/159-roll.glb  library
+ce987da2fe419dd4bb175c9224f966c9c9cf849f6075e0e82f52954d81499bc3  clips/171-waist.glb  library
+4fe550d47ff5eef781c5f85de04a90625592c25f8c6c3fd8629f189694672b85  clips/174-face-punch.glb  library
+5ab904f1e2ec17efafc97480b9cfcc10b407bcf8793fbaa8dea098132d8f4bb8  clips/175-face-punch.glb  library
+ac461cdbc0807c450c7009379b12fbf0ba1e4135abea51d7080b5453117fcac6  clips/178-hit.glb  library
+a51e826bc993222a7ebe0fb3b2e1f4d58b9d4d78b7899058f049d4eaf8196e70  clips/182-blown-back.glb  library
+b95058a20173b55cc2884eabb6054c357034069e39853fe5eb42d3e8b6c7e36c  clips/187-knock-down.glb  library
+01c49334dca8db65df66844c1f832d8098fde3dcdbf96c5632a07a0c8a60a089  clips/189-dying.glb  library
+9cac82ffeff600d9a145873cfbbbe8b9b602ffae9ddfb0668f1acefe35c27743  clips/190-knock-down.glb  library
+c7171160cae77a306e633e35eda873770fac5d59de2a54a72cb1f2348c533ca7  clips/202-combo.glb  library
+458bfb8b6b4f5d524c3249dc857b40136d37ca9ff7391d2923f58cdc0765ed77  clips/206-kick.glb  library
+c15b57ba30c03ff4ace59f664fabfcc741ab1e460d2be30bdc6bec64952c0471  clips/219-slash.glb  library
+986f804a45fdf792417e977f50a6c54940beee1121453d25898b0ffd1a227b59  clips/221-upward-slash.glb  library
+3c7de6cfcedf99e0707ecdb9c57c7641bb8ba5eb9dee08cd08cbfea4c7d6e368  clips/238-axe-spin.glb  library
+0a0742944930059b2bec23afafceb70bacebd6111c41d79a7330d8fc52605462  clips/240-thrust-slash.glb  library
+2ae5378fe5c912a5712c8dcab7cc32eff3c20787888fff07b6d283a5d37f2dfd  clips/241-combo.glb  library
+975a191cb0a6b4a49b38f7c67b4694f4721b3afde4d93c9db4b9c23ad8613d5c  clips/242-charged-slash.glb  library
+7a42c807648141bb09f4a9cecaffe1876c1d2482ab054d479a0c3958ec962a46  clips/344-stand-up.glb  library
+463de764183f1c06a822df69891fbd863702384fe346e4f4f8f7902a8ec8be02  clips/347-stand-up.glb  library
+49630aceff0f858de186faf9aab0ab371e125604e3979afe9924510e64938a6b  clips/421-throw.glb  library
+4f2ce9ca4803adb11c78a090a1fe7e1879934b654aeb6f3f6e4b610b6eb3b34f  clips/452-backflip.glb  library
+50bed9c8b90c7423b7124c8a6eebc06a25eb16fd513b615ae3c5255c9958d3bc  clips/523-crouch-back.glb  library
+ca39a6b0c469bc2940f538f1f8e61437092a3ad0f42eecdffd275b5590a22e6b  clips/524-crouch-walk.glb  library
+9327bbc93351d27722481c147cffe47b865d0e0e78553921cc1f10f66aa2d54c  clips/0-idle.glb  library
+a18828a7ade250368ec82e6b13b8b58373bc284161fae65879eb4b5bb950ca70  clips/fall1.glb  library
+6b0a62a77fcd0c2258b5f3fc7da2ff98451f28a967d592981be951ede2775f05  clips/t-divekick.glb  own-motion
+8399570fd25081410f23401041b00b25a10af0866ee9fe09a376d6085be3bce9  clips/t-getup.glb  own-motion
+cbf135b6431951eef12f237ba0aab25668703b461c43d1572e76e2d8dac1ebf7  clips/t-jumpslash.glb  own-motion
+81817db909c77eb4b7300f31e9757d259980606b0019ab7d8d6220d6562770cf  clips/t-plunge.glb  own-motion
+c0173797db6b04634a6aefc5e4b68a9cc559923990d9965dbb6446e1cb9af997  clips/t-stab5.glb  own-motion
+c5733a18a12db439f0ec40b80bb5e52b4c10907c34c0370c8e214911f659080a  clips/t-sweep.glb  own-motion
+1f7113c30e102b564a2e853f0d361ff8b7e52a622a01d61b6da562833942da1a  clips/t-throw.glb  own-motion
+93819f4f02c6265cf039e9f56ce8efaf4334833d2377b3b8f7618c158c53e6b0  clips/t-uppercut.glb  own-motion
