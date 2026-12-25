@@ -117,9 +117,9 @@ fn keys(down: impl Fn(KeyCode) -> bool, mouse: impl Fn(MouseButton) -> bool) -> 
         (W, Input::JUMP),
         (Space, Input::JUMP),
         (S, Input::DOWN),
-        (E, Input::BLADE),
+        (E, Input::SECOND),
         (F, Input::KICK),
-        (Q, Input::NEXT_GUN),
+        (Q, Input::SWAP),
         (T, Input::NEXT_OUTFIT),
     ] {
         if down(key) {
@@ -127,10 +127,10 @@ fn keys(down: impl Fn(KeyCode) -> bool, mouse: impl Fn(MouseButton) -> bool) -> 
         }
     }
     if mouse(MouseButton::Left) {
-        bits |= Input::FIRE;
+        bits |= Input::ATTACK;
     }
     if mouse(MouseButton::Right) {
-        bits |= Input::BLADE;
+        bits |= Input::SECOND;
     }
     bits
 }
@@ -243,7 +243,7 @@ fn attack_route() -> Vec<Input> {
     recording.runs.into_iter().flat_map(run).collect()
 }
 
-const ATTACKS: u16 = Input::FIRE | Input::BLADE | Input::KICK;
+const ATTACKS: u16 = Input::ATTACK | Input::SECOND | Input::KICK;
 
 impl Play {
     fn mouse_attacks(&mut self, brush: &mut Brush, toggle: bool) -> bool {
@@ -1280,7 +1280,7 @@ mod tests {
         let mut play = Play::default();
         for (key, held, pressed) in [
             (Some(KeyCode::P), 0, 0),
-            (None, 0, Input::NEXT_GUN),
+            (None, 0, Input::SWAP),
             (Some(KeyCode::Period), 0, 0),
             (None, Input::RIGHT, Input::RIGHT | Input::NEXT_OUTFIT),
             (Some(KeyCode::P), Input::RIGHT, 0),
@@ -1342,7 +1342,7 @@ mod tests {
         let mut play = Play::default();
         let mut brush = Brush::default();
         let buttons = keys(|_| false, |_| true);
-        assert_eq!(buttons, Input::FIRE | Input::BLADE);
+        assert_eq!(buttons, Input::ATTACK | Input::SECOND);
         play.controls.frame(buttons, buttons, true);
         assert!(!play.mouse_attacks(&mut brush, true));
         assert!(!play.mouse_attacks(&mut brush, false));

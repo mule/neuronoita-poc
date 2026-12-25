@@ -25,10 +25,10 @@ impl Input {
     pub const RIGHT: u16 = 1 << 1;
     pub const JUMP: u16 = 1 << 2;
     pub const DOWN: u16 = 1 << 3;
-    pub const FIRE: u16 = 1 << 4;
-    pub const BLADE: u16 = 1 << 5;
+    pub const ATTACK: u16 = 1 << 4;
+    pub const SECOND: u16 = 1 << 5;
     pub const KICK: u16 = 1 << 6;
-    pub const NEXT_GUN: u16 = 1 << 7;
+    pub const SWAP: u16 = 1 << 7;
     pub const NEXT_OUTFIT: u16 = 1 << 8;
     pub const TORCH: u16 = 1 << 9;
 }

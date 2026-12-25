@@ -95,10 +95,10 @@ impl PadButton {
             Self::Right => Input::RIGHT,
             Self::Down => Input::DOWN,
             Self::A | Self::LeftTrigger => Input::JUMP,
-            Self::RightTrigger => Input::FIRE,
-            Self::X | Self::RightBumper => Input::BLADE,
+            Self::RightTrigger => Input::ATTACK,
+            Self::X | Self::RightBumper => Input::SECOND,
             Self::B | Self::LeftBumper => Input::KICK,
-            Self::Y => Input::NEXT_GUN,
+            Self::Y => Input::SWAP,
             Self::Up => Input::NEXT_OUTFIT,
             Self::Start | Self::Back => 0,
         }
@@ -303,7 +303,7 @@ mod tests {
     use super::*;
     use game::{CELL, Game, HEIGHT, WIDTH};
 
-    const FIRE: u16 = Input::FIRE;
+    const FIRE: u16 = Input::ATTACK;
     const RIGHT: u16 = Input::RIGHT;
 
     /// Runs ticks through the real game, which decides what a new press is.
@@ -471,11 +471,11 @@ mod tests {
             (A, Input::JUMP),
             (LeftTrigger, Input::JUMP),
             (RightTrigger, FIRE),
-            (RightBumper, Input::BLADE),
-            (X, Input::BLADE),
+            (RightBumper, Input::SECOND),
+            (X, Input::SECOND),
             (LeftBumper, Input::KICK),
             (B, Input::KICK),
-            (Y, Input::NEXT_GUN),
+            (Y, Input::SWAP),
             (Up, Input::NEXT_OUTFIT),
             (Left, Input::LEFT),
             (Right, RIGHT),
@@ -590,10 +590,10 @@ mod tests {
         pads.event(1, Unplugged);
         assert_eq!(tick(&mut pads), (0, None));
         pads.event(3, Button(X, true));
-        assert_eq!(tick(&mut pads), (Input::BLADE, None));
+        assert_eq!(tick(&mut pads), (Input::SECOND, None));
         // An unplug event for a pad that never did anything.
         pads.event(9, Unplugged);
-        assert_eq!(tick(&mut pads), (Input::BLADE, None));
+        assert_eq!(tick(&mut pads), (Input::SECOND, None));
     }
 
     #[test]

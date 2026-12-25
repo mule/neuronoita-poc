@@ -18,7 +18,7 @@ fn legacy_chamber_ignores_controls() {
 fn equipment_changes_only_on_edges_and_dummies_receive_no_input() {
     let mut game = Game::arena(42);
     let input = Input {
-        held: Input::NEXT_GUN | Input::NEXT_OUTFIT,
+        held: Input::SWAP | Input::NEXT_OUTFIT,
         aim: (9, -8),
     };
     for _ in 0..2 {
@@ -92,7 +92,7 @@ fn the_character_faces_the_aim_and_attacks_go_there() {
     for mirrored in [false, true] {
         let side = |x: i16| if mirrored { -x } else { x };
         let run = if mirrored { Input::LEFT } else { Input::RIGHT };
-        for attack in [Input::BLADE, Input::KICK] {
+        for attack in [Input::SECOND, Input::KICK] {
             let mut game = Game::arena(42);
             // Open floor on both sides.
             game.characters[0].position = (190 * CELL, 142 * CELL);
@@ -271,7 +271,7 @@ fn lamps_guards_and_the_torch_change_nothing_in_play_yet() {
     scene.guards = vec![Guard::new(1, (170, 200), (160, 210))];
     let (mut plain, mut full) = (Game::arena(42), Game::from_scene(scene));
     for tick in 0..240 {
-        let held = [Input::RIGHT, Input::FIRE, Input::JUMP, Input::BLADE][tick / 7 % 4];
+        let held = [Input::RIGHT, Input::ATTACK, Input::JUMP, Input::SECOND][tick / 7 % 4];
         let aim = (20, -3);
         let torch = if tick % 9 == 0 { Input::TORCH } else { 0 };
         plain.step(Input { held, aim });

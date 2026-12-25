@@ -114,7 +114,7 @@ impl Game {
             &mut self.guards,
         );
         for c in &mut self.characters {
-            if c.pressed & Input::NEXT_GUN != 0 {
+            if c.pressed & Input::SWAP != 0 {
                 c.loadout.ranged = ((c.loadout.ranged as usize + 1) % items::GUNS.len()) as u8;
             }
             if c.pressed & Input::NEXT_OUTFIT != 0 {

@@ -26,10 +26,10 @@ const KNOWN_HELD: u16 = Input::LEFT
     | Input::RIGHT
     | Input::JUMP
     | Input::DOWN
-    | Input::FIRE
-    | Input::BLADE
+    | Input::ATTACK
+    | Input::SECOND
     | Input::KICK
-    | Input::NEXT_GUN
+    | Input::SWAP
     | Input::NEXT_OUTFIT
     | Input::TORCH;
 
@@ -300,7 +300,7 @@ mod tests {
         };
         rec.push(Input::default());
         rec.push(Input {
-            held: Input::FIRE,
+            held: Input::ATTACK,
             aim: (12, -34),
         });
         let encoded = rec.encode();

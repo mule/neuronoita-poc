@@ -1975,7 +1975,7 @@ mod tests {
             }
         }
         assert_eq!(wall, 24);
-        play(&mut game, &mut effects, Input::FIRE, (30, 0));
+        play(&mut game, &mut effects, Input::ATTACK, (30, 0));
         assert_eq!(effects.seen[0].shot, 0);
         assert!(effects.seen[1..].iter().all(|s| s.shot == FLASH_TICKS));
         let mut ticks = 0;
@@ -2002,7 +2002,7 @@ mod tests {
         }
         assert!(effects.active.is_empty());
         // Straight down into the floor.
-        play(&mut game, &mut effects, Input::FIRE, (0, 30));
+        play(&mut game, &mut effects, Input::ATTACK, (0, 30));
         assert!(game.bolts().iter().all(Option::is_none));
         let (x, y) = impact(&effects).expect("a shot that never showed as a bolt");
         assert!(x == 25 && (154..157).contains(&y), "({x}, {y})");
@@ -2010,7 +2010,7 @@ mod tests {
         for _ in 0..20 {
             play(&mut game, &mut effects, 0, (0, -30));
         }
-        play(&mut game, &mut effects, Input::FIRE, (10, -30));
+        play(&mut game, &mut effects, Input::ATTACK, (10, -30));
         assert_eq!(impact(&effects), None);
         let mut ticks = 0;
         while impact(&effects).is_none() {
@@ -2030,7 +2030,7 @@ mod tests {
                 game.world_mut().set(x as u32, y as u32, dust).unwrap();
             }
         }
-        play(&mut game, &mut effects, game::Input::FIRE, (30, 0));
+        play(&mut game, &mut effects, game::Input::ATTACK, (30, 0));
         let at = effects.active.iter().find_map(|e| match e.kind {
             Kind::Impact(_) => Some(e.at),
             _ => None,

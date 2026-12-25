@@ -784,7 +784,7 @@ mod tests {
         for t in 0..ticks {
             let roll = |n, m: u64| scatter(&world(1, 1, seed ^ t.wrapping_mul(977)), n, 0, 9) % m;
             if t % 16 == 0 {
-                input.held = roll(1, 32) as u16 & !(Input::FIRE);
+                input.held = roll(1, 32) as u16 & !(Input::ATTACK);
                 if roll(2, 3) > 0 {
                     input.held |= Input::JUMP;
                 }

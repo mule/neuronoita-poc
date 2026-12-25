@@ -20,7 +20,7 @@ pub fn step(
         }
         c.gun_cooldown = c.gun_cooldown.saturating_sub(1);
         if c.gun_cooldown == 0
-            && c.input.held & Input::FIRE != 0
+            && c.input.held & Input::ATTACK != 0
             && let Some(gun) = GUNS.get(usize::from(c.loadout.ranged))
             && fire(c, owner as u8, gun, world.tick(), bolts)
         {
@@ -225,7 +225,7 @@ mod tests {
         let mut c = Character::new((17 * CELL, 14 * CELL), Loadout::default());
         c.loadout.ranged = gun;
         c.input = Input {
-            held: Input::FIRE,
+            held: Input::ATTACK,
             aim,
         };
         c
