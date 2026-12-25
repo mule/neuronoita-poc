@@ -174,7 +174,7 @@ All numbers are **start** values from the test.
 - `Loadout` keeps its four slots: `ranged`, `melee`, `outfit` and `armour`. The player and every NPC use the same type and tables.
 - `Character` gains `hand`, sword or gun.
 - A picture for an item is found by its ID. `game` never knows about pictures.
-- **Drawing order:** jetpack, far arm, body or outfit, armour, near arm, weapon.
+- **Drawing order:** far arm, body or outfit, jetpack, near arm, weapon. Armour gets its place in E5.4, when the first plates are baked.
 
 **What exists and what does not.** The tests swap only colours, box-shaped weapons and the jetpack layer. The guards are the same runner in other colours. A second outfit shape, armour plates and a second body have never been baked. E5.4 therefore starts with one trial piece of each.
 
