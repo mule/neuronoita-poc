@@ -470,9 +470,14 @@ pub fn draw_marks(game: &Game, effects: &Effects, pixels: &mut [u8]) {
         pixels: pixels.as_chunks_mut().0,
         width: world.width() as i32,
     };
-    draw_behind(&mut image, game, effects);
+    let dying = |e: &Effect| matches!(e.kind, Kind::Death { .. });
+    let swinging = |c: &Character| c.swing.action != Action::Idle;
+    let behind = game.characters().iter().any(swinging) || effects.active.iter().any(dying);
+    if behind {
+        draw_behind(&mut image, game, effects);
+    }
     for (i, c) in game.characters().iter().enumerate() {
-        if c.health != 0 {
+        if behind && c.health != 0 {
             let (left, top) = cell(c.position);
             for (x, y, _) in standing_cells(c, i == 0, world.tick()) {
                 if let Some(pixel) = image.pixel(left + x, top + y) {

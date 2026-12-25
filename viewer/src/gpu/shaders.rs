@@ -41,7 +41,7 @@ void main(){
 /// Light sources and what blocks light, one texel per art pixel.
 /// Alpha is absorption per pixel travelled.
 pub const EMIT: &str = r#"
-uniform sampler2D cells, field, art, chars, add, smoke; uniform vec4 u[1+SLOTS];
+uniform sampler2D cells, field, art, chars, add, smoke, lights; uniform vec4 u[1+SLOTS];
 // u0: time, figure pixels per art pixel    then for each figure: tile x, y, shown, hurt
 void main(){
   ivec2 q=ivec2(gl_FragCoord.xy); vec3 e=vec3(0); float a=0.0;
@@ -59,7 +59,7 @@ void main(){
   if(id==1){ a=0.34; e=vec3(0); }
   if(id==2){ a+=0.30; e*=0.2; }
   a+=texture(smoke,at).a*0.035;
-  if(id!=1) e+=texture(add,at).rgb*0.10;
+  if(id!=1) e+=texture(add,at).rgb*0.10+texture(lights,at).rgb;
   int S=int(u[0].y), side=64*S;
   for(int i=0;i<SLOTS;i++) if(u[1+i].z>0.5){
     ivec2 c=q*S-ivec2(floor(u[1+i].xy*u[0].y));

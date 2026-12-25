@@ -1,6 +1,6 @@
 //! What the renderer needs to know about one moment of the game, without
 //! touching the graphics card.
-use game::{CELL, Game, Lamp, MAX_CHARACTERS};
+use game::{CELL, Game, Lamp, MAX_CHARACTERS, light};
 use sim::Material;
 use viewer::{
     effects::{Dot, Kind},
@@ -62,6 +62,9 @@ pub struct Figures {
     pub scale: usize,
     pub pixels: Vec<u8>,
     pub slots: [Slot; SLOTS],
+    /// One tile of colour and one of surface, which `sprites` fills again and
+    /// again.
+    tile: [Vec<u8>; 2],
 }
 
 impl Figures {
@@ -70,6 +73,7 @@ impl Figures {
             scale,
             pixels: vec![0; TILE * SLOTS * TILE * 2 * 4 * scale * scale],
             slots: [Slot::default(); SLOTS],
+            tile: [[0; 4], [128, 128, 0, 0]].map(|p| p.repeat(TILE * TILE * scale * scale)),
         }
     }
 
@@ -96,17 +100,17 @@ impl Figures {
     pub fn sprites(&mut self, game: &Game) {
         self.slots = [Slot::default(); SLOTS];
         let mut small = [0; (sprite::TILE * sprite::TILE * 4) as usize];
-        let mut colour = vec![0; TILE * TILE * 4];
-        let flat = [128, 128, 0, 0].repeat(TILE * TILE);
+        let [mut colour, flat] = std::mem::take(&mut self.tile);
+        let (side, cell) = (TILE * self.scale, 2 * self.scale);
         for (i, c) in game.characters().iter().enumerate() {
             if c.health == 0 {
                 continue;
             }
             sprite::draw_figure(c, i == 0, game.world().tick(), &mut small);
+            let small = small.as_chunks::<4>().0;
             for (at, pixel) in colour.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                let (x, y) = (at % TILE / 2, at / TILE / 2);
-                let from = (y * TILE / 2 + x) * 4;
-                pixel.copy_from_slice(&small[from..from + 4]);
+                let (x, y) = (at % side / cell, at / side / cell);
+                *pixel = small[y * sprite::TILE as usize + x];
             }
             let left = 2 * c.position.0.div_euclid(CELL);
             let ground = 2 * (c.position.1.div_euclid(CELL) + c.height());
@@ -117,6 +121,7 @@ impl Figures {
             };
             self.set(i, slot, &colour, &flat);
         }
+        self.tile = [colour, flat];
     }
 }
 
@@ -169,30 +174,44 @@ pub fn shining(game: &Game) -> impl Iterator<Item = &Lamp> {
     game.lamps().iter().filter(|l| !game.lamp_broken(l.id))
 }
 
-/// Light around bolts and jets, so that they shine on what they pass.
+/// What shines and moves. Jets, gun flashes and the light that spills from a
+/// torch come from the game's list, each as strong as in the rules. A torch's
+/// beam waits for sharp shadows (E4.9). The glow of a bolt is not in the
+/// rules. It is only for the picture.
 pub fn action(game: &Game, dots: &mut Vec<Dot>) {
-    let art = |v: i32| v as f32 * 2.0 / CELL as f32;
-    let mut glow = |at, half, [r, g, b]: [f32; 3]| {
+    let mut add = |kind, at, half, colour: [f32; 3], strength: f32| {
+        let [r, g, b] = colour.map(|c| c * strength);
         dots.push(Dot {
-            kind: Kind::Glow,
+            kind,
             at,
             half,
             colour: [r, g, b, 1.0],
         });
     };
+    let square = |colour: [u8; 3]| colour.map(|c| (f32::from(c) / 255.0).powi(2));
+    let art = |v: i32| v as f32 * 2.0 / CELL as f32;
     for bolt in game.bolts().iter().flatten() {
-        let colour = sprite::gun_colour(bolt.gun).map(|c| (f32::from(c) / 255.0).powi(2) * 1.6);
-        glow((art(bolt.position.0), art(bolt.position.1)), 7.0, colour);
+        let at = (art(bolt.position.0), art(bolt.position.1));
+        add(
+            Kind::Glow,
+            at,
+            7.0,
+            square(sprite::gun_colour(bolt.gun)),
+            1.6,
+        );
     }
-    for c in game.characters() {
-        if c.health != 0 && c.movement.jet {
-            let back = if c.facing_right { 0.0 } else { 12.0 };
-            let ground = art(c.position.1) + 2.0 * c.height() as f32;
-            for (down, half) in [(-2.0, 7.0), (5.0, 5.0)] {
-                let at = (art(c.position.0) + back, ground + down);
-                glow(at, half, [1.0, 0.45, 0.9]);
-            }
-        }
+    for light in game.lights().iter().filter(|l| l.cone.is_none()) {
+        let at = (light.at.0 as f32, light.at.1 as f32);
+        let colour = square(light.colour);
+        // Spread over a dot that fades outwards, a third of a full circle.
+        let half = 5.0;
+        let area = std::f32::consts::PI * half * half / 3.0;
+        let pixel = light::power(light.colour, 1000, 100).max(1) as f32 / 1000.0;
+        let strength = light.power as f32 / pixel / area;
+        add(Kind::Light, at, half, colour, strength);
+        // A faint haze around it. The sprites have the flames and flashes.
+        let seen = (light.power as f32 / (12 * light::UNIT) as f32).min(1.0);
+        add(Kind::Glow, at, 14.0, colour, 0.25 * seen.sqrt());
     }
 }
 
@@ -352,19 +371,64 @@ mod tests {
         assert!(seen > 0, "nothing flew");
     }
 
-    #[test]
-    fn jets_and_bolts_shine() {
-        let mut game = game(1);
+    /// Steps once and returns what shines.
+    fn shone(game: &mut Game, held: u16) -> Vec<Dot> {
+        game.step(Input { held, aim: (30, 0) });
         let mut dots = vec![];
-        action(&game, &mut dots);
-        assert!(dots.is_empty());
-        game.step(Input {
-            held: Input::FIRE,
-            aim: (30, 0),
-        });
-        action(&game, &mut dots);
+        action(game, &mut dots);
+        dots
+    }
+
+    fn of(dots: &[Dot], kind: Kind) -> Vec<Dot> {
+        dots.iter().copied().filter(|d| d.kind == kind).collect()
+    }
+
+    #[test]
+    fn flashes_and_bolts_shine() {
+        let mut game = game(1);
+        assert!(shone(&mut game, 0).is_empty());
+        let dots = shone(&mut game, Input::FIRE);
         let bolt = game.bolts().iter().flatten().next().unwrap();
-        assert_eq!(dots.len(), 1);
-        assert_eq!(dots[0].at.0, bolt.position.0 as f32 / 128.0);
+        let glows = of(&dots, Kind::Glow);
+        assert_eq!(glows.len(), 2, "the bolt and the flash");
+        assert_eq!(glows[0].at.0, bolt.position.0 as f32 / 128.0);
+        assert_eq!(of(&dots, Kind::Light).len(), 1);
+    }
+
+    /// The jet, the gun's flash and what spills from a torch.
+    #[test]
+    fn moving_lights_have_the_place_colour_and_strength_of_the_rules() {
+        let mut game = game(1);
+        shone(&mut game, Input::TORCH);
+        let mut most = 0;
+        for tick in 0..60 {
+            let held = Input::JUMP | if tick > 30 { Input::FIRE } else { 0 };
+            let dots = of(&shone(&mut game, held), Kind::Light);
+            // The beam waits for sharp shadows (E4.9).
+            let round = game.lights().iter().filter(|l| l.cone.is_none());
+            let round: Vec<_> = round.collect();
+            assert_eq!(dots.len(), round.len());
+            most = most.max(round.len());
+            for (dot, light) in dots.iter().zip(round) {
+                assert_eq!(dot.at, (light.at.0 as f32, light.at.1 as f32));
+                // The fall-off of the shader's DOT over all pixels.
+                let mut sum = 0.0;
+                for (x, y) in (-9..9).flat_map(|y| (-9..9).map(move |x| (x, y))) {
+                    let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
+                    let r = (x * x + y * y) / (dot.half * dot.half);
+                    sum += (1.0 - r).max(0.0).powi(2);
+                }
+                let [r, g, b] = [0, 1, 2].map(|i| (dot.colour[i] * sum).sqrt());
+                let [red, green, blue] = light.colour.map(|c| f32::from(c) / 255.0);
+                assert!((r / g - red / green).abs() < 0.01 && (b / g - blue / green).abs() < 0.01);
+                let one = game::light::power(light.colour, 1000, 100) as f32 / 1000.0;
+                let power = (r / red).powi(2) * one;
+                assert!(
+                    (power / light.power as f32 - 1.0).abs() < 0.05,
+                    "{light:?} {power}"
+                );
+            }
+        }
+        assert_eq!(most, 3);
     }
 }

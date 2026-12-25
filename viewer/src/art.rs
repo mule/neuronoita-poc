@@ -22,6 +22,9 @@ pub fn signs(lamps: &[Lamp], picture: &mut [[u8; 4]]) {
             .filter(|&(x, y)| thin || x == left || x == right - 1 || y == top || y == bottom - 1)
             .filter(|&(x, y)| (0..WIDTH as i32).contains(&x) && (0..height as i32).contains(&y))
             .collect();
+        if lamp.power == 0 {
+            continue;
+        }
         let whole = light::power(lamp.colour, tube.len() as u32, 100).max(1);
         let alpha = (f64::from(lamp.power) / f64::from(whole) * 255.0).round();
         let [r, g, b] = lamp.colour;
@@ -78,6 +81,7 @@ mod tests {
         assert_eq!(count(lamp([630, 350, 700, 351], u32::MAX)), 10);
         assert_eq!(count(lamp([-5, -5, 1, 1], 1 << 20)), 1);
         assert_eq!(count(lamp([9, 9, 9, 9], 1)), 0);
+        assert_eq!(count(lamp([10, 10, 30, 20], 0)), 0);
         assert!(painted(&[]).iter().all(|p| *p == [0; 4]));
     }
 }

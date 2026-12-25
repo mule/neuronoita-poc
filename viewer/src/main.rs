@@ -689,8 +689,8 @@ struct Scenery {
 }
 
 impl Scenery {
-    fn new(world: &sim::World) -> Self {
-        let gpu = Gpu::new(world).unwrap_or_else(|error| {
+    fn new(world: &sim::World, timed: bool) -> Self {
+        let gpu = Gpu::new(world, timed).unwrap_or_else(|error| {
             eprintln!("{error}");
             std::process::exit(1);
         });
@@ -846,7 +846,7 @@ async fn run(options: Options, tape: Tape) {
         println!("Plain look: this graphics card cannot draw the new one, {why}.");
         play.note = "   Plain look: old graphics card";
     }
-    let mut scenery = (look == Look::Full).then(|| Scenery::new(world));
+    let mut scenery = (look == Look::Full).then(|| Scenery::new(world, options.frames.is_some()));
     let checking = std::env::var_os("VIEWER_CHECK_IMAGE").is_some();
     let mut image = Image::gen_image_color(world.width() as u16, world.height() as u16, BLACK);
     let texture = Texture2D::from_image(&image);
@@ -855,10 +855,9 @@ async fn run(options: Options, tape: Tape) {
     let mut brush = Brush::default();
     let subscriber = interactive.then(register_input_subscriber);
     let units = wheel_units();
-    if subscriber.is_some() {
-        // Handle close ourselves so the backend can process the final unclip.
-        prevent_quit();
-    }
+    // Handle close ourselves, so that the backend can process the final unclip
+    // and `Gpu` is dropped while OpenGL still runs.
+    prevent_quit();
     let mut start = Instant::now();
     let mut elapsed = Duration::ZERO;
     for frame in 1.. {
@@ -955,9 +954,10 @@ async fn run(options: Options, tape: Tape) {
         }
         let cost = cpu.elapsed();
         texture.update(&image);
-        let scene = scenery.as_ref().map(|s| s.gpu.picture());
-        let layers: Vec<_> = scene.into_iter().chain([&texture]).collect();
-        draw(&session, &layers, view, &brush, &play);
+        match &scenery {
+            Some(s) => draw(&session, &[s.gpu.picture(), &texture], view, &brush, &play),
+            None => draw(&session, &[&texture], view, &brush, &play),
+        }
         if options.frames == Some(frame) && checking {
             // Read the actual framebuffer. Bars and status alone cannot pass.
             let screen = get_screen_data();

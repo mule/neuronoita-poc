@@ -8,6 +8,8 @@ pub enum Kind {
     Spark,
     /// A round spot that fades outwards, for flames.
     Glow,
+    /// Shines on what is around it, but is not seen itself.
+    Light,
     /// Lit by the room instead of shining. The number from 0 to 1 picks its
     /// shape.
     Smoke(f32),

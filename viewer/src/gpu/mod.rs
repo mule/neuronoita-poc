@@ -9,11 +9,13 @@ mod shaders;
 
 use macroquad::miniquad::{self as mq, *};
 use macroquad::prelude::{RenderTarget, Texture2D, get_internal_gl, render_target};
-use scene::{ART, CELLS, SLOTS};
+use scene::{ART, CELLS};
 use shaders as sh;
 use viewer::effects::{Dot, Kind};
 
-pub use scene::{Figures, Look, pick, picture_size};
+// `Slot`, `TILE` and `FOOT` are for the baked sprites (E4.7).
+#[allow(unused_imports)]
+pub use scene::{FOOT, Figures, Look, SLOTS, Slot, TILE, pick, picture_size};
 
 /// Rings of light. Each reaches four times as far as the one before.
 const RINGS: usize = 6;
@@ -39,14 +41,25 @@ struct Vertex {
     kind: f32,
 }
 
+/// Macroquad's own renderer, with everything that macroquad collected drawn.
+/// Drop the result before anything of macroquad's is made, changed or dropped:
+/// that takes the renderer again, and there may be only one reference to it.
+fn renderer<'a>() -> Ctx<'a> {
+    // Sound: macroquad runs while this program's own code does, on one thread,
+    // and all callers keep to the rule above.
+    unsafe {
+        get_internal_gl().flush();
+        get_internal_gl().quad_context
+    }
+}
+
 struct Target {
     pass: RenderPass,
     tex: TextureId,
     size: (u32, u32),
 }
 
-/// A light picture that starts out black.
-fn target(ctx: Ctx, w: u32, h: u32) -> Target {
+fn target_as_is(ctx: Ctx, w: u32, h: u32) -> Target {
     let tex = ctx.new_render_texture(TextureParams {
         width: w,
         height: h,
@@ -56,14 +69,19 @@ fn target(ctx: Ctx, w: u32, h: u32) -> Target {
         wrap: TextureWrap::Clamp,
         ..Default::default()
     });
-    let pass = ctx.new_render_pass(tex, None);
-    ctx.begin_pass(Some(pass), PassAction::clear_color(0., 0., 0., 0.));
-    ctx.end_render_pass();
     Target {
-        pass,
+        pass: ctx.new_render_pass(tex, None),
         tex,
         size: (w, h),
     }
+}
+
+/// A light picture that starts out black.
+fn target(ctx: Ctx, w: u32, h: u32) -> Target {
+    let target = target_as_is(ctx, w, h);
+    ctx.begin_pass(Some(target.pass), PassAction::clear_color(0., 0., 0., 0.));
+    ctx.end_render_pass();
+    target
 }
 
 fn halvings(ctx: Ctx, (w, h): (u32, u32), from: u32, count: usize) -> Vec<Target> {
@@ -101,7 +119,7 @@ struct Recipe<'a> {
     blend: Option<BlendState>,
 }
 
-fn pipeline(ctx: Ctx, recipe: Recipe) -> Result<Pipeline, String> {
+fn pipeline(ctx: Ctx, recipe: Recipe) -> Result<(Pipeline, ShaderId), String> {
     let dots = recipe.name.starts_with("dots");
     let vertex = if dots { sh::DOT_VERTEX } else { sh::VERTEX };
     let fragment = format!(
@@ -136,7 +154,8 @@ fn pipeline(ctx: Ctx, recipe: Recipe) -> Result<Pipeline, String> {
         ..Default::default()
     };
     let layout = if dots { &layout[..] } else { &layout[..1] };
-    Ok(ctx.new_pipeline(&[BufferLayout::default()], layout, shader, params))
+    let pipe = ctx.new_pipeline(&[BufferLayout::default()], layout, shader, params);
+    Ok((pipe, shader))
 }
 
 /// Graphics card time, read back a few frames later so that nothing waits.
@@ -147,19 +166,54 @@ struct Timer {
 }
 const TIME_ELAPSED: u32 = 0x88BF;
 const QUERY_RESULT: u32 = 0x8866;
+const QUERY_READY: u32 = 0x8867;
+const MAJOR_VERSION: u32 = 0x821B;
+const MINOR_VERSION: u32 = 0x821C;
+const EXTENSIONS: u32 = 0x1F03;
+const EXTENSION_COUNT: u32 = 0x821D;
+
+/// One number that OpenGL knows, or 0 if it does not know the name.
+fn number(name: u32) -> i32 {
+    let mut value = 0;
+    // Sound: every name used in this file has one value.
+    unsafe { mq::gl::glGetIntegerv(name, &mut value) };
+    value
+}
+
+/// Whether timers are there. Miniquad stops the program if a function that it
+/// did not find is called, so this comes before any other call about timers.
+/// `extension` is asked only from OpenGL 3.0, which first had the list.
+fn has_timers(version: (i32, i32), extension: impl FnOnce(&str) -> bool) -> bool {
+    version >= (3, 3) || version >= (3, 0) && extension("GL_ARB_timer_query")
+}
+
+fn has_extension(name: &str) -> bool {
+    (0..number(EXTENSION_COUNT)).any(|i| {
+        // Sound: OpenGL returns null or a text that it keeps and ends with 0.
+        unsafe {
+            let text = mq::gl::glGetStringi(EXTENSIONS, i as u32);
+            !text.is_null() && std::ffi::CStr::from_ptr(text.cast()).to_bytes() == name.as_bytes()
+        }
+    })
+}
 
 impl Timer {
-    fn new() -> Self {
+    /// None if the card has no timers.
+    fn new() -> Option<Self> {
+        let version = (number(MAJOR_VERSION), number(MINOR_VERSION));
+        if !has_timers(version, has_extension) {
+            return None;
+        }
         let mut ring = [[0; 2]; 5];
         for slot in &mut ring {
             // Sound: room for exactly two names.
             unsafe { mq::gl::glGenQueries(2, slot.as_mut_ptr()) };
         }
-        Self {
+        Some(Self {
             ring,
             used: [[false; 2]; 5],
             at: 0,
-        }
+        })
     }
 
     /// Milliseconds of an older frame's picture and of its still.
@@ -167,14 +221,20 @@ impl Timer {
         self.at = (self.at + 1) % self.ring.len();
         let used = std::mem::take(&mut self.used[self.at]);
         [0, 1].map(|i| {
-            used[i].then(|| {
-                let mut ns = 0u64;
-                // Sound: the query has ended, and its result is one u64.
-                unsafe {
-                    mq::gl::glGetQueryObjectui64v(self.ring[self.at][i], QUERY_RESULT, &mut ns)
-                };
-                ns as f64 / 1e6
-            })
+            if !used[i] {
+                return None;
+            }
+            let (query, mut ready, mut ns) = (self.ring[self.at][i], 0, 0u64);
+            // Sound: the query has ended, and each result is one number. A
+            // late one is left out, because asking for it would wait.
+            unsafe {
+                mq::gl::glGetQueryObjectiv(query, QUERY_READY, &mut ready);
+                if ready == 0 {
+                    return None;
+                }
+                mq::gl::glGetQueryObjectui64v(query, QUERY_RESULT, &mut ns);
+            }
+            Some(ns as f64 / 1e6)
         })
     }
     fn start(&mut self, i: usize) {
@@ -185,6 +245,15 @@ impl Timer {
     fn stop(&mut self) {
         // Sound: follows `start`.
         unsafe { mq::gl::glEndQuery(TIME_ELAPSED) };
+    }
+}
+
+impl Drop for Timer {
+    fn drop(&mut self) {
+        for slot in &self.ring {
+            // Sound: exactly two names, made in `new`.
+            unsafe { mq::gl::glDeleteQueries(2, slot.as_ptr()) };
+        }
     }
 }
 
@@ -199,6 +268,8 @@ struct Pipelines {
     grade: Pipeline,
     shine: Pipeline,
     smoke: Pipeline,
+    /// To give back at the end.
+    all: Vec<(Pipeline, ShaderId)>,
 }
 
 impl Pipelines {
@@ -206,6 +277,7 @@ impl Pipelines {
         let blend = |to| Some(BlendState::new(Equation::Add, BlendFactor::One, to));
         let sum = blend(BlendFactor::One);
         let over = blend(BlendFactor::OneMinusValue(BlendValue::SourceAlpha));
+        let mut all = Vec::new();
         let mut make = |name, fragment, images: &[&str], uniforms, blend| {
             let recipe = Recipe {
                 name,
@@ -214,9 +286,11 @@ impl Pipelines {
                 uniforms,
                 blend,
             };
-            pipeline(ctx, recipe)
+            let made = pipeline(ctx, recipe)?;
+            all.push(made);
+            Ok::<_, String>(made.0)
         };
-        let lights = ["cells", "field", "art", "chars", "add", "smoke"];
+        let lights = ["cells", "field", "art", "chars", "add", "smoke", "lights"];
         let picture = [
             "cells", "field", "light", "art", "artn", "chars", "add", "smoke", "prev", "fill",
             "fill2",
@@ -232,6 +306,7 @@ impl Pipelines {
             grade: make("grade", sh::GRADE, &["hdr", "bloom"], 0, None)?,
             shine: make("dots that shine", sh::DOT, &[], 0, sum)?,
             smoke: make("dots of smoke", sh::DOT, &[], 0, over)?,
+            all,
         })
     }
 }
@@ -240,8 +315,14 @@ impl Pipelines {
 /// shader and picture: the version a window reports is often just the one that
 /// it asked for.
 pub fn able() -> Result<(), String> {
-    // Sound: macroquad is running, and nothing else holds its context.
-    let ctx = unsafe { get_internal_gl() }.quad_context;
+    let needed = (2 * LIT.0).max(3 * ART.1);
+    let largest = largest();
+    if largest < needed {
+        return Err(format!(
+            "it needs pictures {needed} pixels high, and this takes {largest}"
+        ));
+    }
+    let ctx = renderer();
     let version = ctx.info().gl_version_string;
     let source = ShaderSource::Glsl {
         vertex: sh::VERTEX,
@@ -259,7 +340,7 @@ pub fn able() -> Result<(), String> {
             ));
         }
     }
-    let trial = target(ctx, 4, 4);
+    let trial = target_as_is(ctx, 4, 4);
     ctx.begin_pass(Some(trial.pass), PassAction::Nothing);
     // Sound: only asks about the picture that was just bound.
     let whole = unsafe { mq::gl::glCheckFramebufferStatus(FRAMEBUFFER) } == FRAMEBUFFER_COMPLETE;
@@ -278,10 +359,7 @@ const FRAMEBUFFER_COMPLETE: u32 = 0x8CD5;
 
 /// Largest side of a texture.
 fn largest() -> u32 {
-    let mut side = 0;
-    // Sound: this name has one value.
-    unsafe { mq::gl::glGetIntegerv(0x0D33, &mut side) };
-    side.max(1024) as u32
+    number(0x0D33).max(0) as u32
 }
 
 pub struct Gpu {
@@ -298,7 +376,9 @@ pub struct Gpu {
     field: [Target; 2],
     add: Target,
     smoke: Target,
-    /// Stands in for sparks and smoke when there are none.
+    /// Light that is not seen itself.
+    lights: Target,
+    /// Stands in for these three when there are none.
     nothing: Target,
     emit: Vec<Target>,
     rings: Vec<Target>,
@@ -309,7 +389,7 @@ pub struct Gpu {
     /// The same for the scene without characters.
     still: [Target; 2],
     out: RenderTarget,
-    timer: Timer,
+    timer: Option<Timer>,
     /// What the last picture showed.
     uniforms: Uniforms,
     tick: Option<u64>,
@@ -324,10 +404,11 @@ pub struct Gpu {
 
 impl Gpu {
     /// `world` is the scene at tick 0, whose metal gets its own art. The error
-    /// is ready to be shown.
-    pub fn new(world: &sim::World) -> Result<Self, String> {
-        // Sound: as in `able`.
-        let ctx = unsafe { get_internal_gl() }.quad_context;
+    /// is ready to be shown. `timed` measures the graphics card if it can.
+    pub fn new(world: &sim::World, timed: bool) -> Result<Self, String> {
+        // Macroquad makes this one, so before `ctx`.
+        let out = render_target(1, 1);
+        let ctx = renderer();
         let pipes = Pipelines::new(ctx)?;
         let corners: [f32; 8] = [-1., -1., 1., -1., 1., 1., -1., 1.];
         let fixed = BufferUsage::Immutable;
@@ -365,6 +446,7 @@ impl Gpu {
             field: [(); 2].map(|_| target(ctx, CELLS.0, CELLS.1)),
             add: target(ctx, ART.0, ART.1),
             smoke: target(ctx, ART.0, ART.1),
+            lights: target(ctx, ART.0, ART.1),
             nothing: target(ctx, 1, 1),
             emit: halvings(ctx, LIT, 0, RINGS),
             rings: (0..RINGS)
@@ -374,8 +456,8 @@ impl Gpu {
             scene: [(); 2].map(|_| target(ctx, 1, 1)),
             glow: halvings(ctx, (1, 1), 1, GLOWS),
             still: [(); 2].map(|_| target(ctx, STILL.0, STILL.1)),
-            out: render_target(1, 1),
-            timer: Timer::new(),
+            out,
+            timer: timed.then(Timer::new).flatten(),
             uniforms: [[0.; 4]; 1 + SLOTS],
             tick: None,
             lamps: Vec::new(),
@@ -392,16 +474,18 @@ impl Gpu {
         &self.out.texture
     }
 
-    fn resize(&mut self, ctx: Ctx, size: (u32, u32)) {
+    fn resize(&mut self, size: (u32, u32)) {
         if self.scene[0].size == size {
             return;
         }
+        let ctx = renderer();
         for t in self.scene.iter().chain(&self.glow) {
             // Also deletes the texture.
             ctx.delete_render_pass(t.pass);
         }
         self.scene = [(); 2].map(|_| target(ctx, size.0, size.1));
         self.glow = halvings(ctx, size, 1, GLOWS);
+        // Macroquad makes the new one and drops the old, so `ctx` ends here.
         self.out = render_target(size.0, size.1);
     }
 
@@ -430,18 +514,23 @@ impl Gpu {
     /// Particles, smoke first because it is drawn into its own picture.
     fn particles(&mut self, ctx: Ctx) {
         self.vertices.clear();
-        let mut count = [0; 2];
-        for (i, soft) in [true, false].into_iter().enumerate() {
+        let mut count = [0; 3];
+        for (i, count) in count.iter_mut().enumerate() {
             for dot in &self.particles {
                 let kind = match dot.kind {
                     Kind::Spark => 0.,
-                    Kind::Glow => 0.5,
+                    Kind::Glow | Kind::Light => 0.5,
                     Kind::Smoke(shape) => 1. + shape,
                 };
-                if (kind >= 1.) != soft || self.vertices.len() == MAX_DOTS * 4 {
+                let list = match dot.kind {
+                    Kind::Smoke(_) => 0,
+                    Kind::Spark | Kind::Glow => 1,
+                    Kind::Light => 2,
+                };
+                if list != i || self.vertices.len() == MAX_DOTS * 4 {
                     continue;
                 }
-                count[i] += 1;
+                *count += 1;
                 for (u, v) in [(0., 0.), (1., 0.), (1., 1.), (0., 1.)] {
                     let place = |at: f32, k: f32| at + (k * 2. - 1.) * dot.half;
                     self.vertices.push(Vertex {
@@ -459,6 +548,12 @@ impl Gpu {
         for (pipe, to, first, count) in [
             (&self.pipes.smoke, self.smoke.pass, 0, count[0]),
             (&self.pipes.shine, self.add.pass, count[0], count[1]),
+            (
+                &self.pipes.shine,
+                self.lights.pass,
+                count[0] + count[1],
+                count[2],
+            ),
         ] {
             ctx.begin_pass(Some(to), PassAction::clear_color(0., 0., 0., 0.));
             if count > 0 {
@@ -470,16 +565,18 @@ impl Gpu {
         }
     }
 
-    /// Spread the light of everything that `uniforms`, `add` and `smoke` show.
-    fn light(&self, ctx: Ctx, uniforms: &Uniforms, add: &Target, smoke: &Target) {
+    /// Spread the light of everything that `uniforms` and `dots` show: what
+    /// glows, smoke, and light that is not seen itself.
+    fn light(&self, ctx: Ctx, uniforms: &Uniforms, dots: [&Target; 3]) {
         let pipes = &self.pipes;
         let images = [
             self.cells,
             self.field[0].tex,
             self.art,
             self.chars,
-            add.tex,
-            smoke.tex,
+            dots[0].tex,
+            dots[1].tex,
+            dots[2].tex,
         ];
         self.run(ctx, (&pipes.emit, self.emit[0].pass), &images, uniforms);
         for pair in self.emit.windows(2) {
@@ -534,18 +631,15 @@ impl Gpu {
     /// Draw one frame. `dots` are the sparks and smoke of the effects, and
     /// `size` is in screen pixels.
     pub fn draw(&mut self, game: &game::Game, figures: &Figures, dots: &[Dot], size: (u32, u32)) {
-        // Sound: as in `able`. Macroquad draws what it has collected first.
-        let mut gl = unsafe { get_internal_gl() };
-        gl.flush();
-        let ctx = gl.quad_context;
-        let size = picture_size(size.0 as f32, size.1 as f32, self.largest);
-        self.resize(ctx, size);
+        self.resize(picture_size(size.0 as f32, size.1 as f32, self.largest));
+        let ctx = renderer();
         self.particles.clear();
-        self.particles.extend_from_slice(dots);
+        // First, so that they never lack room.
         scene::action(game, &mut self.particles);
+        self.particles.extend_from_slice(dots);
         scene::cells(game, &self.tones, &mut self.bytes);
 
-        self.timer.start(0);
+        self.start(0);
         ctx.texture_update(self.cells, &self.bytes);
         if !scene::shining(game).eq(self.lamps.iter()) {
             self.lamps = scene::shining(game).copied().collect();
@@ -582,7 +676,7 @@ impl Gpu {
             let flag = |on| f32::from(u8::from(on));
             *row = [slot.at.0, slot.at.1, flag(slot.shown), flag(slot.hurt)];
         }
-        self.light(ctx, &self.uniforms, &self.add, &self.smoke);
+        self.light(ctx, &self.uniforms, [&self.add, &self.smoke, &self.lights]);
         self.scene.swap(0, 1);
         self.scene(ctx, &self.scene, &self.uniforms, (&self.add, &self.smoke));
         let mut from = &self.scene[0];
@@ -598,7 +692,7 @@ impl Gpu {
         }
         let to = (&self.pipes.grade, self.out.render_pass.raw_miniquad_id());
         self.run(ctx, to, &[self.scene[0].tex, self.glow[0].tex], &[]);
-        self.timer.stop();
+        self.stop();
     }
 
     /// Draw the moment of the last `draw` again, small and without characters,
@@ -606,21 +700,30 @@ impl Gpu {
     /// too. Player sight keeps this as its memory (E4.12). The result is light,
     /// not screen colours, in `still`.
     pub fn draw_still(&mut self) {
-        // Sound: as in `able`.
-        let ctx = unsafe { get_internal_gl() }.quad_context;
+        let ctx = renderer();
         let mut empty: Uniforms = [[0.; 4]; 1 + SLOTS];
         empty[0] = self.uniforms[0];
-        self.timer.start(1);
-        self.light(ctx, &empty, &self.nothing, &self.nothing);
+        self.start(1);
+        self.light(ctx, &empty, [&self.nothing; 3]);
         self.still.swap(0, 1);
         self.scene(ctx, &self.still, &empty, (&self.nothing, &self.nothing));
-        self.timer.stop();
+        self.stop();
+    }
+
+    fn start(&mut self, part: usize) {
+        if let Some(timer) = &mut self.timer {
+            timer.start(part);
+        }
+    }
+    fn stop(&mut self) {
+        if let Some(timer) = &mut self.timer {
+            timer.stop();
+        }
     }
 
     /// Width and pixels of the last still. Slow, for checks.
     pub fn read_still(&self) -> (usize, Vec<[f32; 4]>) {
-        // Sound: as in `able`.
-        let ctx = unsafe { get_internal_gl() }.quad_context;
+        let ctx = renderer();
         // Miniquad reads these targets as four floats for each pixel.
         let mut bytes = vec![0; (STILL.0 * STILL.1) as usize * 16];
         ctx.texture_read_pixels(self.still[0].tex, &mut bytes);
@@ -634,15 +737,56 @@ impl Gpu {
     }
 
     /// Milliseconds the graphics card spent on a picture and on a still a few
-    /// frames ago. Call once per frame, before drawing.
+    /// frames ago, if they are measured. Call once per frame, before drawing.
     pub fn times(&mut self) -> [Option<f64>; 2] {
-        self.timer.next()
+        self.timer.as_mut().map_or([None; 2], Timer::next)
+    }
+}
+
+/// Give everything back. `main` ends its loop itself when the window closes,
+/// so OpenGL still runs here.
+impl Drop for Gpu {
+    fn drop(&mut self) {
+        let ctx = renderer();
+        for (pipe, shader) in self.pipes.all.drain(..) {
+            ctx.delete_pipeline(pipe);
+            ctx.delete_shader(shader);
+        }
+        let single = [&self.add, &self.smoke, &self.lights, &self.nothing];
+        let pairs = self.field.iter().chain(&self.scene).chain(&self.still);
+        let lists = [&self.emit, &self.rings, &self.fill, &self.glow];
+        for t in single
+            .into_iter()
+            .chain(pairs)
+            .chain(lists.into_iter().flatten())
+        {
+            // Also deletes the texture.
+            ctx.delete_render_pass(t.pass);
+        }
+        for tex in [self.art, self.artn, self.chars, self.cells] {
+            ctx.delete_texture(tex);
+        }
+        for buffer in [self.quad, self.quad_index, self.dots, self.dots_index] {
+            ctx.delete_buffer(buffer);
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn timers_need_a_new_version_or_the_extension() {
+        let unasked = |_: &str| panic!("not a question for this version");
+        assert!(has_timers((3, 3), unasked));
+        assert!(has_timers((4, 0), unasked));
+        // What Windows gives. The extension decides.
+        assert!(has_timers((3, 1), |name| name == "GL_ARB_timer_query"));
+        assert!(!has_timers((3, 1), |_| false));
+        assert!(!has_timers((2, 1), unasked));
+        assert!(!has_timers((0, 0), unasked));
+    }
 
     #[test]
     fn a_shader_error_names_the_shader_and_the_way_out() {
