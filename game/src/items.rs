@@ -59,6 +59,11 @@ pub const ARMOUR: [Armour; 2] = [
     },
 ];
 
+/// Ticks from the press of a swap until the other weapon can be used.
+pub const SWAP_TICKS: u8 = 8;
+/// Ticks for which a press that came too early is remembered.
+pub const EARLY_TICKS: u8 = 10;
+
 pub struct Gun {
     pub name: &'static str,
     pub damage: u16,
@@ -71,6 +76,8 @@ pub struct Gun {
     pub loose_radius: u8,
     pub metal_radius: u8,
     pub speed: i32,
+    /// Row of the shot on the second button. Both shots share one cooldown.
+    pub second: Option<u8>,
 }
 pub const GUNS: [Gun; 2] = [
     Gun {
@@ -84,6 +91,7 @@ pub const GUNS: [Gun; 2] = [
         loose_radius: 2,
         metal_radius: 1,
         speed: 6 * 256,
+        second: Some(1),
     },
     Gun {
         name: "Scatter gun",
@@ -96,6 +104,7 @@ pub const GUNS: [Gun; 2] = [
         loose_radius: 1,
         metal_radius: 0,
         speed: 6 * 256,
+        second: None,
     },
 ];
 

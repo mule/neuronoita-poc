@@ -1,6 +1,10 @@
 //! One volley per trigger interval. Positions and distances use 1/256 cell.
+//!
+//! Shots leave the shoulder and go to the aimed cell. The gun must be in hand,
+//! and no swing, kick or swap may be running. The attack button repeats while
+//! it is held. The second button gives one shot for each press and goes first.
 use crate::{
-    Bolt, CELL, Character, Flying, Input, Vector, WIDTH, debris, health,
+    Action, Bolt, CELL, Character, Flying, Hand, Input, Vector, WIDTH, debris, health,
     items::{GUNS, Gun},
 };
 use sim::{Material::*, World};
@@ -19,11 +23,24 @@ pub fn step(
             continue;
         }
         c.gun_cooldown = c.gun_cooldown.saturating_sub(1);
-        if c.gun_cooldown == 0
-            && c.input.held & Input::ATTACK != 0
-            && let Some(gun) = GUNS.get(usize::from(c.loadout.ranged))
-            && fire(c, owner as u8, gun, world.tick(), bolts)
+        if c.gun_cooldown != 0
+            || c.hand != Hand::Gun
+            || c.swap_ticks != 0
+            || c.swing.action != Action::Idle
         {
+            continue;
+        }
+        let row = c.loadout.ranged;
+        let second = GUNS.get(usize::from(row)).and_then(|g| g.second);
+        let (bit, row) = match second {
+            Some(second) if c.wants(Input::SECOND) => (Input::SECOND, second),
+            _ if c.input.held & Input::ATTACK != 0 || c.wants(Input::ATTACK) => {
+                (Input::ATTACK, row)
+            }
+            _ => continue,
+        };
+        if fire(c, owner as u8, row, world.tick(), bolts) {
+            c.used(bit);
             fired |= 1 << owner;
         }
     }
@@ -74,29 +91,24 @@ fn directed((x, y): Vector, angle: i64, speed: i32) -> Vector {
     (scale(x), scale(y))
 }
 
-/// False if there is no room for the shot.
-fn fire(c: &mut Character, owner: u8, gun: &Gun, tick: u64, bolts: &mut [Option<Bolt>]) -> bool {
+/// False if there is no such gun or no room for the shot.
+fn fire(c: &mut Character, owner: u8, row: u8, tick: u64, bolts: &mut [Option<Bolt>]) -> bool {
+    let Some(gun) = GUNS.get(usize::from(row)) else {
+        return false;
+    };
     // Reserve a complete shot or retry on the next held tick.
     if gun.pellets == 0 || bolts.iter().filter(|b| b.is_none()).count() < usize::from(gun.pellets) {
         return false;
     }
-    let (x, y) = c.input.aim;
-    let side = if x < 0 || (x == 0 && !c.facing_right) {
+    let aim = c.aim();
+    let side = if aim.0 < 0 || (aim.0 == 0 && !c.facing_right) {
         -1
     } else {
         1
     };
-    let aim = if (x, y) == (0, 0) {
-        (side, 0)
-    } else {
-        (i32::from(x), i32::from(y))
-    };
-    // Choose the subcell on the aimed side of each centre line.
-    let (cx, cy) = c.centre();
-    let position = (
-        cx.div_euclid(CELL) * CELL - i32::from(side < 0),
-        cy.div_euclid(CELL) * CELL - i32::from(y < 0),
-    );
+    // Choose the subcell on the aimed side of the middle line.
+    let (x, y) = c.shoulder();
+    let position = (x - i32::from(side < 0), y);
     let gaps = i64::from(gun.pellets - 1);
     let mut free = bolts.iter_mut().filter(|b| b.is_none());
     for n in 0..=gaps {
@@ -105,7 +117,7 @@ fn fire(c: &mut Character, owner: u8, gun: &Gun, tick: u64, bolts: &mut [Option<
             (2 * n - gaps) * 500 * i64::from(gun.fan_degrees) * i64::from(side) / gaps.max(1);
         *free.next().unwrap() = Some(Bolt {
             owner,
-            gun: c.loadout.ranged,
+            gun: row,
             position,
             velocity: directed(aim, angle, gun.speed),
             remaining: i32::from(gun.range) * CELL,
@@ -221,8 +233,15 @@ mod tests {
     use crate::{FULL_HEALTH, Game, LOW, Loadout};
     use sim::Cell;
 
+    /// The shoulder is in row 20, right of the left edge of column 20. The aim
+    /// counts from the shoulder.
     fn shooter(gun: u8, aim: (i16, i16)) -> Character {
-        let mut c = Character::new((17 * CELL, 14 * CELL), Loadout::default());
+        let mut c = Character::new((17 * CELL, 18 * CELL), Loadout::default());
+        let aim = if aim == (0, 0) {
+            aim
+        } else {
+            (aim.0, aim.1.saturating_sub(4))
+        };
         c.loadout.ranged = gun;
         c.input = Input {
             held: Input::ATTACK,
@@ -351,7 +370,7 @@ mod tests {
                     assert_eq!(world.get(column(x), 20).unwrap().material, material);
                 }
             }
-            // A 5:2 ray clips (22,20) before entering (22,21).
+            // A 5:1 ray clips (22,20) before entering (22,21).
             let mut world = World::new(40, 40, 42).unwrap();
             world.set(column(20), 20, Cell::new(Plasma));
             world.set(column(21), 20, Cell::new(Steam));
@@ -360,7 +379,7 @@ mod tests {
             let mut flying = [None];
             step(
                 &mut world,
-                &mut [shooter(0, (5 * side, 2))],
+                &mut [shooter(0, (5 * side, 1))],
                 &mut bolts,
                 &mut flying,
             );
@@ -368,7 +387,7 @@ mod tests {
             let f = flying[0].unwrap();
             assert_eq!(f.landing, (column(22), 20));
             assert_eq!(f.cell.material, Regolith);
-            assert_eq!(f.velocity, (i32::from(side) * 178, -185));
+            assert_eq!(f.velocity, (i32::from(side) * 188, -219));
             assert_eq!(world.get(column(20), 20).unwrap().material, Plasma);
             assert_eq!(world.get(column(21), 20).unwrap().material, Steam);
         }
@@ -423,7 +442,7 @@ mod tests {
             Character::new((26 * CELL, 14 * CELL), Loadout::default()),
         ];
         let mut bolts = [None; 5];
-        fire(&mut actors[0], 0, &GUNS[1], 0, &mut bolts);
+        fire(&mut actors[0], 0, 1, 0, &mut bolts);
         let mut centre = [bolts[2]];
         actors[0].input.held = 0;
         for _ in 0..3 {
@@ -491,7 +510,7 @@ mod tests {
 
     #[test]
     fn vertical_reach_matches_above_the_head_and_below_the_feet() {
-        for (direction, last) in [(-1, 19), (1, 340)] {
+        for (direction, last) in [(-1, 16), (1, 336)] {
             for extra in 0..=1 {
                 let mut world = World::new(40, 360, 42).unwrap();
                 let mut actors = [shooter(0, (0, direction))];
@@ -514,7 +533,7 @@ mod tests {
         for (dx, dy) in [(1, 1), (-1, 1), (1, -1), (-1, -1)] {
             let mut world = World::new(40, 40, 42).unwrap();
             let mut bolts = [None];
-            fire(&mut shooter(0, (dx, dy)), 0, &GUNS[0], 0, &mut bolts);
+            fire(&mut shooter(0, (dx, dy)), 0, 0, 0, &mut bolts);
             let offset = |d| 20 * CELL + if d > 0 { 127 } else { 128 };
             bolts[0].as_mut().unwrap().position = (offset(dx), offset(dy));
             let row = (20 + i32::from(dy)) as u32;
@@ -584,7 +603,7 @@ mod tests {
             // Put a bolt just outside, with alloy directly adjacent to it.
             // An in-flight bolt would have hit that alloy before leaving.
             world.set(edge.0, edge.1, Cell::new(Alloy));
-            fire(&mut actors[0], 0, &GUNS[0], 0, &mut bolts);
+            fire(&mut actors[0], 0, 0, 0, &mut bolts);
             bolts[0].as_mut().unwrap().position = (
                 (edge.0 as i32 + i32::from(aim.0)) * CELL,
                 (edge.1 as i32 + i32::from(aim.1)) * CELL,
@@ -609,13 +628,7 @@ mod tests {
                 }
                 let mut flying = [None; crate::MAX_FLYING];
                 let mut bolts = [None; 5];
-                fire(
-                    &mut shooter(gun, (1, 0)),
-                    0,
-                    &GUNS[gun as usize],
-                    0,
-                    &mut bolts,
-                );
+                fire(&mut shooter(gun, (1, 0)), 0, gun, 0, &mut bolts);
                 let mut bolt = bolts[gun as usize * 2].unwrap();
                 bolt.position.0 = 25 * CELL;
                 step(&mut world, &mut [], &mut [Some(bolt)], &mut flying);
@@ -723,8 +736,8 @@ mod tests {
             for row in 10..30 {
                 let mut world = World::new(80, 40, 42).unwrap();
                 let mut shooter = shooter(0, (1, 0));
-                // A standing body fires from six rows below its top.
-                shooter.position.1 = (row - 6) * CELL;
+                // The shoulder is in the third row.
+                shooter.position.1 = (row - 2) * CELL;
                 let mut target = Character::new((40 * CELL, 14 * CELL), Loadout::default());
                 if low {
                     target.movement.low = true;
@@ -777,16 +790,16 @@ mod tests {
     }
 
     #[test]
-    fn a_crouching_body_fires_from_its_own_middle() {
-        for (aim, row) in [((1, 0), 22), ((0, 1), 22), ((0, -1), 21)] {
+    fn a_crouching_body_fires_from_its_own_shoulder() {
+        for aim in [(1, 0), (0, 1), (0, -1)] {
             let mut world = World::new(60, 40, 42).unwrap();
             let mut c = shooter(0, aim);
             c.movement.low = true;
             c.position.1 = 19 * CELL;
             let mut bolts = [None];
             let mut actors = [c];
-            fire(&mut actors[0], 0, &GUNS[0], world.tick(), &mut bolts);
-            assert_eq!(bolts[0].unwrap().position.1.div_euclid(CELL), row);
+            fire(&mut actors[0], 0, 0, world.tick(), &mut bolts);
+            assert_eq!(bolts[0].unwrap().position.1.div_euclid(CELL), 21);
             // It leaves the shooter alone.
             step(&mut world, &mut actors, &mut bolts, &mut []);
             assert_eq!(actors[0].pending_damage, 0);

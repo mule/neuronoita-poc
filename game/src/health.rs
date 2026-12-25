@@ -588,6 +588,8 @@ mod tests {
             loadout,
             hand: crate::Hand::Sword,
             swap_ticks: 23,
+            early: Input::KICK,
+            early_ticks: 7,
             torch: true,
             movement: Movement {
                 grounded: true,

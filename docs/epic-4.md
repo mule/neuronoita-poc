@@ -414,13 +414,16 @@ Without characters, only step 5 runs.
 - `Game::break_lamp` puts out all lamps with an id, unless one of them is caged. It shows after the next light step.
 - A gun flash comes only from the bits of `ranged::step`, never from the cooldown or the bolts. Every kind of shot must set its bit, on the tick it is fired.
 - `Character::height()` is this body's height. `HEIGHT` is only the standing height.
-- `swap_ticks` counts down after a swap. Nothing sets it until E4.5.
+- `swap_ticks` counts down after a swap. No attack starts before it is 0.
+- `early` is the bit of one press that came too early, and `early_ticks` counts down from 10 until it is forgotten. It acts as soon as it can, with the weapon that is in hand by then. A newer press replaces it, and death clears it. Second with the sword in hand and a swap during a swap are not kept.
+- `Character::shoulder` is where shots and slashes start. `Character::aim` leads from there to the aimed cell. `Input::aim` still counts from the centre.
+- `Gun::second` names the row of the shot on the second button. Both shots share `gun_cooldown`.
 - Bit 9 switches `Character::torch`. A dead character gives no light, whatever is switched on.
 - A new or respawned character stands, holds the gun and has the torch off.
 
 ### Digest
 
-`Game::digest` adds `hand`, `swap_ticks` and `torch` after the loadout, and `low` after the landing speed. After the flying cells come the lamps with their broken flags, room light, moving lights, the lamp's turn, the gun flashes, the light grid and the guards. Each of these lists starts with its length, except the grid, which is folded into a few numbers. `light.rs` and `guard.rs` list their own fields, so a new field there needs no change in `digest.rs`.
+`Game::digest` adds `hand`, `swap_ticks`, `early`, `early_ticks` and `torch` after the loadout, and `low` after the landing speed. After the flying cells come the lamps with their broken flags, room light, moving lights, the lamp's turn, the gun flashes, the light grid and the guards. Each of these lists starts with its length, except the grid, which is folded into a few numbers. `light.rs` and `guard.rs` list their own fields, so a new field there needs no change in `digest.rs`.
 
 ### Raw 3D files
 

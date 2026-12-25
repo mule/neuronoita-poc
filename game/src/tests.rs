@@ -18,13 +18,13 @@ fn legacy_chamber_ignores_controls() {
 fn equipment_changes_only_on_edges_and_dummies_receive_no_input() {
     let mut game = Game::arena(42);
     let input = Input {
-        held: Input::SWAP | Input::NEXT_OUTFIT,
+        held: Input::NEXT_OUTFIT,
         aim: (9, -8),
     };
     for _ in 0..2 {
         game.step(input);
         let player = &game.characters()[0];
-        assert_eq!((player.loadout.ranged, player.loadout.outfit), (1, 1));
+        assert_eq!((player.loadout.ranged, player.loadout.outfit), (0, 1));
         for dummy in &game.characters()[1..] {
             assert_eq!(dummy.input, Input::default());
             assert_eq!(dummy.pressed, 0);
@@ -92,8 +92,9 @@ fn the_character_faces_the_aim_and_attacks_go_there() {
     for mirrored in [false, true] {
         let side = |x: i16| if mirrored { -x } else { x };
         let run = if mirrored { Input::LEFT } else { Input::RIGHT };
-        for attack in [Input::SECOND, Input::KICK] {
+        for attack in [Input::ATTACK, Input::KICK] {
             let mut game = Game::arena(42);
+            game.characters[0].hand = Hand::Sword;
             // Open floor on both sides.
             game.characters[0].position = (190 * CELL, 142 * CELL);
             let mut step = |held, aim| {
@@ -189,6 +190,8 @@ fn digest_covers_every_epic_4_field() {
         "low": |g| g.characters[1].movement.low = true;
         "hand": |g| g.characters[1].hand = Hand::Sword;
         "swap": |g| g.characters[1].swap_ticks = 1;
+        "early": |g| g.characters[1].early = Input::KICK;
+        "early ticks": |g| g.characters[1].early_ticks = 2;
         "torch": |g| g.characters[1].torch = true;
         "no lamp": |g| (g.light.lamps, g.light.broken) = Default::default();
         "lamp id": |g| g.light.lamps[0].id = 4;
@@ -351,4 +354,371 @@ fn a_scene_with_a_bad_cast_is_refused() {
     assert!(refused(
         |s| s.guards = vec![Guard::new(1, (0, 9), (0, 9)); 2]
     ));
+}
+
+const LEVEL: (i16, i16) = (20, -4);
+
+/// One tick with these buttons and a level aim to the right.
+fn tick(game: &mut Game, held: u16) -> Character {
+    game.step(Input { held, aim: LEVEL });
+    game.characters()[0]
+}
+/// Bolts in flight that this tick fired.
+fn shots(game: &Game) -> usize {
+    let now = game.world().tick() - 1;
+    let bolts = game.bolts().iter().flatten();
+    bolts.filter(|b| b.owner == 0 && b.fired_at == now).count()
+}
+
+#[test]
+fn a_swap_takes_eight_ticks_and_needs_a_new_press() {
+    for (hand, attacks) in [(Hand::Sword, false), (Hand::Gun, true)] {
+        let mut game = Game::arena(42);
+        if hand == Hand::Gun {
+            game.characters[0].hand = Hand::Sword;
+        }
+        // Held all the time. The gun repeats while held, the sword does not.
+        let all = Input::SWAP | Input::ATTACK;
+        for t in 0..8 {
+            let c = tick(&mut game, all);
+            assert_eq!((c.hand, c.swap_ticks), (hand, 8 - t), "tick {t}");
+            assert_eq!((c.swing.action, shots(&game)), (Action::Idle, 0));
+        }
+        let c = tick(&mut game, all);
+        assert_eq!((c.hand, c.swap_ticks), (hand, 0));
+        assert_eq!(shots(&game) == 1, attacks);
+        for _ in 0..30 {
+            assert_eq!(tick(&mut game, Input::SWAP).hand, hand);
+        }
+    }
+}
+
+/// Random buttons for ten minutes of play, for every character at once.
+#[test]
+fn a_shot_a_swing_and_a_swap_never_share_a_tick() {
+    let mut seed = 7_u64;
+    let mut roll = |n: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % n
+    };
+    let mut world = World::new(200, 60, 1).unwrap();
+    let mut cast: Vec<Character> = (0..4)
+        .map(|i| Character::new(((20 + 40 * i) * CELL, 20 * CELL), Loadout::default()))
+        .collect();
+    let mut flying = vec![None; 64];
+    let mut bolts = [None; MAX_BOLTS];
+    let (mut seen, mut both) = ([0; 5], 0);
+    for t in 0..36_000 {
+        for c in &mut cast {
+            let mut held = c.input.held;
+            for bit in [Input::ATTACK, Input::SECOND, Input::KICK, Input::SWAP] {
+                if roll(8) == 0 {
+                    held ^= bit;
+                }
+            }
+            c.pressed = held & !c.input.held;
+            c.input.held = held;
+            hands(c);
+        }
+        let before = cast.clone();
+        melee::step(&mut world, &mut cast, &mut flying);
+        let fired = ranged::step(&mut world, &mut cast, &mut bolts, &mut flying);
+        for (i, (old, c)) in before.iter().zip(&cast).enumerate() {
+            let shot = fired & 1 << i != 0;
+            let marked = c.gun_cooldown > old.gun_cooldown.saturating_sub(1);
+            assert_eq!(shot, marked, "every shot is reported");
+            both += usize::from(shot && old.swing.action != Action::Idle);
+            let swing = c.swing.action;
+            if shot {
+                assert_eq!((swing, c.hand), (Action::Idle, Hand::Gun), "tick {t}");
+                seen[usize::from(c.gun_cooldown == items::GUNS[1].interval)] += 1;
+            }
+            if swing == Action::Blade {
+                assert_eq!(c.hand, Hand::Sword, "tick {t}");
+            }
+            if c.swap_ticks != 0 {
+                assert!(!shot && swing == Action::Idle, "tick {t}");
+            }
+            seen[2 + swing as usize] += 1;
+        }
+        world.step();
+    }
+    assert!(seen.iter().all(|&n| n > 500), "{seen:?}");
+    assert!(both > 0, "a shot right after the last tick of a swing");
+}
+
+#[test]
+fn each_button_does_its_part_with_the_weapon_in_hand() {
+    use Input as I;
+    for (hand, held, bolts, action) in [
+        (Hand::Gun, I::ATTACK, 1, Action::Idle),
+        (Hand::Gun, I::SECOND, 5, Action::Idle),
+        (Hand::Gun, I::SECOND | I::ATTACK, 5, Action::Idle),
+        (Hand::Gun, I::KICK, 0, Action::Kick),
+        (Hand::Gun, I::KICK | I::SECOND | I::ATTACK, 0, Action::Kick),
+        (Hand::Sword, I::ATTACK, 0, Action::Blade),
+        (Hand::Sword, I::SECOND, 0, Action::Idle),
+        (Hand::Sword, I::KICK, 0, Action::Kick),
+        (Hand::Sword, I::KICK | I::ATTACK, 0, Action::Blade),
+    ] {
+        let mut game = Game::arena(42);
+        game.characters[0].hand = hand;
+        let c = tick(&mut game, held);
+        assert_eq!(
+            (shots(&game), c.swing.action),
+            (bolts, action),
+            "{hand:?} {held}"
+        );
+        assert_eq!(
+            (c.hand, c.input.held),
+            (hand, held),
+            "held reaches the game"
+        );
+        // The scatter shot has a flash of its own.
+        assert_eq!(game.lights().len(), usize::from(bolts > 0));
+        // Held on, the second button gives no other shot and never swaps.
+        for _ in 0..60 {
+            let c = tick(&mut game, held & I::SECOND);
+            assert_eq!((shots(&game), c.hand), (0, hand));
+        }
+    }
+}
+
+#[test]
+fn an_early_press_is_kept_for_ten_ticks() {
+    // How many ticks after a press the thing happened, if at all.
+    let wait = |game: &mut Game, bit: u16, done: &dyn Fn(&Game, &Character) -> bool| {
+        (0..40).find(|&t| {
+            let c = tick(game, if t == 0 { bit } else { 0 });
+            done(game, &c)
+        })
+    };
+    let start = |hand, bit, ticks| {
+        let mut game = Game::arena(42);
+        game.characters[0].hand = hand;
+        for t in 0..ticks {
+            tick(&mut game, if t == 0 { bit } else { 0 });
+        }
+        game
+    };
+    let fan = |g: &Game, _: &Character| shots(g) == 5;
+    let one = |g: &Game, _: &Character| shots(g) == 1;
+    let swing = |_: &Game, c: &Character| c.swing.action == Action::Blade && c.swing.age == 0;
+    let swap = |_: &Game, c: &Character| c.swap_ticks == items::SWAP_TICKS;
+
+    // A swing starts at 0 and leaves the character free at tick 18.
+    for (at, expected) in [(8, None), (9, Some(9)), (17, Some(1)), (18, Some(0))] {
+        let mut game = start(Hand::Sword, Input::ATTACK, at);
+        assert_eq!(wait(&mut game, Input::ATTACK, &swing), expected, "at {at}");
+    }
+    // A swap sees the end of the swing one tick later.
+    for (at, expected) in [(9, None), (10, Some(9)), (18, Some(1)), (19, Some(0))] {
+        let mut game = start(Hand::Sword, Input::ATTACK, at);
+        assert_eq!(wait(&mut game, Input::SWAP, &swap), expected, "at {at}");
+    }
+    // The pistol is ready again after 12 ticks, also for the scatter shot.
+    for (at, expected) in [(2, None), (3, Some(9)), (12, Some(0))] {
+        let mut game = start(Hand::Gun, Input::ATTACK, at);
+        assert_eq!(wait(&mut game, Input::ATTACK, &one), expected, "at {at}");
+        let mut game = start(Hand::Gun, Input::ATTACK, at);
+        assert_eq!(wait(&mut game, Input::SECOND, &fan), expected, "at {at}");
+    }
+    // Used once, and with the weapon that is in hand by then.
+    let mut game = start(Hand::Gun, Input::SWAP, 1);
+    assert_eq!(wait(&mut game, Input::ATTACK, &swing), Some(7));
+    for _ in 0..40 {
+        assert!(
+            tick(&mut game, 0).swing.age > 0 || game.characters()[0].swing.action == Action::Idle
+        );
+    }
+    let mut game = start(Hand::Sword, Input::SWAP, 1);
+    assert_eq!(wait(&mut game, Input::ATTACK, &one), Some(7));
+    assert_eq!(wait(&mut game, 0, &one), None);
+}
+
+#[test]
+fn some_early_presses_are_forgotten() {
+    // A parry asked for with the sword never becomes a scatter shot.
+    for held in [Input::SECOND, Input::SECOND | Input::SWAP] {
+        let mut game = Game::arena(42);
+        game.characters[0].hand = Hand::Sword;
+        tick(&mut game, held);
+        for _ in 0..40 {
+            tick(
+                &mut game,
+                (Input::SWAP | Input::SECOND)
+                    & if held & Input::SWAP == 0 {
+                        !0
+                    } else {
+                        Input::SECOND
+                    },
+            );
+            assert_eq!(shots(&game), 0);
+        }
+        assert_eq!(game.characters()[0].hand, Hand::Gun);
+    }
+    // A scatter shot that waits for the gun is gone once the sword comes out.
+    let mut game = Game::arena(42);
+    tick(&mut game, Input::ATTACK);
+    tick(&mut game, Input::SECOND);
+    assert_eq!(game.characters()[0].early, Input::SECOND);
+    assert_eq!(tick(&mut game, Input::SWAP).early, 0);
+    // Two turns of the wheel swap once.
+    let mut game = Game::arena(42);
+    for t in 0..40 {
+        let c = tick(&mut game, if t % 2 == 0 && t < 8 { Input::SWAP } else { 0 });
+        assert_eq!(c.hand, Hand::Sword);
+    }
+    // Death forgets, and a new life starts with the gun and no torch.
+    let mut game = Game::arena(42);
+    tick(&mut game, Input::SWAP | Input::TORCH);
+    tick(&mut game, Input::KICK);
+    game.characters[0].pending_damage = u16::MAX;
+    for _ in 0..70 {
+        let c = tick(&mut game, 0);
+        assert_eq!(c.swing.action, Action::Idle);
+        assert!(c.health == 0 || c.early == 0);
+    }
+    let c = game.characters()[0];
+    assert_eq!((c.health, c.hand, c.torch), (FULL_HEALTH, Hand::Gun, false));
+    assert_eq!((c.early, c.early_ticks, c.swap_ticks), (0, 0, 0));
+}
+
+/// Shots pass through the cell under the pointer and slashes cut it, from both
+/// poses, at every height within a cell and in both directions.
+#[test]
+fn attacks_go_from_the_shoulder_to_the_pointed_cell() {
+    for low in [false, true] {
+        for part in [0, 100, 128, 200, 255] {
+            for (dx, dy) in [
+                (9, 0),
+                (9, 5),
+                (-10, 3),
+                (7, -9),
+                (-8, -8),
+                (0, 9),
+                (3, -11),
+            ] {
+                let mut c = Character::new((57 * CELL + 128, 50 * CELL + part), Loadout::default());
+                c.movement.low = low;
+                let (x, y) = c.shoulder();
+                assert_eq!((x, y), (60 * CELL, 52 * CELL + 128));
+                let target = (60 + dx, 52 + dy);
+                let centre = c.centre();
+                c.input.aim = (
+                    (target.0 - centre.0.div_euclid(CELL)) as i16,
+                    (target.1 - centre.1.div_euclid(CELL)) as i16,
+                );
+                assert_eq!(c.aim(), (dx, dy));
+                let metal = || {
+                    let mut world = World::new(120, 100, 1).unwrap();
+                    // Mirrored bolts start one step to the left of the line.
+                    for x in if dx < 0 {
+                        target.0 - 1..=target.0
+                    } else {
+                        target.0..=target.0
+                    } {
+                        world.set(
+                            x as u32,
+                            target.1 as u32,
+                            sim::Cell::new(sim::Material::Alloy),
+                        );
+                    }
+                    world
+                };
+                let gone = |world: &World| {
+                    world
+                        .cells()
+                        .iter()
+                        .all(|c| c.material != sim::Material::Alloy)
+                };
+
+                let mut world = metal();
+                let mut flying = vec![None; 64];
+                let mut shooter = [Character {
+                    pressed: Input::ATTACK,
+                    ..c
+                }];
+                let mut bolts = [None];
+                for _ in 0..6 {
+                    ranged::step(&mut world, &mut shooter, &mut bolts, &mut flying);
+                    shooter[0].pressed = 0;
+                }
+                assert!(gone(&world), "shot low {low} {part} {dx},{dy}");
+
+                let mut world = metal();
+                let mut fencer = [Character {
+                    pressed: Input::ATTACK,
+                    hand: Hand::Sword,
+                    ..c
+                }];
+                for _ in 0..12 {
+                    melee::step(&mut world, &mut fencer, &mut flying);
+                    fencer[0].pressed = 0;
+                }
+                let left = &world.get(target.0 as u32, target.1 as u32).unwrap();
+                assert_eq!(
+                    left.material,
+                    sim::Material::Empty,
+                    "slash low {low} {part} {dx},{dy}"
+                );
+            }
+        }
+    }
+    // No aim, and an aim at the shoulder itself, go level to the front.
+    for (facing_right, x) in [(true, 1), (false, -1)] {
+        for aim in [(0, 0), (0, -4)] {
+            let mut c = Character::new((0, 0), Loadout::default());
+            (c.facing_right, c.input.aim) = (facing_right, aim);
+            assert_eq!(c.aim(), (x, 0));
+        }
+    }
+}
+
+/// Level shots over metal of 8 and 10 cells height, both ways.
+#[test]
+fn standing_shots_clear_low_cover_and_crouched_ones_do_not() {
+    for (low, cover, passes) in [
+        (false, 8, true),
+        (false, 9, true),
+        (false, 10, false),
+        (true, 4, true),
+        (true, 8, false),
+        (true, 10, false),
+    ] {
+        for side in [1, -1] {
+            let mut world = World::new(121, 60, 1).unwrap();
+            for y in 50 - cover..60 {
+                for x in 58..63 {
+                    world.set(x, y as u32, sim::Cell::new(sim::Material::Alloy));
+                }
+            }
+            for (x, y) in (0..121).flat_map(|x| (50..60).map(move |y| (x, y))) {
+                world.set(x, y, sim::Cell::new(sim::Material::Alloy));
+            }
+            let stand =
+                |x: i32| Character::new((x * CELL + 128, (50 - HEIGHT) * CELL), Loadout::default());
+            let mut shooter = stand(if side > 0 { 40 } else { 75 });
+            shooter.movement.grounded = true;
+            let target = stand(if side > 0 { 75 } else { 40 });
+            let mut game = Game::from_scene(scene::Description {
+                characters: vec![shooter, target],
+                ..scene::Description::new(world)
+            });
+            let held = if low { Input::DOWN } else { 0 };
+            for t in 0..20 {
+                let rows = game.characters()[0].shoulder_rows() as i16;
+                let shot = if t == 5 { Input::ATTACK } else { 0 };
+                game.step(Input {
+                    held: held | shot,
+                    aim: (side * 30, -rows),
+                });
+                assert_eq!(game.characters()[0].movement.low, low);
+            }
+            let hit = game.characters()[1].health < FULL_HEALTH;
+            assert_eq!(hit, passes, "low {low} cover {cover} side {side}");
+        }
+    }
 }

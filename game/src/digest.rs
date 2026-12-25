@@ -53,6 +53,8 @@ impl Game {
                 loadout,
                 hand,
                 swap_ticks,
+                early,
+                early_ticks,
                 torch,
                 movement,
                 swing,
@@ -82,7 +84,7 @@ impl Game {
                 armour,
             } = loadout;
             fields!(ranged, melee, outfit, armour);
-            fields!(hand as u8, swap_ticks, torch as u8);
+            fields!(hand as u8, swap_ticks, early, early_ticks, torch as u8);
 
             let Movement {
                 grounded,
