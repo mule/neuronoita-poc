@@ -381,6 +381,10 @@ impl Atlas {
     pub fn braced(&self, gun: u8) -> bool {
         self.guns.get(&gun).is_some_and(|w| w.both_hands)
     }
+    /// Whether this armour has a row in gear.txt, even one that changes nothing.
+    pub fn armoured(&self, armour: u8) -> bool {
+        self.armour.contains_key(&armour)
+    }
     /// Whether an outfit shows the jetpack, the layer `pack`.
     pub fn pack(&self, outfit: u8) -> bool {
         self.outfits.get(&outfit).is_some_and(|o| o.pack)

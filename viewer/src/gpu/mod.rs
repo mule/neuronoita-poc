@@ -16,9 +16,7 @@ use viewer::{
     effects::{Dot, Kind},
 };
 
-// `Slot`, `TILE` and `FOOT` are for the baked sprites (E4.7).
-#[allow(unused_imports)]
-pub use scene::{FOOT, Figures, Look, SLOTS, Slot, TILE, pick, picture_size};
+pub use scene::{Figures, Look, SLOTS, Slot, pick, picture_size};
 
 /// Rings of light. Each reaches four times as far as the one before.
 const RINGS: usize = 6;

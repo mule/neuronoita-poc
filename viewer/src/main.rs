@@ -10,18 +10,20 @@ use game::{
     Character, Game, Hand, Input, items,
     record::{Recording, Scene},
 };
-use gpu::{Figures, Gpu, Look};
+use gpu::{Figures, Gpu, Look, SLOTS, Slot};
 use macroquad::input::utils::{register_input_subscriber, repeat_all_miniquad_input};
 use macroquad::miniquad::conf::{LinuxBackend, Platform};
 use macroquad::miniquad::{EventHandler, KeyMods};
 use macroquad::prelude::*;
 use sim::{Material, scene};
 use std::time::{Duration, Instant};
+use viewer::atlas::{self, Atlas, Canvas};
 use viewer::brush::paint;
 use viewer::frame::{Viewport, rgba};
 use viewer::input::{Aimer, Controls, PadAxis, PadButton, PadEvent, PadFrame, Pads, STAY_LOW};
+use viewer::runner::{self, Runner};
 use viewer::session::{Control, Session};
-use viewer::sprite::{Effects, LOW_HEALTH, battery_empty, weapon_colour};
+use viewer::sprite::{Effects, LOW_HEALTH, battery_empty, hurt, weapon_colour};
 
 fn main() {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
@@ -250,6 +252,8 @@ struct Play {
     route: Vec<Input>,
     effects: Effects,
     particles: viewer::effects::Effects,
+    /// The baked figures. None in the plain look.
+    runner: Option<Runner>,
     cycle_stress: bool,
     /// Why the picture is not the usual one, for the header.
     note: &'static str,
@@ -294,6 +298,9 @@ impl Play {
             self.tape.stop(session.game(), "reset");
             self.effects = Effects::default();
             self.particles = Default::default();
+            if let Some(runner) = &mut self.runner {
+                runner.restart();
+            }
             session.control(if pressed(KeyCode::N) {
                 Control::NextSeed
             } else {
@@ -344,7 +351,12 @@ impl Play {
             self.particles.before(session.game());
             session.step(self.tape.input(input));
             self.effects.after(session.game());
-            self.particles.after(session.game());
+            if let Some(runner) = &mut self.runner {
+                runner.tick(session.game());
+            }
+            let runner = self.runner.as_ref();
+            self.particles
+                .after(session.game(), |i, c| runner?.jet(i, c));
             self.tape.after_tick(session.game());
             if self.cycle_stress && session.world().tick() == 120 {
                 *session.world_mut() = scene::stress(session.world().seed());
@@ -672,6 +684,10 @@ fn draw(session: &Session, layers: &[&Texture2D], view: Viewport, brush: &Brush,
     )];
     if let Some(p) = session.game().characters().first() {
         parts.extend(equipment(p));
+        let missing = play.runner.as_ref().map(|r| r.missing(p));
+        for name in missing.unwrap_or_default() {
+            parts.push((format!("   No picture: {name}"), ORANGE));
+        }
     }
     let mut status = String::new();
     if play.controls.staying_low() {
@@ -717,10 +733,28 @@ fn draw(session: &Session, layers: &[&Texture2D], view: Viewport, brush: &Brush,
     }
 }
 
+/// The pictures that are built into the program.
+fn baked() -> Atlas {
+    Atlas::new(|png| {
+        let image = Image::from_file_with_format(png, Some(ImageFormat::Png));
+        let image = image.expect("a valid PNG file");
+        atlas::Image {
+            width: image.width.into(),
+            rgba: image.bytes,
+        }
+    })
+}
+
+/// A character without a guard to move it is a practice target.
+fn is_dummy(game: &Game, i: usize) -> bool {
+    i > 0 && game.guards().iter().all(|g| usize::from(g.character) != i)
+}
+
 /// The new look, and the figures that stand in it.
 struct Scenery {
     gpu: Gpu,
     figures: Figures,
+    tile: Canvas,
 }
 
 impl Scenery {
@@ -731,12 +765,25 @@ impl Scenery {
         });
         Self {
             gpu,
-            figures: Figures::new(1),
+            figures: Figures::new(runner::SCALE),
+            tile: Canvas::new(runner::SIDE, runner::SIDE),
         }
     }
 
     fn draw(&mut self, game: &Game, play: &Play, view: Viewport) {
-        self.figures.sprites(game);
+        self.figures.clear();
+        let runner = play.runner.as_ref().expect("the new look has figures");
+        for (i, c) in game.characters().iter().enumerate().take(SLOTS) {
+            runner.draw(i, c, is_dummy(game, i), &mut self.tile);
+            let slot = Slot {
+                at: runner.corner(i, c),
+                shown: true,
+                hurt: c.health != 0 && hurt(c),
+            };
+            let (colour, surface) = (&self.tile.colour, &self.tile.normal);
+            self.figures
+                .set(i, slot, colour.as_flattened(), surface.as_flattened());
+        }
         let dpi = macroquad::miniquad::window::dpi_scale();
         let size = gpu::picture_size(view.width * dpi, view.height * dpi, u32::MAX);
         self.gpu
@@ -745,7 +792,7 @@ impl Scenery {
 
     /// Stops if the picture lacks its materials, light or figures, or if the
     /// still has figures.
-    fn check(&self, game: &Game) {
+    fn check(&self, game: &Game, runner: &Runner) {
         let image = self.gpu.picture().get_texture_data();
         let light = |v: u8| (f32::from(v) / 255.0).powf(2.2);
         let pixels: Vec<_> = image.bytes.as_chunks::<4>().0.to_vec();
@@ -755,7 +802,7 @@ impl Scenery {
             width: usize::from(image.width),
         };
         let (width, pixels) = self.gpu.read_still();
-        let problem = missing(game, &picture, &Shown { pixels, width });
+        let problem = missing(game, runner, &picture, &Shown { pixels, width });
         assert!(problem.is_none(), "{}", problem.unwrap());
     }
 }
@@ -788,7 +835,7 @@ impl Shown {
 }
 
 /// What is wrong with a picture of the arena and with its still, if anything.
-fn missing(game: &Game, picture: &Shown, still: &Shown) -> Option<String> {
+fn missing(game: &Game, runner: &Runner, picture: &Shown, still: &Shown) -> Option<String> {
     let world = game.world();
     let mean = |shown: &Shown, cells: &[(u32, u32)]| {
         let mut sum = [0.0; 3];
@@ -825,23 +872,18 @@ fn missing(game: &Game, picture: &Shown, still: &Shown) -> Option<String> {
             }
         }
     }
-    let side = viewer::sprite::TILE;
-    let mut tile = vec![0; (side * side * 4) as usize];
     for (i, c) in game.characters().iter().enumerate() {
         if c.health == 0 {
             continue;
         }
-        viewer::sprite::draw_figure(c, i == 0, world.tick(), &mut tile);
-        let (foot, unit) = (viewer::sprite::FOOT, game::CELL);
-        let left = c.position.0.div_euclid(unit) - foot.0;
-        let top = c.position.1.div_euclid(unit) + c.height() - foot.1;
-        let body: Vec<_> = (0..side * side)
-            .filter(|&at| tile[at as usize * 4 + 3] != 0)
-            .map(|at| (left + at % side, top + at / side))
-            .filter(|&(x, y)| x >= 0 && y >= 0)
-            .map(|(x, y)| (x as u32, y as u32))
-            .filter(|&(x, y)| world.get(x, y).is_some())
-            .collect();
+        let mut body = vec![];
+        runner.cover(i, c, |x, y| {
+            if let (Ok(x), Ok(y)) = (u32::try_from(x), u32::try_from(y))
+                && world.get(x, y).is_some()
+            {
+                body.push((x, y));
+            }
+        });
         let [seen, gone] = [picture, still].map(|p| mean(p, &body).into_iter().sum::<f32>());
         if seen < 0.05 || gone > 0.5 * seen {
             return Some(format!(
@@ -882,6 +924,7 @@ async fn run(options: Options, tape: Tape) {
         play.note = "   Plain look: old graphics card";
     }
     let mut scenery = (look == Look::Full).then(|| Scenery::new(world, options.frames.is_some()));
+    play.runner = scenery.is_some().then(|| Runner::new(baked()));
     let checking = std::env::var_os("VIEWER_CHECK_IMAGE").is_some();
     let mut image = Image::gen_image_color(world.width() as u16, world.height() as u16, BLACK);
     let texture = Texture2D::from_image(&image);
@@ -979,7 +1022,10 @@ async fn run(options: Options, tape: Tape) {
                     all.extend(ms);
                 }
             }
-            viewer::sprite::draw_marks(session.game(), &play.effects, &mut image.bytes);
+            if let Some(runner) = &play.runner {
+                let game = session.game();
+                viewer::sprite::draw_marks(game, &play.effects, runner, &mut image.bytes);
+            }
             scenery.draw(session.game(), &play, view);
             // As often as player sight will need it.
             if checking && (frame % 2 == 0 || options.frames == Some(frame)) {
@@ -1008,7 +1054,9 @@ async fn run(options: Options, tape: Tape) {
                         && pixels.iter().any(|p| p[1] < 50),
                     "blank window"
                 );
-                scenery.check(session.game());
+                if let Some(runner) = &play.runner {
+                    scenery.check(session.game(), runner);
+                }
             } else {
                 assert!(
                     pixels.iter().any(|p| p[2] > 200 && p[0] < 40)
@@ -1114,9 +1162,11 @@ mod tests {
     #[test]
     fn the_picture_check_wants_materials_and_figures_but_none_in_the_still() {
         let game = Game::arena(42);
+        let runner = Runner::new(baked());
         let [full, still] = [true, false].map(|figures| good_picture(&game, figures));
-        assert_eq!(missing(&game, &full, &still), None);
-        let problem = |picture: &Shown, still: &Shown| missing(&game, picture, still).unwrap();
+        assert_eq!(missing(&game, &runner, &full, &still), None);
+        let problem =
+            |picture: &Shown, still: &Shown| missing(&game, &runner, picture, still).unwrap();
         for grey in [0.0, 0.5, 1.0] {
             let flat = Shown {
                 pixels: vec![[grey; 4]; 640 * 360],
@@ -1134,6 +1184,26 @@ mod tests {
             }
         }
         assert!(problem(&smooth, &still).contains("flat Alloy"));
+    }
+
+    #[test]
+    fn the_real_figure_stands_on_the_ground_and_dummies_look_different() {
+        let runner = Runner::new(baked());
+        let mut c = Game::arena(42).characters()[0];
+        c.movement.grounded = true;
+        c.input.aim = (30, -4);
+        let mut tile = Canvas::new(runner::SIDE, runner::SIDE);
+        for low in [false, true] {
+            c.movement.low = low;
+            runner.draw(0, &c, false, &mut tile);
+            let own = tile.colour.clone();
+            let solid = own.iter().filter(|p| p[3] != 0).count();
+            assert!(solid > 400, "low {low}: {solid}");
+            let last = own.iter().rposition(|p| p[3] != 0).unwrap() as i32;
+            assert_eq!(last / runner::SIDE, runner::FEET.1 - 1, "low {low}");
+            runner.draw(0, &c, true, &mut tile);
+            assert_ne!(own, tile.colour);
+        }
     }
 
     #[test]

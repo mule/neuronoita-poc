@@ -6,7 +6,7 @@ Run from the repository root with stable Rust, a native linker and a desktop dis
 cargo run --release -p viewer --locked -- --seed 42
 ```
 
-On Ubuntu, install the runtime libraries with `sudo apt-get install libgl1 libgl1-mesa-dri libxi6 libxkbcommon0 libudev1`. Building also needs `libudev-dev` and `pkg-config` for controllers. The window tries X11 first and falls back to Wayland. Resize it to fit the scene. The bars preserve square cells and the header shows run state, seed, tick and FPS. In the arena it also shows health, jet energy in ticks, the weapon in hand and the outfit, and “Low” and “Torch” while those are on. Health turns red with “LOW” from 30 points down, and jet turns red with “EMPTY” below four ticks. You are the pink character on the left. The three yellow and white figures are practice dummies.
+On Ubuntu, install the runtime libraries with `sudo apt-get install libgl1 libgl1-mesa-dri libxi6 libxkbcommon0 libudev1`. Building also needs `libudev-dev` and `pkg-config` for controllers. The window tries X11 first and falls back to Wayland. Resize it to fit the scene. The bars preserve square cells and the header shows run state, seed, tick and FPS. In the arena it also shows health, jet energy in ticks, the weapon in hand and the outfit, and “Low” and “Torch” while those are on. Health turns red with “LOW” from 30 points down, and jet turns red with “EMPTY” below four ticks. You are the runner in the white jacket on the left. The three figures in yellow with red lights are practice dummies. They never aim, so their weapons hang. With `--plain` you are pink and they are yellow and white.
 
 | Input | Action |
 | --- | --- |
@@ -40,9 +40,19 @@ You hold one weapon at a time, so a shot and a swing never overlap. A press that
 
 ### The two looks
 
-The arena has textured metal, dust, liquids and gas, with glow and soft light. The figures, attacks, bars and header mean the same as before. The new look needs a graphics card that runs OpenGL 3.3 shaders. Without one the viewer prints a line that starts with “Plain look:”, shows a short note in the header and draws flat colours.
+The arena has textured metal, dust, liquids and gas, with glow and soft light. The attacks, bars and header mean the same in both looks. The new look needs a graphics card that runs OpenGL 3.3 shaders. Without one the viewer prints a line that starts with “Plain look:”, shows a short note in the header and draws flat colours.
 
 `--plain` always draws flat colours. The chamber and the stress scene have no new look. If a shader fails to build, the viewer names it, shows the card's message and exits with code 1. Start it with `--plain` until that is fixed.
+
+### The figures
+
+In the new look every character is put together from [baked sprites](assets.md): far arm, body in the colours of its outfit, jetpack, near arm and the weapon in hand. The arm turns to the aim in steps of 7.5 degrees. The gun is moved a little so that its muzzle lies on the way of the bolts. That also keeps it below the visor. Flames leave the two nozzles of the jetpack. An outfit without one in its picture has none.
+
+- The figure is only a picture. `viewer/src/runner.rs` reads the game and remembers steps, hit reactions and falls. It never changes a rule or a digest.
+- A dead figure falls in one of three ways, drops to the ground and lies there until it respawns. In the rules its body stays where it died.
+- A character that is pushed hard leans back for as long as it slides, unless it does something of its own.
+- Something in a loadout without a picture is named in the header, as “No picture:”. The rest of the figure still shows.
+- Between running and jumping the legs change at once. That is known and left for Epic 5.
 
 ### Aiming
 
@@ -78,7 +88,7 @@ On Windows the viewer reads XInput. That covers Xbox controllers and the virtual
 | --- | --- |
 | Blade swinging through a pale arc | The arc’s outer edge is the exact reach. Everything inside is hit during the whole swing, except metal: that is cut only in a thin line along the aim, up to 12 cells per swing and one row high when you aim level. The blade stays visible while you recover, when it no longer hits |
 | Stretched leg and a yellow box | The box is what the kick hits. White dashes mean you kicked off metal |
-| Gun in hand, sword on the back | An attack shoots |
+| Gun in hand | An attack shoots. The sword shows on the back only with `--plain` |
 | Sword in hand | An attack swings |
 | Cyan bolts | The gun's normal shot |
 | Short pink bolts with yellow tips | The scatter shot |
@@ -87,7 +97,7 @@ On Windows the viewer reads XInput. That covers Xbox controllers and the virtual
 | Red rim | Hurt within the last ten ticks, also by acid or plasma |
 | Upper bar | Health, shown while it is not full. It blinks at 30 points or less |
 | Lower cyan bar | Your battery, shown while it is not full. It blinks red when empty |
-| Figure flying apart | Death. The character returns to its start after one second |
+| Figure falling and lying still, or flying apart with `--plain` | Death. The character returns to its start after one second |
 
 To set up a reaction, pause, paint coolant just above plasma and press period to step.
 
@@ -130,6 +140,21 @@ cargo run --release -p viewer --locked -- --scene stress --frames 720
 `--frames` disables the brush, takes a positive frame count and exits after reporting timings. Runs longer than 120 frames skip the first 120 samples. Shorter runs and the 120-frame smoke test report all samples. In a bounded stress run the viewer rebuilds the scene every 120 ticks with the same seed. A frame crossing that boundary replays the excess ticks on the fresh scene.
 
 In a bounded arena run the viewer plays attacks.rec and repeats its input if the run is longer. CPU timing covers controls, ticks, any rebuild, sprites and RGBA conversion. It stops before texture upload. In the new look it covers sprites and the calls that draw the picture instead of RGBA conversion. The report then also has the drawing alone and the time the graphics card spent, read a few frames later. Frame intervals include upload, drawing and the wait for the next frame. All p95 values use nearest rank. After the arena run, the viewer separately times paired game steps from that recording and isolated world steps from the same seed, one pair per requested frame with the same warm-up count. It reports p95 of the differences floored at zero. This estimates game overhead and includes timing noise. Once gameplay modifies the grid, the baseline world may also diverge.
+
+### Runner build timings, 2026-12-25
+
+Same desktop and virtual display with an RTX 3070, seed 42, 1080×636 release window, new look. One run of a minute measured 3,480 frames after 120 warm-up frames. Other programs kept the processor 51–81% busy.
+
+| Measure | Result | Target |
+| --- | ---: | ---: |
+| Ticks and drawing on the processor, p95 | 2.990 ms | — |
+| Drawing on the processor, p95 | 1.913 ms | ≤ 3 ms |
+| Graphics card, median (p95) | 1.527 (2.190) ms | p95 ≤ 8 ms |
+| Frame interval, p95 | 16.911 ms | ≤ 18 ms |
+| Frames over 25 ms | 3/3480 (0.086%) | ≤ 1% |
+| Discarded ticks | 0 | 0 |
+
+An earlier run beside heavier programs missed the interval target (p95 38.052 ms, 16% of frames over 25 ms, 44 ticks discarded). Putting the figures together costs more than the old sprites: drawing took 2.1 ms (p95) against 0.7 ms for the build before, in two short runs of each. It grows with the number of characters, of which the arena has four. A physical 60 Hz display remains untested.
 
 ### Attack build timings, 2026-12-22
 
@@ -264,3 +289,25 @@ No number changed. The values in [the contract](epic-3.md#attacks) stay as start
 **Next step** — The sword, combos, parry and dodge are follow-up work and not part of this build. They are being explored separately.
 
 Since then, [E4.5](https://github.com/mule/neuronoita-poc/issues/52) put one weapon in hand, which settles question 11. Presses are remembered (question 10) and shots start at the shoulder (question 7). No person has tried these yet.
+
+## Trial 3
+
+The first build of Epic 4 to play: the city, soft light, the baked runner, crouching, one weapon in hand, swapping, the torch, the scatter shot as the second button, and the new controller buttons. Start the release build and play for ten minutes or so. R restarts the arena.
+
+Things to try: stand in front of the big sign, crouch under a ledge and shoot from there, stay low with X or the left stick, swap in the middle of a fight, fire the scatter shot close up, fly with the jet, kick a dummy, and use the low cut and the low kick.
+
+### Trial questions
+
+1. Does the city look right, and do you always find yourself in it?
+2. Does crouching feel as good here as in the darkness test?
+3. Are the buttons right, above all dodge on LB instead of kick? LB does nothing yet.
+4. Does swapping feel quick enough? Do you miss the scatter gun as its own weapon?
+
+Two assumptions in [the contract](epic-4.md) are also settled here:
+
+5. **Attack height.** Swings and shots start at the shoulder, so they sit lower when you crouch. Does that feel right?
+6. **Scatter gun.** It is the gun's second shot instead of a weapon of its own.
+
+### Owner verdict
+
+Open. The owner has not played it yet.

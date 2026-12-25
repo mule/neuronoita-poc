@@ -5,7 +5,7 @@ use sim::Material;
 use viewer::{
     art::{self, hash},
     effects::{Dot, Kind},
-    sprite,
+    runner, sprite,
 };
 
 /// The only size the shaders draw.
@@ -13,11 +13,9 @@ pub const CELLS: (u32, u32) = (320, 180);
 /// Art pixels, two for each cell.
 pub const ART: (u32, u32) = (640, 360);
 pub const SLOTS: usize = MAX_CHARACTERS;
-/// Side of a figure's tile in art pixels.
-pub const TILE: usize = 64;
-/// The art pixel of a tile where the body's left edge and the ground meet.
-pub const FOOT: (i32, i32) = (2 * sprite::FOOT.0, 2 * sprite::FOOT.1);
-const _: () = assert!(TILE == 2 * sprite::TILE as usize);
+/// Side of a figure's tile in art pixels, which the shaders know too.
+const TILE: usize = 64;
+const _: () = assert!(TILE * runner::SCALE == runner::SIDE as usize);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Look {
@@ -63,9 +61,6 @@ pub struct Figures {
     pub scale: usize,
     pub pixels: Vec<u8>,
     pub slots: [Slot; SLOTS],
-    /// One tile of colour and one of surface, which `sprites` fills again and
-    /// again.
-    tile: [Vec<u8>; 2],
 }
 
 impl Figures {
@@ -74,7 +69,6 @@ impl Figures {
             scale,
             pixels: vec![0; TILE * SLOTS * TILE * 2 * 4 * scale * scale],
             slots: [Slot::default(); SLOTS],
-            tile: [[0; 4], [128, 128, 0, 0]].map(|p| p.repeat(TILE * TILE * scale * scale)),
         }
     }
 
@@ -97,32 +91,9 @@ impl Figures {
         }
     }
 
-    /// Today's figures, standing exactly where the plain picture has them.
-    pub fn sprites(&mut self, game: &Game) {
+    /// Nobody is there, until `set` says so.
+    pub fn clear(&mut self) {
         self.slots = [Slot::default(); SLOTS];
-        let mut small = [0; (sprite::TILE * sprite::TILE * 4) as usize];
-        let [mut colour, flat] = std::mem::take(&mut self.tile);
-        let (side, cell) = (TILE * self.scale, 2 * self.scale);
-        for (i, c) in game.characters().iter().enumerate() {
-            if c.health == 0 {
-                continue;
-            }
-            sprite::draw_figure(c, i == 0, game.world().tick(), &mut small);
-            let small = small.as_chunks::<4>().0;
-            for (at, pixel) in colour.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                let (x, y) = (at % side / cell, at / side / cell);
-                *pixel = small[y * sprite::TILE as usize + x];
-            }
-            let left = 2 * c.position.0.div_euclid(CELL);
-            let ground = 2 * (c.position.1.div_euclid(CELL) + c.height());
-            let slot = Slot {
-                at: ((left - FOOT.0) as f32, (ground - FOOT.1) as f32),
-                shown: true,
-                hurt: sprite::hurt(c),
-            };
-            self.set(i, slot, &colour, &flat);
-        }
-        self.tile = [colour, flat];
     }
 }
 
@@ -249,7 +220,7 @@ mod tests {
     use super::*;
     use crate::gpu::shaders;
     use game::{Character, Input, Loadout, scene::Description};
-    use sim::{Cell, World};
+    use sim::World;
 
     fn game(count: i32) -> Game {
         let world = World::new(CELLS.0, CELLS.1, 42).unwrap();
@@ -298,38 +269,6 @@ mod tests {
     }
 
     #[test]
-    fn eight_figures_have_their_own_tiles_and_stand_where_the_sprites_do() {
-        let game = game(8);
-        let mut figures = Figures::new(1);
-        figures.sprites(&game);
-        assert_eq!(figures.size(), (512, 128));
-        assert_eq!(figures.pixels.len(), 512 * 128 * 4);
-        let plain = |i: usize| {
-            let c = &game.characters()[i];
-            let mut tile = vec![0; (sprite::TILE * sprite::TILE * 4) as usize];
-            sprite::draw_figure(c, i == 0, 0, &mut tile);
-            tile
-        };
-        for (i, slot) in figures.slots.iter().enumerate() {
-            assert!(slot.shown && !slot.hurt);
-            // The left foot is on the ground, two art pixels for each cell.
-            let foot = (slot.at.0 as i32 + FOOT.0, slot.at.1 as i32 + FOOT.1);
-            assert_eq!(foot, (2 * (10 + 30 * i as i32), 2 * 72));
-            let small = plain(i);
-            for y in 0..TILE {
-                for x in 0..TILE {
-                    let at = (y * 512 + i * TILE + x) * 4;
-                    let from = (y / 2 * 32 + x / 2) * 4;
-                    assert_eq!(figures.pixels[at..at + 4], small[from..from + 4]);
-                    let surface = at + TILE * 512 * 4;
-                    assert_eq!(figures.pixels[surface..surface + 2], [128, 128]);
-                }
-            }
-        }
-        assert_ne!(plain(0), plain(1), "the player looks different");
-    }
-
-    #[test]
     fn a_finer_figure_fills_its_own_slot_only() {
         let mut figures = Figures::new(2);
         let tile = vec![9; TILE * TILE * 4 * 4];
@@ -344,39 +283,8 @@ mod tests {
         for (i, pixel) in figures.pixels.as_chunks::<4>().0.iter().enumerate() {
             assert_eq!(pixel[0] == 9, i % 1024 >= 7 * 128, "{i}");
         }
-    }
-
-    #[test]
-    fn the_dead_and_missing_leave_their_slots_empty() {
-        let mut game = game(2);
-        let mut figures = Figures::new(1);
-        figures.sprites(&game);
-        assert_eq!(
-            figures
-                .slots
-                .map(|s| s.shown)
-                .iter()
-                .filter(|s| **s)
-                .count(),
-            2
-        );
-        // Acid from the ground up.
-        for tick in 0..2000 {
-            for x in 0..60 {
-                for y in 50..90 {
-                    game.world_mut()
-                        .set(x, y, Cell::new(Material::Acid))
-                        .unwrap();
-                }
-            }
-            game.step(Input::default());
-            if game.characters()[0].health == 0 {
-                figures.sprites(&game);
-                assert!(!figures.slots[0].shown);
-                return;
-            }
-            assert!(tick < 1999, "the player survived");
-        }
+        figures.clear();
+        assert!(figures.slots.iter().all(|s| !s.shown));
     }
 
     #[test]

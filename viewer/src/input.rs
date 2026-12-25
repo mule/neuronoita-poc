@@ -20,8 +20,10 @@ pub struct Controls {
     pub stick: Option<(i16, i16)>,
     /// Crouching without a held key.
     low: bool,
-    /// A controller pressed for it last, not a key.
+    /// A controller switched it last, not a key.
     pad_low: bool,
+    /// The same for a press that no tick has seen yet. It may never count.
+    pad_asks: bool,
 }
 
 impl Controls {
@@ -42,17 +44,18 @@ impl Controls {
     /// Note who asked to stay low. Call with the new presses of a frame.
     pub fn stay_low_from(&mut self, keys: u16, pads: u16) {
         if (keys | pads) & STAY_LOW != 0 {
-            self.pad_low = pads & STAY_LOW != 0;
+            self.pad_asks = pads & STAY_LOW != 0;
         }
     }
 
     /// A controller is gone. If one asked to stay low, stop it, also when no
     /// tick has seen the press yet.
     pub fn stand(&mut self) {
-        if self.pad_low {
-            self.low = false;
+        let asked = self.pad_low && self.low;
+        if asked || self.pad_asks {
             self.pending &= !STAY_LOW;
         }
+        self.low &= !asked;
     }
 
     /// Down is held for the player.
@@ -79,7 +82,10 @@ impl Controls {
     ) -> Input {
         let again = self.pending & player.input.held;
         let mut held = (self.held | self.pending) & !again & !STAY_LOW;
-        self.low ^= self.pending & STAY_LOW != 0;
+        if self.pending & STAY_LOW != 0 {
+            self.low ^= true;
+            self.pad_low = self.pad_asks;
+        }
         self.low &= self.pending & !again & Input::JUMP == 0
             && !player.movement.submerged
             && player.health != 0;
@@ -761,6 +767,7 @@ mod tests {
             let mut player = game.characters()[0];
             let mut controls = Controls::default();
             controls.frame(0, STAY_LOW, true);
+            controls.stay_low_from(0, STAY_LOW);
             let held = |controls: &mut Controls, player: &Character| {
                 let input = controls.tick(view, (0.0, 0.0), game.world(), player);
                 input.held
@@ -770,10 +777,7 @@ mod tests {
                 "liquid" => player.movement.submerged = true,
                 "death" => player.health = 0,
                 "focus" => controls.frame(0, 0, false),
-                _ => {
-                    controls.stay_low_from(0, STAY_LOW);
-                    controls.stand();
-                }
+                _ => controls.stand(),
             }
             assert_eq!(held(&mut controls, &player), 0, "{end}");
             // It does not come back, and a press there does nothing.
@@ -819,6 +823,29 @@ mod tests {
         for _ in 0..3 {
             player.input = controls.tick(view, (0.0, 0.0), game.world(), &player);
             assert_eq!(player.input.held, 0);
+        }
+    }
+
+    /// Going on after a pause drops the presses of the pause. One of a
+    /// controller must not make it the owner of what a key began.
+    #[test]
+    fn a_dropped_press_does_not_change_who_stays_low() {
+        let game = Game::arena(42);
+        let view = Viewport::fit(game.world(), 320.0, 180.0);
+        let player = &game.characters()[0];
+        for (first, second, stays) in [(false, true, true), (true, false, false)] {
+            let mut controls = Controls::default();
+            let press = |controls: &mut Controls, pad: bool| {
+                let bits = |on| if on { STAY_LOW } else { 0 };
+                controls.frame(0, STAY_LOW, true);
+                controls.stay_low_from(bits(!pad), bits(pad));
+            };
+            press(&mut controls, first);
+            controls.tick(view, (0.0, 0.0), game.world(), player);
+            press(&mut controls, second);
+            controls.pending = 0;
+            controls.stand();
+            assert_eq!(controls.staying_low(), stays);
         }
     }
 
