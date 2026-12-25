@@ -532,6 +532,103 @@ fn guards_crouch_only_where_it_helps() {
     assert!(!ducks(Mood::Alert, &cover, 5) && !ducks(Mood::Alert, &[], 40));
 }
 
+/// It ducks and is blind again and again, but the fight goes on.
+#[test]
+fn a_guard_behind_cover_never_turns_its_back_in_a_fight() {
+    let cover = [(Alloy, [150, FLOOR - 8, 154, FLOOR])];
+    let mut game = hall(BRIGHT, &cover, 80, &[(158, false)]);
+    let (mut shots, mut ducked) = (0, 0);
+    for tick in 0..900 {
+        run(&mut game, 0, 1);
+        game.characters[0].health = FULL_HEALTH;
+        shots += u32::from(fired(&game, 1));
+        ducked += u32::from(game.characters()[1].movement.low);
+        assert!(!game.characters()[1].facing_right, "tick {tick}");
+    }
+    assert!(shots > 10 && ducked > 200, "{shots} {ducked}");
+}
+
+/// Its leash keeps it from walking there, not from looking.
+#[test]
+fn a_posted_guard_faces_a_hit_and_a_noise_behind_it() {
+    // A bolt from beyond hearing, with the time to start first.
+    let mut game = hall(DARK, &[], 40, &[(100, true)]);
+    run(&mut game, Input::ATTACK, 1);
+    let mut ticks = [0, 0];
+    for tick in 1..60 {
+        run(&mut game, 0, 1);
+        let c = game.characters()[1];
+        if ticks[0] == 0 && c.health < FULL_HEALTH {
+            ticks[0] = tick;
+        }
+        if ticks[1] == 0 && !c.facing_right {
+            ticks[1] = tick;
+        }
+    }
+    assert!(ticks[0] > 0 && ticks[1] - ticks[0] == 15, "{ticks:?}");
+
+    // One that wonders already turns at once, and later looks round again.
+    let wall = [(Alloy, [50, 0, 52, FLOOR])];
+    let mut game = hall(DARK, &wall, 20, &[(100, true)]);
+    set_mood(&mut game, 0, Mood::Curious);
+    game.guards.list[0].target = 140;
+    run(&mut game, 0, 10);
+    assert!(game.characters()[1].facing_right);
+    game.guards.list[0].notice(80, 70, DOUBT);
+    run(&mut game, 0, 1);
+    assert!(!game.characters()[1].facing_right);
+    let turned = (1..100).find(|_| {
+        run(&mut game, 0, 1);
+        game.characters()[1].facing_right
+    });
+    assert_eq!(turned, Some(79));
+}
+
+/// A guard that dropped off its ledge cannot climb back. It walks up and down
+/// where it is, also when that is a narrow place.
+#[test]
+fn a_guard_that_cannot_get_back_patrols_where_it_is() {
+    for (posted, wall, range) in [(true, 20, 30), (false, 20, 30), (false, 126, 12)] {
+        let fill = [
+            (Alloy, [150, FLOOR - 8, 170, FLOOR]),
+            (Alloy, [wall, 0, wall + 2, FLOOR]),
+        ];
+        let mut scene = scene(DARK, &fill, 5, &[(156, false)]);
+        scene.characters[1].position.1 -= 8 * CELL;
+        scene.guards[0].leash = (60, 300);
+        if !posted {
+            scene.guards[0].patrol = (152, 162);
+        }
+        let mut game = Game::from_scene(scene);
+        game.guards.list[0].alarm(100);
+        run(&mut game, 0, 900);
+        assert_eq!(game.guards()[0].mood, Mood::Calm);
+        assert_eq!(feet(&game.characters()[1]).1, FLOOR, "it dropped");
+        let (mut left, mut right, mut looks) = (320, 0, [0, 0]);
+        for _ in 0..1200 {
+            run(&mut game, 0, 1);
+            let c = game.characters()[1];
+            let x = c.position.0 / CELL;
+            (left, right) = (x.min(left), x.max(right));
+            looks[usize::from(c.facing_right)] += 1;
+        }
+        assert!(right - left >= range, "{posted} {left} to {right}");
+        assert!(looks[0] > 200 && looks[1] > 200, "{looks:?}");
+    }
+}
+
+#[test]
+fn a_bursting_lamp_does_not_distract_an_alert_guard() {
+    for (mood, target) in [(Mood::Calm, 250), (Mood::Curious, 250), (Mood::Alert, 63)] {
+        let mut game = hall(DARK, &[], 5, &[(150, false)]);
+        set_mood(&mut game, 0, mood);
+        game.guards.list[0].target = 63;
+        let guards = &mut game.guards.list;
+        startle(&game.world, &game.characters, guards, (250, 40));
+        assert_eq!(game.guards()[0].target, target, "{mood:?}");
+    }
+}
+
 // ---- Torches ----
 
 #[test]
@@ -611,11 +708,11 @@ fn walking_and_running_guards_make_steps_and_standing_ones_none() {
         let mut game = hall(DARK, &[], 5, &[(150, true)]);
         let c = &mut game.characters[1];
         (c.velocity.0, c.movement.low, c.movement.grounded) = (128, low, low);
-        finish(&mut game, 0, 0);
+        finish(&mut game, 0);
         assert!(game.noises().is_empty());
         game.characters[1].movement.low = false;
         game.characters[1].movement.grounded = true;
-        finish(&mut game, 0, 0);
+        finish(&mut game, 0);
         assert_eq!(game.noises().len(), 1);
     }
 }
@@ -674,30 +771,31 @@ fn two_guards_know_different_things() {
     assert_eq!((b.suspicion, b.watching), (0, false));
 }
 
+/// Unlike the player and the dummies. Only a new game brings it back.
 #[test]
-fn a_guard_that_respawns_starts_afresh() {
-    for looks_right in [false, true] {
-        let mut game = hall(DARK, &[], 20, &[(200, looks_right)]);
-        set_mood(&mut game, 0, Mood::Alert);
-        game.characters[1].position.0 = 180 * CELL;
-        game.characters[1].pending_damage = FULL_HEALTH;
-        run(&mut game, 0, 1);
-        for _ in 0..59 {
-            let (g, c) = (game.guards()[0], game.characters()[1]);
-            assert_eq!(c.health, 0);
-            assert_eq!((g.mood, g.suspicion, g.aiming), (Mood::Calm, 0, 0));
-            assert!(!g.watching && game.noises().is_empty());
-            run(&mut game, 0, 1);
-            assert_eq!(game.characters()[1].input, Input::default());
-        }
-        run(&mut game, 0, 1);
-        let c = game.characters()[1];
-        assert_eq!((c.health, c.position), (FULL_HEALTH, c.spawn));
-        assert_eq!(c.facing_right, looks_right);
-        run(&mut game, 0, 30);
-        assert_eq!(game.characters()[1].facing_right, looks_right);
-        assert_eq!(game.guards()[0].mood, Mood::Calm);
+fn a_dead_guard_stays_dead() {
+    let build = || {
+        let mut scene = scene(DARK, &[], 20, &[(200, false), (260, false)]);
+        scene.characters.push(body(100, Loadout::default()));
+        Game::from_scene(scene)
+    };
+    let mut game = build();
+    set_mood(&mut game, 0, Mood::Alert);
+    for i in [0, 1, 3] {
+        game.characters[i].pending_damage = FULL_HEALTH;
     }
+    for tick in 0..300 {
+        run(&mut game, 0, 1);
+        let alive: Vec<_> = game.characters().iter().map(|c| c.health > 0).collect();
+        assert_eq!(alive, [tick >= 60, false, true, tick >= 60], "tick {tick}");
+        let (g, c) = (game.guards()[0], game.characters()[1]);
+        assert_eq!((g.mood, g.suspicion, g.aiming), (Mood::Calm, 0, 0));
+        assert!(!g.watching && game.noises().is_empty());
+        if tick > 0 {
+            assert_eq!(c.input, Input::default());
+        }
+    }
+    assert!(build().characters().iter().all(|c| c.health > 0));
 }
 
 #[test]

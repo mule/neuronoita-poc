@@ -148,12 +148,14 @@ impl Game {
         exhaust::step(&mut self.world, &self.characters, &mut self.flying);
         debris::step(&mut self.world, &self.characters, &mut self.flying);
         self.world.step();
-        let mut down = 0;
+        let guards = &self.guards.list;
         for (i, c) in self.characters.iter_mut().enumerate() {
-            down |= u8::from(c.health == 0) << i;
-            health::step(&self.world, c);
+            // A dead guard stays dead.
+            if c.health != 0 || guards.iter().all(|g| usize::from(g.character) != i) {
+                health::step(&self.world, c);
+            }
         }
-        guard::finish(self, down, rose);
+        guard::finish(self, rose);
         self.light.step(&self.world, &self.characters, fired);
     }
 }

@@ -235,6 +235,7 @@ fn digest_covers_every_epic_4_field() {
         "watching": |g| g.guards.list[0].watching = true;
         "aiming": |g| g.guards.list[0].aiming = 1;
         "wait": |g| g.guards.list[0].wait = 1;
+        "stuck": |g| g.guards.list[0].stuck = 1;
         "unseen": |g| g.guards.list[0].unseen = 1;
         "startled": |g| g.guards.list[0].startled = 1;
         "hush": |g| g.guards.list[0].hush = 1;

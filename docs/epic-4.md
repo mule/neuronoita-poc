@@ -400,7 +400,7 @@ impl Game {
 3. Move each character.
 4. Apply melee, guns and exhaust, then move flying cells. `ranged::step` returns who fired, one bit for each character.
 5. Run `World::step` once.
-6. Apply contact damage, deaths and respawns.
+6. Apply contact damage, deaths and respawns. A dead guard stays dead until the scene starts again.
 7. Work out the light. Whoever fired gets a gun flash. The guards read the light in the next tick.
 
 Without characters, only step 5 runs.

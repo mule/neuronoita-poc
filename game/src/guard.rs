@@ -2,8 +2,8 @@
 //! the same buttons as the player. See docs/epic-4.md.
 //!
 //! A guard reads the game only through what `Game` shows to everyone, and what
-//! it learns about the player has to pass one of these: a clear line inside its
-//! view, a noise near enough, or a blow. Nothing else may set `suspicion` or
+//! it learns has to pass one of these: a clear line inside its view, a clear line
+//! to a lamp that bursts, a noise near enough, or a blow. Nothing else may set `suspicion` or
 //! `target`.
 use crate::{
     CELL, Character, Game, HEIGHT, Input, LOW, MAX_CHARACTERS, WIDTH, digest::feed, light,
@@ -41,6 +41,10 @@ const STARTLED: u8 = 15;
 /// turns round.
 const PATIENCE: u8 = 60;
 const LOOKS: u8 = 80;
+/// Ticks against an obstacle before a calm guard gives up its way, and how far
+/// it then walks to the other side.
+const STUCK: u8 = 60;
+const STROLL: i32 = 40;
 
 /// How far the player is heard, in cells, walls or not.
 const SHOT: i32 = 55;
@@ -92,7 +96,7 @@ pub struct Guard {
     /// Index of its body, never the player's 0.
     pub character: u8,
     /// Ends of the patrol, then how far it may chase, as left edges in cells.
-    /// With equal ends it stays at its post.
+    /// With equal ends it stays at its post. Both change if it cannot get back.
     pub patrol: (i32, i32),
     pub leash: (i32, i32),
     /// The side it looks to at first and at its post.
@@ -107,8 +111,10 @@ pub struct Guard {
     pub watching: bool,
     /// Ticks of sure sight without a break.
     pub aiming: u8,
-    /// Ticks at its goal.
+    /// Ticks at its goal since it last noticed something.
     pub(crate) wait: u8,
+    /// Ticks for which something has blocked its way.
+    pub(crate) stuck: u8,
     /// Ticks without a hint of the player.
     pub(crate) unseen: u8,
     /// Ticks until it turns to what startled it.
@@ -246,6 +252,7 @@ impl Guard {
             watching: false,
             aiming: 0,
             wait: 0,
+            stuck: 0,
             unseen: 0,
             startled: 0,
             hush: 0,
@@ -392,6 +399,17 @@ impl Guard {
         let right = me.facing_right;
         let sees = self.aiming > 0;
         let x = me.position.0.div_euclid(CELL);
+        // A calm walk only. Whoever hunts pushes on until it gives up.
+        self.stuck = if self.stuck > 0 && self.mood == Mood::Calm && me.velocity.0 == 0 {
+            self.stuck
+        } else {
+            0
+        };
+        if self.stuck > STUCK {
+            self.stuck = 0;
+            self.settle(x, right);
+            return (!right, 0, false);
+        }
         let (goal, pace) = match self.mood {
             Mood::Calm if right => (self.patrol.1, 96),
             Mood::Calm => (self.patrol.0, 96),
@@ -407,8 +425,13 @@ impl Guard {
             self.wait = 0;
             return (right, 0, there);
         }
+        // Noticed in this tick, or after its last look.
+        if self.unseen <= 1 {
+            self.wait = 0;
+        }
         if !there {
             self.wait = 0;
+            self.stuck += 1;
             let right = goal > x;
             let key = if right { Input::RIGHT } else { Input::LEFT };
             let slow = me.velocity.0.abs() < pace;
@@ -421,11 +444,30 @@ impl Guard {
             return (self.looks_right, 0, true);
         }
         self.wait += 1;
+        // First to what it noticed, which can be beyond its leash.
+        let to = self.target - (x + WIDTH / 2);
+        if self.wait == 1 && self.mood != Mood::Calm && to.abs() > WIDTH / 2 {
+            return (to > 0, 0, true);
+        }
         if self.wait >= LOOKS {
-            self.wait = 0;
+            self.wait = 1;
             return (!right, 0, true);
         }
         (right, 0, true)
+    }
+
+    /// Something blocks the way on this side of `x`, such as the ledge it
+    /// dropped from. Patrol from here to the other side.
+    fn settle(&mut self, x: i32, right: bool) {
+        self.leash = (self.leash.0.min(x), self.leash.1.max(x));
+        let (from, to) = self.patrol;
+        self.patrol = if right {
+            (if from < x { from } else { x - STROLL }, x)
+        } else {
+            (x, if to > x { to } else { x + STROLL })
+        };
+        let within = |x: i32| x.clamp(self.leash.0, self.leash.1);
+        self.patrol = (within(self.patrol.0), within(self.patrol.1));
     }
 
     /// Crouch where it helps: to look into a low gap right ahead of its goal, or
@@ -559,7 +601,7 @@ pub(crate) fn hear(game: &mut Game, falling: i32, fired: u8) {
 
 /// A lamp burst at this cell. Whoever has a clear line to it notices, whichever
 /// way it looks: the light around it goes out. A lamp that dust covers does so
-/// slowly and is not noticed.
+/// slowly and is not noticed. An alert guard has something better to look for.
 pub(crate) fn startle(
     world: &World,
     characters: &[Character],
@@ -569,30 +611,30 @@ pub(crate) fn startle(
     for g in guards {
         let me = &characters[usize::from(g.character)];
         let eye = eye(me);
-        if me.health > 0 && distance(eye, at) <= FAR && clear(world, eye, at) {
+        if g.mood != Mood::Alert
+            && me.health > 0
+            && distance(eye, at) <= FAR
+            && clear(world, eye, at)
+        {
             g.alarm(at.0);
         }
     }
 }
 
-/// After deaths and respawns. Bit i of `down` is set if character i was dead
-/// before them, and `rose` comes from [`step`]. Forget where a death ends the
-/// hunt, then list the noises of this tick.
-pub(crate) fn finish(game: &mut Game, down: u8, rose: u8) {
+/// After deaths. Forget where one ends the hunt, then list the noises of this
+/// tick. `rose` comes from [`step`].
+pub(crate) fn finish(game: &mut Game, rose: u8) {
     let State { list, noises } = &mut game.guards;
     noises.clear();
     let hunted = game.characters[0].health > 0;
     for g in list {
         let bit = 1 << g.character;
-        let me = &mut game.characters[usize::from(g.character)];
+        let me = &game.characters[usize::from(g.character)];
         if !hunted || me.health == 0 {
             g.forget();
         }
         if me.health == 0 {
             continue;
-        }
-        if down & bit != 0 {
-            me.facing_right = g.looks_right;
         }
         let mut say = |kind| {
             noises.push(Noise {
@@ -637,6 +679,7 @@ pub(crate) fn digest(state: &State, to: &mut impl FnMut(&[u8])) {
             watching,
             aiming,
             wait,
+            stuck,
             unseen,
             startled,
             hush,
@@ -644,7 +687,7 @@ pub(crate) fn digest(state: &State, to: &mut impl FnMut(&[u8])) {
         } = guard;
         feed!(to; character, patrol.0, patrol.1, leash.0, leash.1, looks_right as u8);
         feed!(to; mood as u8, suspicion, target, watching as u8, aiming);
-        feed!(to; wait, unseen, startled, hush, stride);
+        feed!(to; wait, stuck, unseen, startled, hush, stride);
     }
     feed!(to; noises.len() as u16);
     for &Noise {
