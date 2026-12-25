@@ -310,10 +310,10 @@ fn example_rejects_broken_binary_missing_and_corrupt_log_files() {
     let valid_path = dir.write("valid.rec", valid.encode());
     let missing_path = dir.0.join("missing.rec");
     let binary_path = dir.write("binary.rec", [0xff, 0xfe, 0x00, 0x80]);
-    let truncated_path = dir.write("truncated.rec", "version 1\nscene arena\nseed 1");
+    let truncated_path = dir.write("truncated.rec", "version 2\nscene arena\nseed 1");
     let huge_count_path = dir.write(
         "huge.rec",
-        "version 1\nscene arena\nseed 1\n999999999 0 0 0\n",
+        "version 2\nscene arena\nseed 1\n999999999 0 0 0\n",
     );
     let oversized_path = dir.write("oversized.rec", vec![b'a'; 8 * 1024 * 1024 + 1]);
     let bad_log_path = dir.write("bad.log", "tick=0 digest=zzzzzzzzzzzzzzzz\n");

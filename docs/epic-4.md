@@ -1,0 +1,348 @@
+# Epic 4 · Sneak through a neon city of light and shadow
+
+[Epic 4 on GitHub](https://github.com/mule/neuronoita-poc/issues/47) has the scope, task order, decisions and trials. The Contract below is copied from it. The owner decides changes to it, and both copies change together. [Shared code from E4.1](#shared-code-from-e41) says how the first task turned it into code.
+
+## Contract
+
+E4.1 saves this section as `docs/epic-4.md`. Epic 3's contract stays valid where this one is silent. **Start** marks a first number for tuning.
+
+### Rules that do not change
+
+- `sim` has no dependencies and is not edited. `game` depends only on `sim`.
+- `game` uses whole numbers only. It has no clock, files, window or unsafe code, and allocates nothing during a tick.
+- The same seed and input give the same digest on Windows and Linux.
+- The seed 42 chamber still gives `e21a9531ecc60cbd` at tick 600.
+- **Guard sight is a rule.** It is worked out in `game` and never reads anything from the graphics card.
+- Picture settings, such as contrast, quality and view cones, never reach `game`.
+- **No raw Meshy file in the public repository**, in any commit of any branch.
+
+### One lamp list
+
+`game` owns the list. The viewer reads it and keeps no copy.
+
+```rust
+pub struct Lamp {              // fixed, part of the scene
+    pub id: u8,                // lamps with the same id break together
+    pub area: [i16; 4],        // half cells, the art's pixels
+    pub colour: [u8; 3],
+    pub power: u32,
+    pub caged: bool,           // bolts pass it, only dust puts it out
+}
+pub struct Light {             // torch, gun flash, jet, blade: rebuilt each tick
+    pub at: (i32, i32),
+    pub power: u32,
+    pub colour: [u8; 3],
+    pub cone: Option<(i32, i32)>,
+}
+impl Game {
+    pub fn lamps(&self) -> &[Lamp];
+    pub fn lamp_broken(&self, id: u8) -> bool;
+    pub fn lights(&self) -> &[Light];
+    pub fn light_at(&self, x: i32, y: i32) -> u32;  // the rules' light
+    pub fn visibility(&self, character: usize) -> u8;
+}
+```
+
+- **The grid:** 160×90 tiles of 2×2 cells. Light falls as one over distance. Metal and dust block it.
+- **Light bar:** the light on a body, averaged, as 0 to 255. Below 50 is "hidden", above 130 is "lit".
+- **Turns:** at most one fixed lamp is worked out per tick. Whose turn it is belongs to the state and the digest.
+- **Not in the rules:** bounced light and figure shadows. A shadow shaped by an animation would make hiding depend on a leg moving.
+- **Rooms lit by bounce:** if a room looks lit but the rules call it dark, it gets a small fixed amount of light in the rules.
+- **Picture-only lights:** city windows, rain glints and glowing eyes stay in the viewer, and must be too weak to make a hidden place look lit.
+- **Swinging lamps** hang still in Epic 4. In the light test only the picture swung them. A lamp that swings must swing in the rules, which would re-cast its light every tick.
+
+**Agreement check.** The viewer compares the finished picture with the rules' grid, tile by tile. No tile may be "lit" in one and "hidden" in the other. The darkness test met this, with 3–9% of open tiles one band off, but it had **no bounced light**. This is the main unknown when the two are joined.
+
+### Input and recording
+
+`held` stays 16 bits.
+
+| Bit | Epic 3 | Now |
+| ---: | --- | --- |
+| 0–3 | Left, right, jump, down | Same. Down also crouches |
+| 4 | Fire | **Attack** with what is in hand |
+| 5 | Blade | **Second:** parry with the sword, scatter shot with the gun |
+| 6 | Kick | Same |
+| 7 | Next gun | **Swap** sword and gun |
+| 8 | Next outfit | Same, for testing |
+| 9 | – | **Torch** (E4.1) |
+| 10 | – | **Dodge** (E5.1) |
+| 11–13 | – | Next armour, next gun, next blade, for testing (E5.1) |
+
+- The recording format becomes version 2 in E4.1 and version 3 in E5.1. Older files are refused with a clear message.
+- "Stay low" lives in the viewer. It holds Down, so it needs no bit.
+- Both recordings in the repository were replayed. `movement.rec` holds Down for 27 ticks, never on land, and `attacks.rec` never does. Crouching alone therefore does not change their input's meaning.
+- New state goes into the digest, so all digests with characters change. Each pull request explains its first difference with a small before and after example.
+
+### Crouching
+
+- The body is 6×7 cells, the feet stay on the same row, and it moves at 40% of running speed.
+- It stands up when there is room. Only metal holds it down, not dust.
+- A jump stands up first. With no room, neither jump nor jet works.
+- You cannot start a crouch in the air. In liquid, Down sinks as before.
+- Guards crouch only to look into a low gap and behind low cover between shots.
+
+### Guards
+
+The sight distances are the "long" setting of the second darkness test, **chosen by the owner**. So is crouching as it was in that test. The other values also come from that test and are **start** numbers.
+
+| Value | Setting |
+| --- | --- |
+| Sure to notice you | 34 cells in full dark, rising evenly to 240 in full light |
+| May grow suspicious | Twice that distance, at least 80 and at most 240 cells |
+| View | About 26° up and down from level, and 5 cells on every side |
+| Crouched body | Both distances shrink to 65%. In full dark that is 22 and 52 cells |
+| Light behind you | Counts 60% |
+| Suspicion | 0 to 1,000. Comes to look at 350, certain at 1,000. Middle zone and noises stop at 600 |
+| Noises heard | Shot 55 cells, jet 40, landing 30, running 24, soft landing 12. Crouched steps none |
+| Bolts | 20 damage, one every 45 ticks while it sees you |
+
+- Metal and dust block sight. Standing still in the dark or dim gives nothing away in the middle zone.
+- **Chest plate:** bolts from the front do nothing. From behind they do full damage.
+- **Blade:** one cut kills a calm guard, or a curious one from behind. From the front, a curious or alert guard loses 20. An alert one loses 35 from behind.
+- A guard who is alert aims at whatever part of you shows over cover.
+- The player's death makes the guards forget.
+
+### Characters and gear
+
+- `Loadout` keeps its four slots: `ranged`, `melee`, `outfit` and `armour`. The player and every NPC use the same type and tables.
+- `Character` gains `hand`, sword or gun.
+- A picture for an item is found by its ID. `game` never knows about pictures.
+- **Drawing order:** jetpack, far arm, body or outfit, armour, near arm, weapon.
+
+**What exists and what does not.** The tests swap only colours, box-shaped weapons and the jetpack layer. The guards are the same runner in other colours. A second outfit shape, armour plates and a second body have never been baked. E5.4 therefore starts with one trial piece of each.
+
+### Controls
+
+Checked against the current viewer, the light test, the darkness test and the sword test's form A.
+
+| Action | Keyboard and mouse | Controller | Change from today's game |
+| --- | --- | --- | --- |
+| Run | A, D | Left stick, D-pad left and right | None |
+| Jump, hold for jet | W, Space | A, LT | None |
+| **Crouch**, sink in liquid | Hold S | Left stick down, D-pad down | New on land |
+| **Stay low** | X | Press left stick | New |
+| Aim | Mouse | Right stick | None |
+| Attack with what is in hand | Left button | RT, X | X was blade |
+| **Second:** parry or scatter shot | Right button, E | RB | Was blade |
+| **Swap** sword and gun | Q, wheel | Y | Was next gun |
+| Kick | F | B | **LB no longer kicks** |
+| **Dodge** (Epic 5) | Ctrl | LB | New |
+| **Torch** | C | D-pad up | D-pad up was next outfit |
+| Pause, restart | P, R | Start, Back | None |
+| Step, next seed, quit | `.`, N, Esc | – | None |
+| Painting on or off | B | – | None |
+| Paint material and size | 0–6, wheel, left button | – | Only while painting |
+| Contrast, help (picture only) | M, H | – | New |
+| View cones, light the rules see (test) | V, L | – | New |
+| Next outfit (test) | T | – | Keyboard only |
+| Next armour, gun, blade (test, Epic 5) | Y, G, U | – | New |
+
+The right stick press is free.
+
+**Clashes and how they are settled**
+
+| Input | Meanings in the tests | Choice |
+| --- | --- | --- |
+| Y | Next gun (game), torch (darkness), swap (sword), shadows (light) | Swap |
+| D-pad up | Next outfit (game), torch, button form (sword), next scene (light) | Torch |
+| D-pad down | Sink (game), guard sight (darkness), next fight (sword) | Crouch and sink |
+| LB | Kick (game), dodge (sword), contrast (light) | Dodge. B still kicks |
+| RB | Blade (game, darkness), parry (sword), flashlight (light) | Second |
+| X button | Blade (game, darkness, light), attack (sword) | Attack |
+| Left stick press | Stay low (darkness), dummy's task (sword) | Stay low |
+| Ctrl | Stay low (darkness), dodge (sword) | Dodge |
+| C | Torch (darkness), dodge (sword) | Torch |
+| Wheel | Brush size (game), swap (sword) | Brush size only while painting |
+| N | Next seed (game), guard sight (darkness), next fight (sword) | Next seed |
+| B key | Painting (game), lighter dark (darkness), next scene (light) | Painting |
+
+**Three rules for the sticks and the down key**
+
+- With the right stick at rest, a steep left stick **up** picks the upward strikes.
+- Left stick **down** crouches and never aims at the floor.
+- Down plus attack picks the low strike, also in the air, unless the aim is steeply up. It is one rule in `game`, for keyboard and controller.
+
+While painting is on, the mouse and the controller do not attack, as today. X, Y, G, U, M, H, V, L, C and Ctrl are unused in the current viewer. The new letter keys sit in the same place on Finnish and US keyboards.
+
+### Asset path
+
+| Place | Content | Size |
+| --- | --- | ---: |
+| `assets/sprites/` | Baked PNG and text files the viewer builds in | About 2.5 MB for the full runner, crouch and sword sets |
+| `assets/palettes.txt` | Colour sets for each outfit | 2 KB |
+| `assets/gear.txt` | Which model part, boxes and colours make each item | Small |
+| `assets/models.lock` | Name, SHA-256 and licence note of every source file | Small |
+| `tools/bake/` | The Node scripts, joined into one | About 110 KB today |
+| **Private repository `mule/neuronoita-assets`** | Raw Meshy models and clips, unchanged, with a list of Meshy task, action number and use | 257 MB of files, 13 MB in Git |
+
+- **Sources today:** eight runner files and 43 clips, outside Git on the owner's PC. The coordinator gives the folders. Five are the same file twice, so 46 are different.
+- **No stripping and no Git LFS.** The files repeat the same mesh and picture, and Git packs them to 13 MB. This was tried. Unchanged originals also keep Meshy's markers.
+- **Rebuild:** `node tools/bake/bake.mjs <models folder>`. It needs only Node, no packages, and no path of anyone's PC as a default. The runner's basic pixel set took 13 s on four threads.
+- **Guard against mistakes:** `.gitignore` and CI refuse GLB, glTF, FBX, OBJ, USDZ and Blender files, by ending and by their first bytes.
+- **Check in CI, without models:** every sprite inside its picture, no missing frames, anchors or gear, known colours, and script and source checksums equal to those recorded at the last bake. CI also draws a contact sheet of combinations.
+- **One light style:** the light test uses `flat.png`, which has no light painted in. Only the bake script on `mule/bounced-light-test` can make it. The crouch, old sword and new Meshy sets still have painted light and must be baked again flat.
+- **Not carried over:** the smooth sets (3.1 MB) and the old hand-posed sword set (0.8 MB).
+- **Growth:** a second outfit shape was estimated at 390 KB for the runner's basic moves. The new sword set alone is 1.7 MB, so expect several times that. An armour layer needs about 290 sprites for the basic moves.
+- The viewer builds the sprites into the program, so it still runs as one file.
+
+#### Clips that exist
+
+Do not buy these again.
+
+| For | Source | Used from |
+| --- | --- | --- |
+| Crouch down, low walk, rise | Crouch Walk Forward (524), and poses between | Epic 4 |
+| Low slash and low kick | Hand poses on `mule/darkness-test` | Epic 4 |
+| Stance with the sword | Combat Stance (89) | Epic 4 |
+| Hits | Shot and Blown Back (182), Hit to Waist (171), Face Punch (174) | Epic 4 |
+| Falling dead | Dying Backwards (189), 182 and Knock Down (187) | Epic 4 |
+| Cut and kick | Slash (219), Spartan Kick (206) | Epic 4 |
+| Getting up | Stand Up 1 (344) | Epic 5, with knockdowns |
+| All 22 strikes, parry, block, roll | The table in `duel/bake/clips.mjs` on `mule/melee-test` | Epic 5 |
+
+#### Licence notes
+
+Read on 24 December 2026 in [Meshy's terms](https://www.meshy.ai/terms-of-use), last updated 4 December 2026. This is a reading, not legal advice.
+
+- **Paid plan:** customers own their output, "to the extent possible under applicable law". **Free plan:** Meshy owns it and licenses it as CC BY 4.0, with credit.
+- Record for each model that it was made on a paid plan, and set it to Private in Meshy.
+- **Library animations and rigs** are "Service Assets". They may be distributed only "to the extent incorporated into and necessary for" using your output. The terms do not mention public source repositories.
+- **So:** baked sprites in the repository look fine. Raw rigged and animated files in a public repository are unclear, so they stay private.
+- Do not strip the AI markers from Meshy's own files.
+- This repository is public and has no licence file, so others have no stated right to reuse the art or the code.
+
+**Decided:** the source models live in the private repository. `models.lock` ties the two together. Anyone can build and play without the models. Only re-baking needs them.
+
+### Carry over or rewrite
+
+These are local branches on the owner's PC, not on GitHub. Without them, ask the coordinator.
+
+| Source | Decision |
+| --- | --- |
+| Light test: `gfx`, `shaders`, `shadow`, `bounce`, `fx` | **Carry over** as the base renderer. It is the newest version. Remove the methods that lost |
+| Darkness test: renderer copy | **Drop.** It is an older fork. Keep `hud` ideas: light bar, cones, suspicion marks |
+| `main.rs` of each test | **Drop.** Wire the parts into the existing viewer, clock, recording and focus handling |
+| `runner.rs` | **Carry over** the version on `mule/melee-test`, which has stance, crouch and new moves. Add aiming while low from `mule/darkness-test` |
+| `rig.rs`, the old drawn figure | **Drop** |
+| `step_low` in `look/game` | **Port by hand** into `game/src/body.rs`. The scratch copy is older than the merged body code and lacks turning to the aim |
+| `dark/rules/light.rs` | **Carry over.** Replace the fixed lamp table with the scene's list |
+| `dark/rules/guard.rs` | **Carry over** without the round 1 settings |
+| `dark/rules/lib.rs` | **Rewrite.** Its attacks, bolts and three-person cast duplicate the real `game` |
+| Test digests | **Rewrite.** They leave out state. The game's digest lists every field |
+| `duel/rules/moves.rs` | **Carry over** the second move set. Drop the first and form B |
+| `duel/rules/chain.rs`, `foe.rs` | **Carry over**, adjusted to any number of characters |
+| `duel/rules/fight.rs` | **Rewrite around** `melee.rs`, `ranged.rs` and `health.rs` |
+| Scripted players | **Carry over** as tests and balance tools |
+| Bake scripts | **Join.** `look/bake/bake.mjs`, `dark/bake/crouch.mjs`, and `figure.mjs` with `clips.mjs` in `duel/bake` repeat the same mesh and pixel code |
+
+**Already known traps**
+
+- The light shaders handle **three figures**. The arena has four characters, and `game` allows eight. E4.2 raises it to eight.
+- They use all 12 textures macroquad allows in one shader.
+- They expect 320×180 cells. The chamber (180×100) and stress scene (512×288) keep the plain drawing.
+- Metal art is painted once at start. Painting and cutting must still look right.
+- The rule "only `main.rs` uses macroquad" cannot hold. It becomes: only `main.rs` and `viewer/src/gpu/`.
+- The full look has run only on Windows.
+
+### Performance budget
+
+Ryzen 5 3600 and RTX 3070, 1920×1080. A 60 fps frame has 16.7 ms. All values in ms, median with the 95th percentile in brackets, measured on a busy PC.
+
+| Part | Measured | Source |
+| --- | --- | --- |
+| Rules with guards and light | 0.52 (0.88) | Darkness, round 2 |
+| of it the light grid | 0.17 (0.52) | Darkness, round 1, dark way |
+| Light grid if every lamp ran every tick | 1.44 (2.22) | Same |
+| Rules with the sword fight | 0.6 (2.5) | Sword, round 2 |
+| Drawing on the processor | 0.6 (2.7) | Sword, round 2 |
+| Graphics card, neon rooms, bounce and shadows | 3.98 (7.59) / 3.75 (5.90) | Light, round 2, two runs |
+| Graphics card, shadow hall | 4.45 (6.25) / 5.89 (6.88) | Same |
+
+Adding the slowest 95th percentiles gives about 12.8 ms. It should fit, but **nobody has measured the parts together**.
+
+| Target, arena and dark level | Value |
+| --- | --- |
+| `Game::step` with the world step, p95 | ≤ 2.5 ms |
+| Drawing on the processor, p95 | ≤ 3 ms |
+| Graphics card, whole frame, p95 | ≤ 8 ms |
+| Time between frames p95, frames over 25 ms, lost ticks | ≤ 18 ms, ≤ 1%, 0 |
+
+- Epic 3 allowed `game` 0.5 ms without the world step. The light grid alone reaches that, so this target replaces it. The stress scene keeps its Epic 3 target.
+- Timing never fails CI.
+
+**Weak points**
+
+- Late frames came and went with the PC's load: 156 of 900 in the last sword run, none or one in the last light runs. A quiet PC is needed for a verdict.
+- **The graphics card itself varies:** the same sword test took 1.8 ms one day and 5.0 ms the next. Compare builds only in turns.
+- Only one graphics card was tried. Low and High quality stay as options.
+- Light through a small hole is about 44% off in strength.
+- Only eight sharp lamps at a time. The viewer picks the strongest near the action.
+- The white jacket is hard to see in front of the big sign.
+- The three latest reports had no test with a real controller, a stream or full screen. The dark may suffer from stream compression.
+
+## Shared code from E4.1
+
+These details are not in the Contract. E4.1 settled them so that later tasks can work side by side.
+
+### Where things live
+
+| File | Holds | Filled in by |
+| --- | --- | --- |
+| `game/src/state.rs` | `Hand`, `Input::TORCH`, `LOW`, `Movement::low`, and `hand`, `swap_ticks` and `torch` on `Character` | – |
+| `game/src/light.rs` | `Lamp`, `Light`, `RoomLight`, the light state with its digest, and the `Game` functions that read it | E4.8 |
+| `game/src/guard.rs` | `Guard`, `Mood`, the guard step and digest | E4.10 |
+| `game/src/scene.rs` | `Description`, what a game starts from | E4.8 lamps, E4.9 room light, E4.11 dark level |
+| `viewer/src/{atlas,runner,hud}.rs` | Nothing yet | E4.3, E4.7, E4.11 |
+| `tools/bake/check.mjs` | Nothing yet. CI runs it | E4.3 |
+| `tools/raw-files.mjs` | The check that refuses raw 3D files | – |
+
+### Building a game
+
+```rust
+pub struct Description {
+    pub world: World,
+    pub characters: Vec<Character>, // the player first, at most 8
+    pub guards: Vec<Guard>,         // each names the character it controls
+    pub lamps: Vec<Lamp>,
+    pub rooms: Vec<RoomLight>,      // the small fixed light for rooms lit by bounce
+}
+pub struct RoomLight { pub area: [i16; 4], pub light: u32 }
+impl Game {
+    pub fn from_scene(scene: scene::Description) -> Self;
+    pub fn guards(&self) -> &[Guard];
+}
+```
+
+- `Game::arena` and `Game::without_player` use `from_scene` too. The arena has no lamps until E4.8 adds them.
+- `from_scene` panics if there are more than 8 characters, or if a guard's character is missing, shared or the player.
+
+### One tick
+
+1. Read the player's input. The guard step then sets the input of everyone else. Dummies get none.
+2. Change equipment and switch the torch, on new presses.
+3. Move each character.
+4. Apply melee, guns and exhaust, then move flying cells.
+5. Run `World::step` once.
+6. Apply contact damage, deaths and respawns.
+7. Work out the light. The guards read it in the next tick.
+
+Without characters, only step 5 runs.
+
+### Units and state
+
+- `Light::at` and both numbers of `Game::light_at` are half cells, like `Lamp::area`. An area is left, top, right and bottom, with the last two outside.
+- `Light::cone` is a direction with length 1024.
+- `light_at` and `visibility` give 0 until E4.8.
+- `Character::height()` is this body's height. `HEIGHT` is only the standing height.
+- `swap_ticks` counts down after a swap. Nothing sets it until E4.5.
+- Bit 9 switches `Character::torch`. It gives no light until E4.8.
+- A new or respawned character stands, holds the gun and has the torch off.
+
+### Digest
+
+`Game::digest` adds `hand`, `swap_ticks` and `torch` after the loadout, and `low` after the landing speed. After the flying cells come the lamps with their broken flags, room light, moving lights, the lamp's turn and the guards. Each of these lists starts with its length. `light.rs` and `guard.rs` list their own fields, so a new field there needs no change in `digest.rs`.
+
+### Raw 3D files
+
+`node tools/raw-files.mjs` checks every file of every commit behind `HEAD`, and staged files. A file that a later commit deletes is still public, so it is refused too. Archives such as zip are refused because they could hold a model. Run it before pushing art. CI runs it on every pull request.

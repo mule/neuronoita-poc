@@ -932,7 +932,7 @@ fn draw_bolt(image: &mut Image, bolt: &Bolt) {
 
 fn direction((x, y): Vector) -> Option<(f32, f32)> {
     let length = (x as f32).hypot(y as f32);
-    (length > 0.0).then(|| (x as f32 / length, y as f32 / length))
+    (length > 0.0).then_some((x as f32 / length, y as f32 / length))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
