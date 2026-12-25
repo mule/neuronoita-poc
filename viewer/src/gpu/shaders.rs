@@ -49,7 +49,7 @@ void main(){
   int id=int(texelFetch(cells,q/2,0).r*255.0+0.5);
   vec2 at=(vec2(q)+0.5)/ART; vec4 f=texture(field,at); float t=u[0].x;
   vec4 sign=texelFetch(art,q+ivec2(0,720),0);
-  if(sign.a>0.0) e+=sign.rgb*sign.rgb*0.40;
+  if(sign.a>0.0) e+=sign.rgb*sign.rgb*sign.a;
   // The sky shines in where the wall is broken.
   if(texelFetch(art,q,0).a<0.5) e+=mix(vec3(0.00030,0.00052,0.00130),vec3(0.00092,0.00066,0.00150),at.y);
   e+=vec3(0.30,0.85,0.06)*f.g*0.026*(0.8+0.4*vnoise(vec2(q)*0.06+t*0.5));
@@ -89,7 +89,7 @@ void main(){
   for(int i=0;i<int(u[0].w);i++){
     vec2 s=p+dir*(u[0].y+(float(i)+0.5)*ds);
     // The open sky above.
-    if(s.y<0.0){ rad+=T*vec3(0.080,0.077,0.155); T=0.0; break; }
+    if(s.y<0.0){ rad+=T*vec3(0.052,0.050,0.105); T=0.0; break; }
     if(s.x<0.0||s.x>=LIT.x||s.y>=LIT.y){ T=0.0; break; }
     vec4 m=textureLod(scene,s/LIT,0.0); float k=exp(-m.a*ds);
     rad+=T*m.rgb*ds; T*=k; if(T<0.01){ T=0.0; break; }
@@ -144,13 +144,13 @@ vec3 lit(vec2 p, vec2 n, float gloss, out vec3 spec){
   for(int k=0;k<4;k++){ vec3 L=from(p,k); float d=dot(n,DIR[k]);
     sum+=L*max(0.0,nz*0.75+d*1.5);
     vec3 h=normalize(vec3(DIR[k],0.8)); spec+=L*pow(max(0.0,dot(vec3(n,nz),h)),14.0)*gloss; }
-  return sum*0.25+vec3(0.026,0.028,0.044); }
+  return sum*0.25+vec3(0.010,0.011,0.018); }
 // Light in the open around a solid, which has none inside.
 vec3 around(vec2 p){ vec2 c=p/LIT, d=vec2(0.5/40.0,0.5/24.0);
   vec4 s=texture(fill,c+d)+texture(fill,c-d)+texture(fill,c+vec2(d.x,-d.y))+texture(fill,c+vec2(-d.x,d.y));
   d*=2.0;
   vec4 w=texture(fill2,c+d)+texture(fill2,c-d)+texture(fill2,c+vec2(d.x,-d.y))+texture(fill2,c+vec2(-d.x,d.y));
-  s+=w*0.35; return s.rgb/(s.a+0.45)*min(1.0,s.a*1.6)+vec3(0.045,0.053,0.082); }
+  s+=w*0.35; return s.rgb/(s.a+0.45)*min(1.0,s.a*1.6)+vec3(0.016,0.020,0.034); }
 vec4 wetAt(vec2 p){ return texture(field,p/ART); }
 // Liquid averaged sideways, so that a wandering cell does not break a surface.
 float level(vec2 p){ vec4 a=wetAt(p)*2.0+wetAt(p+vec2(3,0))+wetAt(p-vec2(3,0))+wetAt(p+vec2(6,0))+wetAt(p-vec2(6,0));

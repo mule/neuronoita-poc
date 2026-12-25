@@ -1,6 +1,6 @@
 //! What the renderer needs to know about one moment of the game, without
 //! touching the graphics card.
-use game::{CELL, Game, MAX_CHARACTERS};
+use game::{CELL, Game, Lamp, MAX_CHARACTERS};
 use sim::Material;
 use viewer::{
     effects::{Dot, Kind},
@@ -164,6 +164,11 @@ pub fn cells(game: &Game, tones: &[u8], out: &mut [u8]) {
     }
 }
 
+/// The lamps that nobody has broken.
+pub fn shining(game: &Game) -> impl Iterator<Item = &Lamp> {
+    game.lamps().iter().filter(|l| !game.lamp_broken(l.id))
+}
+
 /// Light around bolts and jets, so that they shine on what they pass.
 pub fn action(game: &Game, dots: &mut Vec<Dot>) {
     let art = |v: i32| v as f32 * 2.0 / CELL as f32;
@@ -204,6 +209,18 @@ mod tests {
             characters: (0..count).map(body).collect(),
             ..Description::new(world)
         })
+    }
+
+    #[test]
+    fn broken_lamps_go_dark_and_a_new_game_has_them_all() {
+        let mut game = Game::arena(42);
+        let all = game.lamps().len();
+        assert_eq!(shining(&game).count(), all);
+        assert!(game.break_lamp(0));
+        // The big sign and its frame share an id.
+        assert_eq!(shining(&game).count(), all - 2);
+        assert!(shining(&game).all(|l| l.id != 0));
+        assert_eq!(shining(&Game::arena(42)).count(), all);
     }
 
     #[test]

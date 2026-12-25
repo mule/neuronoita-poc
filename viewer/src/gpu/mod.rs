@@ -313,6 +313,8 @@ pub struct Gpu {
     /// What the last picture showed.
     uniforms: Uniforms,
     tick: Option<u64>,
+    /// The lamps that the signs' picture shows.
+    lamps: Vec<game::Lamp>,
     tones: Vec<u8>,
     bytes: Vec<u8>,
     particles: Vec<Dot>,
@@ -333,10 +335,9 @@ impl Gpu {
             .flat_map(|i| [0, 1, 2, 0, 2, 3].map(|k| i * 4 + k))
             .collect();
         let materials = materials::paint(world);
-        let mut signs = vec![[0; 4]; (ART.0 * ART.1) as usize];
-        viewer::art::signs(&mut signs);
         let mut colour = materials.colour;
-        colour.extend(signs.as_flattened());
+        // Room for the signs, which `draw` paints.
+        colour.resize(colour.len() + (ART.0 * ART.1 * 4) as usize, 0);
         let cells = vec![0; (CELLS.0 * CELLS.1 * 4) as usize];
         Ok(Self {
             quad: ctx.new_buffer(
@@ -377,6 +378,7 @@ impl Gpu {
             timer: Timer::new(),
             uniforms: [[0.; 4]; 1 + SLOTS],
             tick: None,
+            lamps: Vec::new(),
             tones: scene::tones(),
             bytes: cells,
             particles: Vec::new(),
@@ -545,6 +547,13 @@ impl Gpu {
 
         self.timer.start(0);
         ctx.texture_update(self.cells, &self.bytes);
+        if !scene::shining(game).eq(self.lamps.iter()) {
+            self.lamps = scene::shining(game).copied().collect();
+            let mut signs = vec![[0; 4]; (ART.0 * ART.1) as usize];
+            viewer::art::signs(&self.lamps, &mut signs);
+            let (w, h) = (ART.0 as i32, ART.1 as i32);
+            ctx.texture_update_part(self.art, 0, 2 * h, w, h, signs.as_flattened());
+        }
         let (w, h) = figures.size();
         if self.chars_size == (w, h) {
             ctx.texture_update(self.chars, &figures.pixels);
