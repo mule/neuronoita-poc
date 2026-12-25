@@ -92,7 +92,7 @@ The sight distances are the "long" setting of the second darkness test, **chosen
 | Sure to notice you | 34 cells in full dark, rising evenly to 240 in full light |
 | May grow suspicious | Twice that distance, at least 80 and at most 240 cells |
 | View | About 26° up and down from level, and 5 cells on every side |
-| Crouched body | Both distances shrink to 65%. In full dark that is 22 and 52 cells |
+| Crouched body | Both distances shrink to 65%, before the cap of 240 on the suspicious distance. In full dark that is 22 and 52 cells. In full light the suspicious distance stays 240 |
 | Light behind you | Counts 60% |
 | Suspicion | 0 to 1,000. Comes to look at 350, certain at 1,000. Middle zone and noises stop at 600 |
 | Noises heard | Shot 55 cells, jet 40, landing 30, running 24, soft landing 12. Crouched steps none |

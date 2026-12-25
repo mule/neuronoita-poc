@@ -169,6 +169,11 @@ fn digest_covers_every_epic_4_field() {
         game.light.lights = vec![light];
         game
     };
+    let noise = |kind| Noise {
+        character: 1,
+        at: (9, 8),
+        kind,
+    };
     let plain = build().digest();
     assert_eq!(plain, build().digest());
 
@@ -217,15 +222,27 @@ fn digest_covers_every_epic_4_field() {
         "cone": |g| g.light.lights[0].cone = Some((0, 0));
         "cone x": |g| g.light.lights[0].cone = Some((1, 0));
         "cone y": |g| g.light.lights[0].cone = Some((0, 1));
-        "no guard": |g| g.guards = Box::default();
-        "guard character": |g| g.guards[0].character = 2;
-        "patrol from": |g| g.guards[0].patrol.0 = 1;
-        "patrol to": |g| g.guards[0].patrol.1 = 1;
-        "leash from": |g| g.guards[0].leash.0 = 1;
-        "leash to": |g| g.guards[0].leash.1 = 1;
-        "mood": |g| g.guards[0].mood = Mood::Curious;
-        "suspicion": |g| g.guards[0].suspicion = 1;
-        "target": |g| g.guards[0].target = 1;
+        "no guard": |g| g.guards.list = Box::default();
+        "guard character": |g| g.guards.list[0].character = 2;
+        "patrol from": |g| g.guards.list[0].patrol.0 = 1;
+        "patrol to": |g| g.guards.list[0].patrol.1 = 1;
+        "leash from": |g| g.guards.list[0].leash.0 = 1;
+        "leash to": |g| g.guards.list[0].leash.1 = 1;
+        "mood": |g| g.guards.list[0].mood = Mood::Curious;
+        "suspicion": |g| g.guards.list[0].suspicion = 1;
+        "target": |g| g.guards.list[0].target = 1;
+        "looks right": |g| g.guards.list[0].looks_right = true;
+        "watching": |g| g.guards.list[0].watching = true;
+        "aiming": |g| g.guards.list[0].aiming = 1;
+        "wait": |g| g.guards.list[0].wait = 1;
+        "unseen": |g| g.guards.list[0].unseen = 1;
+        "startled": |g| g.guards.list[0].startled = 1;
+        "hush": |g| g.guards.list[0].hush = 1;
+        "stride": |g| g.guards.list[0].stride = 1;
+        "step": |g| g.guards.noises.push(noise(NoiseKind::Walk));
+        "running step": |g| g.guards.noises.push(noise(NoiseKind::Run));
+        "voice": |g| g.guards.noises.push(noise(NoiseKind::Voice(Mood::Curious)));
+        "loud voice": |g| g.guards.noises.push(noise(NoiseKind::Voice(Mood::Alert)));
     }
 }
 
@@ -259,10 +276,9 @@ fn a_scene_description_builds_lamps_characters_and_guards() {
     assert_eq!(game.world().tick(), 60);
 }
 
-/// Epic 4's types change nothing in play yet: lamps, a guard and the torch
-/// leave the same world and the same bodies behind.
+/// Lamps and the torch leave the same world and the same bodies behind.
 #[test]
-fn lamps_guards_and_the_torch_change_nothing_in_play_yet() {
+fn lamps_and_the_torch_change_nothing_in_play() {
     let mut scene = scene::arena(42);
     scene.lamps = vec![Lamp {
         id: 0,
@@ -271,7 +287,6 @@ fn lamps_guards_and_the_torch_change_nothing_in_play_yet() {
         power: 9000,
         caged: false,
     }];
-    scene.guards = vec![Guard::new(1, (170, 200), (160, 210))];
     let (mut plain, mut full) = (Game::arena(42), Game::from_scene(scene));
     for tick in 0..240 {
         let held = [Input::RIGHT, Input::ATTACK, Input::JUMP, Input::SECOND][tick / 7 % 4];
@@ -423,8 +438,15 @@ fn a_shot_a_swing_and_a_swap_never_share_a_tick() {
             hands(c);
         }
         let before = cast.clone();
-        melee::step(&mut world, &mut cast, &mut flying);
-        let fired = ranged::step(&mut world, &mut cast, &mut bolts, &mut flying);
+        melee::step(&mut world, &mut cast, &mut flying, &mut []);
+        let fired = ranged::step(
+            &mut world,
+            &mut cast,
+            &mut bolts,
+            &mut flying,
+            &mut Default::default(),
+            &mut [],
+        );
         for (i, (old, c)) in before.iter().zip(&cast).enumerate() {
             let shot = fired & 1 << i != 0;
             let marked = c.gun_cooldown > old.gun_cooldown.saturating_sub(1);
@@ -708,7 +730,14 @@ fn attacks_go_from_the_shoulder_to_the_pointed_cell() {
                 }];
                 let mut bolts = [None];
                 for _ in 0..6 {
-                    ranged::step(&mut world, &mut shooter, &mut bolts, &mut flying);
+                    ranged::step(
+                        &mut world,
+                        &mut shooter,
+                        &mut bolts,
+                        &mut flying,
+                        &mut Default::default(),
+                        &mut [],
+                    );
                     shooter[0].pressed = 0;
                 }
                 assert!(gone(&world), "shot low {low} {part} {dx},{dy}");
@@ -720,7 +749,7 @@ fn attacks_go_from_the_shoulder_to_the_pointed_cell() {
                     ..c
                 }];
                 for _ in 0..12 {
-                    melee::step(&mut world, &mut fencer, &mut flying);
+                    melee::step(&mut world, &mut fencer, &mut flying, &mut []);
                     fencer[0].pressed = 0;
                 }
                 let left = &world.get(target.0 as u32, target.1 as u32).unwrap();

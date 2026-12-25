@@ -15,7 +15,7 @@ pub mod record;
 pub mod scene;
 mod state;
 
-pub use guard::{Guard, Mood};
+pub use guard::{Guard, Mood, Noise, NoiseKind};
 pub use items::Loadout;
 pub use light::{Lamp, Light, RoomLight};
 use sim::World;
@@ -28,7 +28,7 @@ pub struct Game {
     bolts: Box<[Option<Bolt>]>,
     flying: Box<[Option<Flying>]>,
     light: light::State,
-    guards: Box<[Guard]>,
+    guards: guard::State,
 }
 
 impl Game {
@@ -43,7 +43,7 @@ impl Game {
     pub fn from_scene(scene: scene::Description) -> Self {
         let scene::Description {
             world,
-            characters,
+            mut characters,
             guards,
             lamps,
             rooms,
@@ -59,6 +59,7 @@ impl Game {
                 guards[..i].iter().all(|g| g.character != guard.character),
                 "two guards share character {body}"
             );
+            characters[body].facing_right = guard.looks_right;
         }
         let (bolts, flying) = if characters.is_empty() {
             (0, 0)
@@ -72,7 +73,7 @@ impl Game {
             previous_held: 0,
             bolts: vec![None; bolts].into_boxed_slice(),
             flying: vec![None; flying].into_boxed_slice(),
-            guards: guards.into_boxed_slice(),
+            guards: guard::State::new(guards),
         }
     }
     pub fn world(&self) -> &World {
@@ -107,16 +108,17 @@ impl Game {
         };
         player.pressed = player.input.held & !self.previous_held;
         self.previous_held = input.held;
-        guard::step(
-            &self.world,
-            &self.light,
-            &mut self.characters,
-            &mut self.guards,
-        );
+        let rose = guard::step(self);
+        let player = &self.characters[0];
+        let falling = if player.movement.grounded {
+            0
+        } else {
+            player.velocity.1
+        };
         for c in &mut self.characters {
             hands(c);
             if c.pressed & Input::NEXT_OUTFIT != 0 {
-                c.loadout.outfit = ((c.loadout.outfit as usize + 1) % items::OUTFITS.len()) as u8;
+                c.loadout.outfit = ((c.loadout.outfit as usize + 1) % items::PLAYER_OUTFITS) as u8;
                 c.energy = c
                     .energy
                     .min(items::OUTFITS[c.loadout.outfit as usize].capacity);
@@ -128,19 +130,30 @@ impl Game {
                 body::step(&self.world, c);
             }
         }
-        melee::step(&mut self.world, &mut self.characters, &mut self.flying);
+        melee::step(
+            &mut self.world,
+            &mut self.characters,
+            &mut self.flying,
+            &mut self.guards.list,
+        );
         let fired = ranged::step(
             &mut self.world,
             &mut self.characters,
             &mut self.bolts,
             &mut self.flying,
+            &mut self.light,
+            &mut self.guards.list,
         );
+        guard::hear(self, falling, fired);
         exhaust::step(&mut self.world, &self.characters, &mut self.flying);
         debris::step(&mut self.world, &self.characters, &mut self.flying);
         self.world.step();
-        for c in &mut self.characters {
+        let mut down = 0;
+        for (i, c) in self.characters.iter_mut().enumerate() {
+            down |= u8::from(c.health == 0) << i;
             health::step(&self.world, c);
         }
+        guard::finish(self, down, rose);
         self.light.step(&self.world, &self.characters, fired);
     }
 }
