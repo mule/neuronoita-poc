@@ -143,6 +143,12 @@ vec3 lit(vec2 p, vec2 n, float gloss, out vec3 spec){
     sum+=L*max(0.0,nz*0.75+d*1.5);
     vec3 h=normalize(vec3(DIR[k],0.8)); spec+=L*pow(max(0.0,dot(vec3(n,nz),h)),14.0)*gloss; }
   return sum*0.25+vec3(0.010,0.011,0.018)*BASE; }
+// Light on a figure, from the side it comes from. Never so bright that the
+// figure bleaches.
+vec3 on_body(vec2 p, vec2 n){
+  n=clamp(n*1.25,-0.95,0.95); float nz=sqrt(max(0.05,1.0-dot(n,n))), top=0.0; vec3 sum=vec3(0);
+  for(int k=0;k<4;k++){ vec3 L=from(p,k); sum+=L*(max(0.0,nz*0.28+dot(n,DIR[k])*1.9)+0.10); top=max(top,max(L.r,max(L.g,L.b))); }
+  return sum*0.75/max(1.0,top*1.05); }
 // Light in the open around a solid, which has none inside.
 vec3 around(vec2 p){ vec2 c=p/LIT, d=vec2(0.5/40.0,0.5/24.0);
   vec4 s=texture(fill,c+d)+texture(fill,c-d)+texture(fill,c+vec2(d.x,-d.y))+texture(fill,c+vec2(-d.x,d.y));
@@ -298,10 +304,10 @@ void main(){
         if(edge>0.5||a.a>0.5){ behind=hurt?vec3(1.4,0.05,0.08):min(col*0.22,vec3(0.02)); if(a.a<=0.5){ col=behind; figure=vec3(0.004); body=0.75; } }
         if(a.a>0.02){
           vec3 al=a.rgb; vec2 nn=n.xy*2.0-1.0;
-          vec3 lamp=lit(wp,nn,0.6,sp)*1.15;
-          // Strong coloured light may tint the figure but not bleach it. The
-          // floor keeps it readable in the dark.
-          float l=max(lamp.r,max(lamp.g,lamp.b)); lamp=mix(vec3(l),lamp,0.65)*min(1.0,0.95/max(l,0.01)); sp=min(sp,vec3(0.6));
+          // Strong coloured light may tint the figure. The floor keeps it
+          // readable in the dark.
+          lit(wp,nn,0.6,sp); sp=min(sp,vec3(0.6))*0.4;
+          vec3 lamp=on_body(wp,nn); lamp=mix(vec3(max(lamp.r,max(lamp.g,lamp.b))),lamp,0.85);
           col=al*(max(lamp,vec3(0.24))+0.05*max(0.0,-nn.y))+sp*0.08+al*n.b*0.95;
           // Rim light on the side that faces the brightest direction.
           for(int j=0;j<4;j++){ ivec2 s=ivec2(sign(DIR[j]));

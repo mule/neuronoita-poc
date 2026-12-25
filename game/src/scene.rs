@@ -34,7 +34,7 @@ pub fn arena(seed: u64) -> Description {
         lamps: arena::lamps(),
         // Below the red ledge, which the sign under it lights by bounces only.
         rooms: vec![RoomLight {
-            area: [232, 70, 284, 82],
+            area: [208, 70, 284, 96],
             light: 600,
         }],
         ..Description::new(world)

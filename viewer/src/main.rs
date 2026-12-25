@@ -757,6 +757,9 @@ fn is_dummy(game: &Game, i: usize) -> bool {
     i > 0 && game.guards().iter().all(|g| usize::from(g.character) != i)
 }
 
+/// Pictures until light stops changing, for the checks.
+const SETTLE: usize = 8;
+
 /// The new look, and the figures that stand in it.
 struct Scenery {
     gpu: Gpu,
@@ -808,7 +811,7 @@ impl Scenery {
         assert!(problem.is_none(), "{}", problem.unwrap());
     }
 
-    /// Play a moment and draw it until its bounces have settled.
+    /// Play a moment and stand its figures up.
     fn stage(&mut self, runner: &mut Runner, game: &mut Game, inputs: &[Input]) {
         self.gpu.forget();
         runner.restart();
@@ -817,28 +820,27 @@ impl Scenery {
             runner.tick(game);
         }
         runner.compose(game, |i| is_dummy(game, i));
-        self.settle(game, runner);
     }
 
-    /// Each picture adds a bounce.
+    /// Draw until the bounces have settled. Each picture adds one.
     fn settle(&mut self, game: &Game, runner: &Runner) {
         let view = Viewport::fit(game.world(), 320.0, 180.0);
-        (0..10).for_each(|_| self.draw(game, runner, &[], view));
+        (0..SETTLE).for_each(|_| self.draw(game, runner, &[], view));
     }
 
-    /// Compare the picture's light with the rules' in every contrast and print
-    /// the numbers. Player sight has no part in it. Returns the moments in which
+    /// Compare the picture's light with the rules' and print the numbers. Player sight has no part in it. Returns the moments in which
     /// a place looks lit and is hidden, or the other way round.
     fn disagreements(
         &mut self,
         runner: &mut Runner,
         moments: impl IntoIterator<Item = agree::Moment>,
+        contrasts: &[Contrast],
     ) -> Vec<String> {
         let usual = self.gpu.contrast;
         let mut wrong = vec![];
         for (name, inputs, mut game) in moments {
             self.stage(runner, &mut game, &inputs);
-            for contrast in Contrast::ALL {
+            for &contrast in contrasts {
                 self.gpu.contrast = contrast;
                 self.settle(&game, runner);
                 let agreement = Agreement::new(&game, &self.gpu.read_light(false));
@@ -858,7 +860,8 @@ impl Scenery {
     fn traces(&mut self, runner: &mut Runner) -> [f32; 2] {
         let [quiet, busy] = agree::quiet_and_busy().map(|(_, inputs, mut game)| {
             self.stage(runner, &mut game, &inputs);
-            (0..10).for_each(|_| self.gpu.draw_still());
+            self.settle(&game, runner);
+            (0..SETTLE).for_each(|_| self.gpu.draw_still());
             let picture = self.gpu.read_still().1.into_flattened();
             (game, self.gpu.read_light(true), picture)
         });
@@ -1000,8 +1003,14 @@ async fn run(options: Options, tape: Tape) {
         let (Some(scenery), Some(runner)) = (&mut scenery, &mut play.runner) else {
             panic!("only the new look has light to check");
         };
-        let moments = agree::moments().into_iter().chain(agree::poses());
-        let wrong = scenery.disagreements(runner, moments);
+        // Cuts, shots and flying dust, from the recording with every attack.
+        let fight = (1..=15).map(|i| {
+            let name = format!("attacks.rec at tick {}", 60 * i);
+            (name, play.route[..60 * i].to_vec(), Game::arena(42))
+        });
+        let moments = agree::moments().into_iter().chain(fight);
+        let moments = moments.chain(agree::poses());
+        let wrong = scenery.disagreements(runner, moments, &Contrast::ALL);
         println!("The picture and the rules disagree {} times", wrong.len());
         return;
     }
@@ -1143,7 +1152,9 @@ async fn run(options: Options, tape: Tape) {
                 );
                 if let Some(runner) = &mut play.runner {
                     scenery.check(session.game(), runner);
-                    let wrong = scenery.disagreements(runner, agree::moments());
+                    // The rest is slow without a card. See `VIEWER_CHECK_LIGHT`.
+                    let usual = [Contrast::default()];
+                    let wrong = scenery.disagreements(runner, agree::moments(), &usual);
                     assert!(wrong.is_empty(), "looks lit and is hidden: {wrong:#?}");
                     let traces = scenery.traces(runner);
                     println!("Traces of characters in the still: {traces:?}");

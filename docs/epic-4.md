@@ -48,7 +48,7 @@ impl Game {
 - **Light bar:** the light on a body, averaged, as 0 to 255. Below 50 is "hidden", above 130 is "lit".
 - **Turns:** at most one fixed lamp is worked out per tick. Whose turn it is belongs to the state and the digest.
 - **Not in the rules:** bounced light and figure shadows. A shadow shaped by an animation would make hiding depend on a leg moving.
-- **Rooms lit by bounce:** if a room looks lit but the rules call it dark, it gets a small fixed amount of light in the rules. The arena has one such place, below the red ledge above the NEURO sign (E4.9). A light over the whole arena was tried and dropped: it lifted dark corners with a weak lamp nearby above "hidden".
+- **Rooms lit by bounce:** if a room looks lit but the rules call it dark, it gets a small fixed amount of light in the rules. The arena has one such place, below the right half of the red ledge above the NEURO sign (E4.9). A light over the whole arena was tried and dropped: it lifted dark corners with a weak lamp nearby above "hidden".
 - **Picture-only lights:** city windows, rain glints and glowing eyes stay in the viewer, and must be too weak to make a hidden place look lit.
 - **Swinging lamps** hang still in Epic 4. In the light test only the picture swung them. A lamp that swings must swing in the rules, which would re-cast its light every tick.
 

@@ -138,6 +138,7 @@ struct Moment<'a> {
     sharp: Sharp,
     smoke: &'a Target,
     lights: &'a Target,
+    quality: Quality,
 }
 
 fn halvings(ctx: Ctx, (w, h): (u32, u32), from: u32, count: usize) -> Vec<Target> {
@@ -455,6 +456,10 @@ fn largest() -> u32 {
     number(0x0D33).max(0) as u32
 }
 
+/// The still is drawn on top of the picture's time and shown dim, so it does
+/// not need more.
+const STILL_QUALITY: Quality = Quality::Low;
+
 pub struct Gpu {
     quad: BufferId,
     quad_index: BufferId,
@@ -710,7 +715,7 @@ impl Gpu {
         for pair in self.emit.windows(2) {
             self.halve(ctx, &pair[0], &pair[1]);
         }
-        let coarse = self.quality.coarse();
+        let coarse = moment.quality.coarse();
         let soft = &light.soft[coarse];
         let images = [
             self.emit[0].tex,
@@ -726,7 +731,7 @@ impl Gpu {
             self.halve(ctx, &pair[0], &pair[1]);
         }
         let gap = (1 << coarse) as f32;
-        let (sharper, most) = self.quality.steps();
+        let (sharper, most) = moment.quality.steps();
         // Twice the distance covers the scene with one ring less.
         let top = RINGS - 1 - coarse;
         for i in (0..=top).rev() {
@@ -778,13 +783,14 @@ impl Gpu {
         game: &game::Game,
         choice: &Choice,
         figures: Option<&Figures>,
+        quality: Quality,
     ) -> (Cuts, Sharp) {
         let balance = self.contrast.balance();
         let mut sharp = [[0.; 4]; LAMPS * ROWS + 1 + 2 * SLOTS];
         let (lamps, rest) = sharp.split_at_mut(LAMPS * ROWS);
         lamps.copy_from_slice(&choice.numbers(balance.sharp));
         let scale = self.uniforms[0][1];
-        rest[0] = [scale, self.quality.rays(), balance.soft, 0.];
+        rest[0] = [scale, quality.rays(), balance.soft, 0.];
         if let Some(figures) = figures {
             let rows = rest[1..].as_chunks_mut::<2>().0;
             for (rows, (slot, area)) in rows.iter_mut().zip(figures.shades()) {
@@ -919,14 +925,15 @@ impl Gpu {
             let flag = |on| f32::from(u8::from(on));
             *row = [slot.at.0, slot.at.1, flag(slot.shown), flag(slot.hurt)];
         }
-        let (cuts, sharp) = self.sharp(game, &self.choice[0], Some(figures));
-        self.cuts = self.sharp(game, &self.choice[1], None);
+        let (cuts, sharp) = self.sharp(game, &self.choice[0], Some(figures), self.quality);
+        self.cuts = self.sharp(game, &self.choice[1], None, STILL_QUALITY);
         let moment = Moment {
             uniforms: &self.uniforms,
             cuts,
             sharp,
             smoke: &self.smoke,
             lights: &self.lights,
+            quality: self.quality,
         };
         self.light(ctx, &moment, &self.light[0]);
         self.scene.swap(0, 1);
@@ -965,6 +972,7 @@ impl Gpu {
             sharp,
             smoke: &self.nothing,
             lights: &self.nothing,
+            quality: STILL_QUALITY,
         };
         self.light(ctx, &moment, &self.light[1]);
         self.still.swap(0, 1);

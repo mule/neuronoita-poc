@@ -71,8 +71,13 @@ void main(){
   vec2 p=vec2(q)+0.5; int id=int(texelFetch(cells,q/2,0).r*255.0+0.5); bool solid=id==1||id==2;
   for(int k=0;k<2;k++){ int i=(tile.x+tile.y*2)*2+k; if(strength(i,p)<=0.0) continue;
     vec2 at=u[i*4].xy, v=p-at, side=vec2(-v.y,v.x)/max(length(v),0.01)*u[i*4].z; float depth=u[i*4+1].z, holder=u[i*4+1].w, air=0.0, wall=0.0;
-    int n=int(u[REST].y);
-    for(int j=0;j<n;j++){ vec2 l=at+side*((float(j)+0.5)/float(n)*2.0-1.0); float a=path(p,l); if(a<=0.0) continue; air+=a;
+    // The outermost two rays first. Between two that find the same there is no
+    // edge of a shadow, and most pixels are like that.
+    int n=int(u[REST].y); vec2 first=vec2(0);
+    for(int j=0;j<n;j++){
+      if(j==1) first=vec2(air,wall); else if(j==2&&all(lessThan(abs(2.0*first-vec2(air,wall)),vec2(0.01)))){ n=2; break; }
+      float place=float(j==0?0:j==1?n-1:j-1);
+      vec2 l=at+side*((place+0.5)/float(n)*2.0-1.0); float a=path(p,l); if(a<=0.0) continue; air+=a;
       // A figure stands a little in front of the wall behind it, so its shadow
       // there is larger and moved. On the floor it starts at the feet.
       wall+=a*(solid?figures(p,l,holder):figures(mix(p,l,u[i*4].w/depth),mix(p,l,min(7.0/depth,0.95)),holder)); }
