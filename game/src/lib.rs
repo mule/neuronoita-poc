@@ -66,7 +66,7 @@ impl Game {
             (MAX_BOLTS, MAX_FLYING)
         };
         Self {
-            light: light::State::new(&world, lamps, rooms),
+            light: light::State::new(&world, &characters, lamps, rooms),
             world,
             characters: characters.into_boxed_slice(),
             previous_held: 0,

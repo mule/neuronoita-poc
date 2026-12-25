@@ -1,4 +1,4 @@
-use crate::{CELL, Character, HEIGHT, Loadout, items::PLATE};
+use crate::{CELL, Character, HEIGHT, Lamp, Loadout, items::PLATE, light::power};
 use sim::{
     Cell,
     Material::{self, *},
@@ -65,10 +65,49 @@ pub fn build(seed: u64) -> (World, [Character; 4]) {
     )
 }
 
+const PINK: [u8; 3] = [255, 31, 140];
+const CYAN: [u8; 3] = [26, 217, 255];
+const AMBER: [u8; 3] = [255, 140, 31];
+const LIME: [u8; 3] = [140, 255, 38];
+const WARM: [u8; 3] = [255, 184, 107];
+
+/// The arena's signs and lamps. They hang free in front of the back wall, so
+/// nobody bumps into them. A sign and its frame break together. The number of
+/// lit pixels is that of the letters in the picture's 5x7 font.
+pub fn lamps() -> Vec<Lamp> {
+    let lamp = |id, area, colour, pixels, gain| Lamp {
+        id,
+        area,
+        colour,
+        power: power(colour, pixels, gain),
+        caged: false,
+    };
+    vec![
+        // NEURO in letters of three pixels per dot, and its frame.
+        lamp(0, [306, 177, 393, 198], PINK, 765, 24),
+        lamp(0, [300, 172, 398, 203], CYAN, 250, 40),
+        // 135 in katakana, downwards, two pixels per dot.
+        lamp(1, [22, 122, 32, 172], PINK, 156, 40),
+        lamp(2, [588, 116, 617, 123], AMBER, 90, 40), // RAMEN
+        lamp(3, [465, 262, 488, 269], LIME, 64, 40),  // ACID, over its pool
+        // Tubes under two platforms.
+        lamp(4, [162, 232, 246, 233], CYAN, 84, 40),
+        lamp(5, [408, 220, 448, 221], AMBER, 40, 40),
+        // A work lamp in a cage beside the start.
+        Lamp {
+            caged: true,
+            ..lamp(6, [26, 290, 32, 294], WARM, 24, 100)
+        },
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Game, Input, WIDTH};
+    use crate::{
+        Game, Input, WIDTH,
+        light::{HIDDEN, meter},
+    };
 
     #[test]
     fn clear_spawns_and_targets() {
@@ -95,6 +134,29 @@ mod tests {
             (149, 145, Empty),
         ] {
             assert_eq!(w.get(x, y).unwrap().material, m);
+        }
+    }
+
+    #[test]
+    fn lamps_hang_free_and_light_the_arena() {
+        let mut g = Game::arena(42);
+        assert_eq!(g.lamps(), lamps());
+        for lamp in lamps() {
+            let [x0, y0, x1, y1] = lamp.area.map(|v| v as u32);
+            for (x, y) in (y0..y1).flat_map(|y| (x0..x1).map(move |x| (x, y))) {
+                let cell = g.world().get(x / 2, y / 2).unwrap();
+                assert_eq!(cell.material, Empty, "lamp {} at {x},{y}", lamp.id);
+            }
+            let middle = ((x0 + x1) / 2, (y0 + y1) / 2);
+            assert!(g.light_at(middle.0 as i32, middle.1 as i32) > 1000);
+        }
+        // There are bright and dark places from the start.
+        assert!(g.visibility(0) > HIDDEN, "{}", g.visibility(0));
+        assert!(meter(g.light_at(616, 266)) < HIDDEN, "under the dust ledge");
+        // Only the cage withstands a blow.
+        for lamp in lamps() {
+            g.break_lamp(lamp.id);
+            assert_ne!(g.lamp_broken(lamp.id), lamp.caged);
         }
     }
 
