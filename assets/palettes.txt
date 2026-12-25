@@ -1,0 +1,43 @@
+# Colour sets. A pixel of a sprite holds a material and a tone, and one of these
+# sets turns it into a colour. A change here needs no new bake.
+#   name, material, glow from 0 to 1, five tones from dark to light
+runner cloth  0.00 4a4866 7d7c9c b0b0c8 dcdcea ffffff
+runner dark   0.00 14141f 20202f 2d2e42 40425c 5a5e7e
+runner pants  0.00 1b1c30 2a2d47 3b4062 51587f 7079a3
+runner skin   0.00 5c3036 8a4c48 b8745f dc9c7c f6c4a0
+runner glow   1.00 0c7f9c 12b4d0 22e0f0 6cf6ff c8ffff
+runner metal  0.00 1e2130 343a50 566078 8792ac c4cfe2
+runner coil   1.00 0c7f9c 12b4d0 22e0f0 6cf6ff c8ffff
+runner blade  1.00 1c9cc8 34d4f4 7cf4ff c4ffff ffffff
+lift cloth  0.00 5a2a16 94481a cc7420 f0a236 ffd478
+lift dark   0.00 171516 242022 332e30 48423f 676058
+lift pants  0.00 241d1c 3a2f2a 54463b 716151 978670
+lift skin   0.00 5c3036 8a4c48 b8745f dc9c7c f6c4a0
+lift glow   1.00 128a4a 1cc060 3cf080 90ffb0 d8ffe0
+lift metal  0.00 1e2130 343a50 566078 8792ac c4cfe2
+lift coil   1.00 128a4a 1cc060 3cf080 90ffb0 d8ffe0
+lift blade  1.00 1c9cc8 34d4f4 7cf4ff c4ffff ffffff
+night cloth  0.00 12142a 1e2244 303666 4a5290 7680c0
+night dark   0.00 10101a 191926 252538 363650 505074
+night pants  0.00 1c1a28 2b2839 3e3a50 57526c 7a7494
+night skin   0.00 5c3036 8a4c48 b8745f dc9c7c f6c4a0
+night glow   1.00 a01464 d82088 ff40b0 ff88d0 ffd0f0
+night metal  0.00 1e2130 343a50 566078 8792ac c4cfe2
+night coil   1.00 a01464 d82088 ff40b0 ff88d0 ffd0f0
+night blade  1.00 a01464 d82088 ff70c8 ffb8e4 ffffff
+guard cloth  0.00 4a1a10 7c2e12 b04c18 dc7428 ffa850
+guard dark   0.00 171516 242022 332e30 48423f 676058
+guard pants  0.00 24201f 38312e 524842 6e6259 8e8073
+guard skin   0.00 5c3036 8a4c48 b8745f dc9c7c f6c4a0
+guard glow   0.80 901a10 d03018 ff5028 ff9060 ffd0a0
+guard metal  0.00 1e2130 343a50 566078 8792ac c4cfe2
+guard coil   0.80 901a10 d03018 ff5028 ff9060 ffd0a0
+guard blade  0.30 901a10 d03018 ff5028 ff9060 ffd0a0
+plate cloth  0.00 2c3348 4c566e 74809a a4b0c6 dde6f4
+plate dark   0.00 171516 242022 332e30 48423f 676058
+plate pants  0.00 262a38 3c4356 566078 76829c a0acc4
+plate skin   0.00 5c3036 8a4c48 b8745f dc9c7c f6c4a0
+plate glow   0.80 901a10 d03018 ff5028 ff9060 ffd0a0
+plate metal  0.00 1e2130 343a50 566078 8792ac c4cfe2
+plate coil   0.80 901a10 d03018 ff5028 ff9060 ffd0a0
+plate blade  0.30 901a10 d03018 ff5028 ff9060 ffd0a0
