@@ -539,11 +539,11 @@ mod tests {
     /// What the guards need: no jetpack, and the picture of another weapon.
     #[test]
     fn items_can_share_a_picture_and_go_without_a_jetpack() {
-        let gear = format!("{GEAR}\noutfit 2 guard body\ngun 2 scatter\nblade 1 blade\n");
+        let gear = format!("{GEAR}\noutfit 200 guard body\ngun 200 scatter\nblade 200 blade\n");
         let a = Atlas::read(vec![], &[], PALETTES, gear.leak()).unwrap();
-        assert!(!a.pack(2) && a.colours(2, 0).is_some());
-        assert!(a.gun(2) == a.gun(1) && a.braced(2));
-        assert_eq!(a.blade(1), a.blade(0));
+        assert!(!a.pack(200) && a.colours(200, 0).is_some());
+        assert!(a.gun(200) == a.gun(1) && a.braced(200));
+        assert_eq!(a.blade(200), a.blade(0));
     }
 
     #[test]

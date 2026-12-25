@@ -51,7 +51,7 @@ No bake and no models are needed.
 2. Name them in `assets/gear.txt`. `outfit 2 guard body pack` gives row 2 of `OUTFITS` in `game/src/items.rs` the colours `guard`, with a jetpack. Leave out `pack` for none. An `armour` row puts its colours over those of the outfit.
 3. Run the check.
 
-`night` and `guard` exist already and no item uses them yet. A new item without a row draws nothing, and a test in `atlas.rs` fails. IDs are whole numbers from 0 to 255.
+The guards wear `guard`. `night` exists already and no item uses it yet. A new item without a row draws nothing, and a test in `atlas.rs` fails. IDs are whole numbers from 0 to 255.
 
 ## A new weapon
 

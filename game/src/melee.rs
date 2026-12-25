@@ -14,7 +14,7 @@
 //! a mirrored result. It goes to the aimed cell. An empty aim means straight
 //! ahead. An aim with a horizontal part turns the character towards it.
 use crate::{
-    Action, CELL, Character, Flying, Hand, Input, Swing, Vector, WIDTH,
+    Action, CELL, Character, Flying, Guard, Hand, Input, Swing, Vector, WIDTH,
     debris::{cell, lift},
     health,
     items::{BLADES, Blade, KICK, Strike},
@@ -130,15 +130,18 @@ fn corner(c: &Character) -> (i32, i32) {
 }
 
 /// Strike every other living, untracked character that `touches` reports for
-/// some cell of its box.
+/// some cell of its box. What a blade does to a guard depends on what the guard
+/// knows, and a guard that survives knows who struck it.
 fn strike_targets(
     characters: &mut [Character],
+    guards: &mut [Guard],
     attacker: usize,
     swing: &mut Swing,
     damage: u16,
     push: Vector,
     touches: impl Fn(i32, i32) -> bool,
 ) {
+    let from = characters[attacker].centre().0;
     for (j, t) in characters.iter_mut().enumerate().take(TRACKED) {
         let bit = 1 << j;
         if j == attacker || t.health == 0 || swing.hits & bit != 0 {
@@ -146,7 +149,15 @@ fn strike_targets(
         }
         let (x, y) = corner(t);
         if (y..y + t.height()).any(|y| (x..x + WIDTH).any(|x| touches(x, y))) {
+            let guard = guards.iter_mut().find(|g| usize::from(g.character) == j);
+            let damage = match &guard {
+                Some(g) if swing.action == Action::Blade => g.blade(t, from),
+                _ => damage,
+            };
             health::hit(t, damage, push);
+            if let Some(g) = guard {
+                g.alarm(from.div_euclid(CELL));
+            }
             swing.hits |= bit;
         }
     }
@@ -191,6 +202,7 @@ fn slash(
     world: &mut World,
     characters: &mut [Character],
     flying: &mut [Option<Flying>],
+    guards: &mut [Guard],
     attacker: usize,
     blade: &Blade,
 ) {
@@ -207,7 +219,9 @@ fn slash(
     // Cell centres in half cells from the origin.
     let half = |x: i32, y: i32| (i64::from(2 * (x - ox) + 1), i64::from(2 * (y - oy)));
     let inside = |x: i32, y: i32| in_arc(half(x, y), a, 2 * i64::from(reach), arc);
-    strike_targets(characters, attacker, &mut swing, s.damage, push, inside);
+    strike_targets(
+        characters, guards, attacker, &mut swing, s.damage, push, inside,
+    );
 
     let owner = attacker as u8;
     // Turn every cell in the arc that this slash has not turned or thrown yet,
@@ -302,6 +316,7 @@ fn kick(
     world: &mut World,
     characters: &mut [Character],
     flying: &mut [Option<Flying>],
+    guards: &mut [Guard],
     attacker: usize,
 ) {
     let mut c = characters[attacker];
@@ -330,6 +345,7 @@ fn kick(
     };
     strike_targets(
         characters,
+        guards,
         attacker,
         &mut swing,
         s.damage,
@@ -433,13 +449,18 @@ fn kick(
 ///     let held = [Input::ATTACK, Input::KICK, 0][tick % 3];
 ///     characters[0].input = Input { held, aim: (9, 2) };
 ///     characters[0].pressed = held;
-///     melee::step(&mut world, &mut characters, &mut flying);
-///     melee::step(&mut world, &mut characters, &mut few);
+///     melee::step(&mut world, &mut characters, &mut flying, &mut []);
+///     melee::step(&mut world, &mut characters, &mut few, &mut []);
 ///     game.step(Input { held, aim: (-12, 3) });
 /// }
 /// assert_eq!(CALLS.load(Relaxed), 0);
 /// ```
-pub fn step(world: &mut World, characters: &mut [Character], flying: &mut [Option<Flying>]) {
+pub fn step(
+    world: &mut World,
+    characters: &mut [Character],
+    flying: &mut [Option<Flying>],
+    guards: &mut [Guard],
+) {
     for i in 0..characters.len().min(usize::from(u8::MAX) + 1) {
         let c = &mut characters[i];
         if c.health == 0 {
@@ -460,9 +481,9 @@ pub fn step(world: &mut World, characters: &mut [Character], flying: &mut [Optio
         match c.swing.action {
             Action::Blade => {
                 let blade = &BLADES[usize::from(c.loadout.melee)];
-                slash(world, characters, flying, i, blade);
+                slash(world, characters, flying, guards, i, blade);
             }
-            Action::Kick => kick(world, characters, flying, i),
+            Action::Kick => kick(world, characters, flying, guards, i),
             Action::Idle => {}
         }
     }
@@ -484,6 +505,10 @@ mod tests {
         (0, -1),
         (1, -1),
     ];
+    /// Without guards. Their tests are in `guard`.
+    fn step(w: &mut World, cs: &mut [Character], f: &mut [Option<Flying>]) {
+        super::step(w, cs, f, &mut []);
+    }
     const BLADE_HIT: u16 = 35 * 60;
     const KICK_HIT: u16 = 10 * 60;
 

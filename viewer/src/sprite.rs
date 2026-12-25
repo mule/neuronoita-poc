@@ -119,6 +119,25 @@ const OUTFIT_LOOKS: &[Outfit] = &[
             (b'g', [0, 245, 175]),
         ],
     },
+    Outfit {
+        art: [b"..jjjj..", b"..jkkj..", b"..jjjj..", b"..jkkj.."],
+        flame: &[
+            b".f......",
+            b".f......",
+            b"ff......",
+            b"ff......",
+            b"gf......",
+            b"gg......",
+            b"g.......",
+        ],
+        colours: &[
+            (b'j', [255, 0, 20]),
+            (b'k', [120, 20, 90]),
+            (b'b', [255, 0, 20]),
+            (b'f', [255, 255, 255]),
+            (b'g', [255, 0, 20]),
+        ],
+    },
 ];
 
 struct Armour {
@@ -142,6 +161,19 @@ const ARMOUR_LOOKS: &[Armour] = &[
             b"...aeea.",
         ],
         colours: &[(b'a', [255, 255, 255]), (b'e', [60, 70, 255])],
+    },
+    // Only the chest, on the side it looks to.
+    Armour {
+        art: &[
+            b"........",
+            b"........",
+            b"........",
+            b"........",
+            b"...aaaa.",
+            b"....aea.",
+            b"....aaa.",
+        ],
+        colours: &[(b'a', [255, 255, 255]), (b'e', [255, 0, 20])],
     },
 ];
 
@@ -187,6 +219,13 @@ const GUN_LOOKS: &[Gun] = &[
         colour: [255, 90, 235],
         tip: [255, 235, 60],
         tail: 2,
+    },
+    Gun {
+        barrel: 4,
+        double: true,
+        colour: [255, 0, 20],
+        tip: [255, 255, 255],
+        tail: 5,
     },
 ];
 
