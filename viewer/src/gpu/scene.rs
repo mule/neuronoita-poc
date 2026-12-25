@@ -59,16 +59,21 @@ pub struct Slot {
 /// second row. `scale` is the number of figure pixels in an art pixel.
 pub struct Figures {
     pub scale: usize,
-    pub pixels: Vec<u8>,
     pub slots: [Slot; SLOTS],
+    /// Colours and then surfaces, one slot after the other.
+    pixels: Vec<u8>,
+    versions: [u32; SLOTS],
+    changed: [bool; SLOTS],
 }
 
 impl Figures {
     pub fn new(scale: usize) -> Self {
         Self {
             scale,
-            pixels: vec![0; TILE * SLOTS * TILE * 2 * 4 * scale * scale],
             slots: [Slot::default(); SLOTS],
+            pixels: vec![0; TILE * SLOTS * TILE * 2 * 4 * scale * scale],
+            versions: [0; SLOTS],
+            changed: [true; SLOTS],
         }
     }
 
@@ -78,15 +83,27 @@ impl Figures {
     }
 
     /// Both tiles are RGBA8. In `surface` red and green are the direction it
-    /// faces, 128 straight at the viewer, and blue is how much it shines.
-    pub fn set(&mut self, i: usize, slot: Slot, colour: &[u8], surface: &[u8]) {
+    /// faces, 128 straight at the viewer, and blue is how much it shines. They
+    /// are copied only if `version` is not the last one of this slot.
+    pub fn set(&mut self, i: usize, slot: Slot, version: u32, colour: &[u8], surface: &[u8]) {
         self.slots[i] = slot;
-        let side = TILE * self.scale;
-        let row = self.size().0 * 4;
-        for (half, tile) in [colour, surface].into_iter().enumerate() {
-            for (y, line) in tile.chunks_exact(side * 4).enumerate() {
-                let to = (half * side + y) * row + i * side * 4;
-                self.pixels[to..to + side * 4].copy_from_slice(line);
+        if std::mem::replace(&mut self.versions[i], version) == version {
+            return;
+        }
+        let half = self.pixels.len() / SLOTS / 2;
+        let (first, second) = self.pixels[2 * i * half..][..2 * half].split_at_mut(half);
+        first.copy_from_slice(colour);
+        second.copy_from_slice(surface);
+        self.changed[i] = true;
+    }
+
+    /// Visit the slots that changed since the last visit, or all, with their
+    /// colours above their surfaces.
+    pub fn changes(&mut self, all: bool, mut visit: impl FnMut(usize, &[u8])) {
+        let slots = self.pixels.chunks_exact(self.pixels.len() / SLOTS);
+        for (i, (pixels, changed)) in slots.zip(&mut self.changed).enumerate() {
+            if std::mem::take(changed) || all {
+                visit(i, pixels);
             }
         }
     }
@@ -277,12 +294,28 @@ mod tests {
             shown: true,
             hurt: true,
         };
-        figures.set(7, slot, &tile, &tile);
+        let light = vec![5; tile.len()];
+        let changes = |figures: &mut Figures, all| {
+            let mut seen = vec![];
+            figures.changes(all, |i, pixels| seen.push((i, pixels.to_vec())));
+            seen
+        };
+        // The card needs all of them once.
+        assert_eq!(changes(&mut figures, false).len(), SLOTS);
+        figures.set(7, slot, 1, &tile, &light);
         assert_eq!(figures.size(), (1024, 256));
         assert_eq!(figures.slots[7], slot);
-        for (i, pixel) in figures.pixels.as_chunks::<4>().0.iter().enumerate() {
-            assert_eq!(pixel[0] == 9, i % 1024 >= 7 * 128, "{i}");
-        }
+        let both = [tile.clone(), light.clone()].concat();
+        assert_eq!(changes(&mut figures, false), [(7, both.clone())]);
+        // The same version only moves.
+        let slot = Slot::default();
+        figures.set(7, slot, 1, &light, &light);
+        assert_eq!(figures.slots[7], slot);
+        assert!(changes(&mut figures, false).is_empty());
+        let all = changes(&mut figures, true);
+        assert!(all[..7].iter().all(|(_, p)| p.iter().all(|v| *v == 0)));
+        assert_eq!(all[7], (7, both));
+        figures.slots[7].shown = true;
         figures.clear();
         assert!(figures.slots.iter().all(|s| !s.shown));
     }

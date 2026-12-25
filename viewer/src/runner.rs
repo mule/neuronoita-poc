@@ -9,7 +9,7 @@ use crate::atlas::{Atlas, Canvas, PIXELS_PER_CELL, Palette, Point};
 use crate::effects::Jet;
 use crate::sprite::CONTACT_UNITS;
 use game::items::{ARMOUR, BLADES, GUNS, KICK, OUTFITS, SWAP_TICKS, Strike};
-use game::{Action, CELL, Character, Game, Hand, Input, WIDTH};
+use game::{Action, CELL, Character, Game, Hand, Input, Loadout, WIDTH};
 use sim::Material;
 
 /// Side of a figure's tile in cells.
@@ -292,10 +292,43 @@ struct Pose {
     arm: Option<(f32, usize)>,
 }
 
+/// All that a figure's picture depends on.
+#[derive(Clone, PartialEq)]
+struct Look {
+    key: String,
+    legs: String,
+    /// The baked angle of the arm that aims, and its shoulder.
+    arm: Option<(usize, Point)>,
+    left: bool,
+    hand: Hand,
+    loadout: Loadout,
+    dummy: bool,
+}
+
+impl Look {
+    /// The same pixels, perhaps in other colours?
+    fn covers_as(&self, other: &Self) -> bool {
+        let dummy = self.dummy;
+        *self
+            == Self {
+                dummy,
+                ..other.clone()
+            }
+    }
+}
+
+/// A figure that has been put together.
+struct Drawn {
+    look: Look,
+    tile: Canvas,
+    version: u32,
+}
+
 /// All figures of a game, one for each character.
 pub struct Runner {
     atlas: Atlas,
     motions: Vec<Motion>,
+    drawn: Vec<Drawn>,
 }
 
 impl Runner {
@@ -303,6 +336,7 @@ impl Runner {
         Self {
             atlas,
             motions: Vec::new(),
+            drawn: Vec::new(),
         }
     }
 
@@ -404,20 +438,22 @@ impl Runner {
     }
 
     /// The name of the weapon in hand, if there is a picture of it.
-    fn weapon(&self, c: &Character) -> Option<&'static str> {
-        match c.hand {
-            Hand::Gun => self.atlas.gun(c.loadout.ranged),
-            Hand::Sword => self.atlas.blade(c.loadout.melee),
+    fn weapon(&self, hand: Hand, loadout: &Loadout) -> Option<&'static str> {
+        match hand {
+            Hand::Gun => self.atlas.gun(loadout.ranged),
+            Hand::Sword => self.atlas.blade(loadout.melee),
         }
     }
 
     /// Where the arm that aims is drawn. A gun is moved a little so that its
     /// barrel lies on the way of the bolts, which start at the same place in
-    /// every pose. That also keeps it below the visor.
-    fn shoulder(&self, c: &Character, pose: &Pose) -> Option<Point> {
+    /// every pose. That also keeps it below the visor. A shot kicks it back.
+    fn shoulder(&self, c: &Character, m: &Motion, pose: &Pose) -> Option<Point> {
         let (angle, nearest) = pose.arm?;
         let near = self.atlas.joints(&pose.key)?.near;
-        let gun = self.weapon(c).filter(|_| c.hand == Hand::Gun);
+        let gun = self
+            .weapon(c.hand, &c.loadout)
+            .filter(|_| c.hand == Hand::Gun);
         let Some(tip) = gun.and_then(|g| self.atlas.muzzle(&format!("{g}/aim/{nearest}"))) else {
             return Some(near);
         };
@@ -437,6 +473,12 @@ impl Runner {
             // A long barrel ends further out.
             0.0
         };
+        // Not in the tick of the shot, when the bolt is still at the muzzle.
+        let back = match m.since_shot {
+            since @ 1..RECOIL => KICKBACK * (1.0 - f32::from(since) / f32::from(RECOIL)),
+            _ => 0.0,
+        };
+        let along = along + back;
         Some((
             near.0 - along * ahead - below * up,
             near.1 + along * up - below * ahead,
@@ -452,10 +494,11 @@ impl Runner {
         let m = self.motion(i, c);
         let pose = self.pose(c, &m);
         let (angle, nearest) = pose.arm?;
-        let tip = self
-            .atlas
-            .muzzle(&format!("{}/aim/{nearest}", self.weapon(c)?))?;
-        let from = self.shoulder(c, &pose)?;
+        let tip = self.atlas.muzzle(&format!(
+            "{}/aim/{nearest}",
+            self.weapon(c.hand, &c.loadout)?
+        ))?;
+        let from = self.shoulder(c, &m, &pose)?;
         let (up, ahead) = angle.to_radians().sin_cos();
         let (x, y) = place(c, &m, (from.0 + tip.0, from.1 + tip.1));
         let side = if right(c) { 1.0 } else { -1.0 };
@@ -492,69 +535,138 @@ impl Runner {
         (art(x, FEET.0), art(y, FEET.1))
     }
 
+    /// Put the figures of all characters together. Call once per frame, before
+    /// `tile`. A figure that looks the same as before is left as it is.
+    pub fn compose(&mut self, game: &Game, dummy: impl Fn(usize) -> bool) {
+        for (i, c) in game.characters().iter().enumerate() {
+            let look = self.look(i, c, dummy(i));
+            if self.drawn.get(i).is_some_and(|d| d.look == look) {
+                continue;
+            }
+            if self.drawn.len() <= i {
+                // Places are filled in order.
+                self.drawn.push(Drawn {
+                    look: look.clone(),
+                    tile: Canvas::new(SIDE, SIDE),
+                    version: 0,
+                });
+            }
+            let mut tile = std::mem::replace(&mut self.drawn[i].tile, Canvas::new(0, 0));
+            self.put_together(&look, &mut tile);
+            let version = self.drawn[i].version + 1;
+            self.drawn[i] = Drawn {
+                look,
+                tile,
+                version,
+            };
+        }
+    }
+
+    /// The figure that `compose` put together, and a number that changes with
+    /// it. The number is never 0.
+    pub fn tile(&self, i: usize) -> (&Canvas, u32) {
+        let drawn = &self.drawn[i];
+        (&drawn.tile, drawn.version)
+    }
+
     /// Visit the cells of the world that a figure covers by half or more.
     pub fn cover(&self, i: usize, c: &Character, mut visit: impl FnMut(i32, i32)) {
-        let mut tile = Canvas::new(SIDE, SIDE);
-        self.draw(i, c, false, &mut tile);
+        // Colours do not matter here.
+        let look = self.look(i, c, false);
+        let ready = self.drawn.get(i).filter(|d| d.look.covers_as(&look));
+        let mut own = None;
+        let tile = match ready {
+            Some(drawn) => &drawn.tile,
+            None => {
+                let tile = own.insert(Canvas::new(SIDE, SIDE));
+                self.put_together(&look, tile);
+                tile
+            }
+        };
         let (x, y) = feet(c, &self.motion(i, c));
         let (left, top) = (x.round() as i32 - FEET.0, y.round() as i32 - FEET.1);
-        let mut count = std::collections::HashMap::new();
-        for (at, _) in tile.colour.iter().enumerate().filter(|(_, p)| p[3] != 0) {
-            let (x, y) = (left + at as i32 % SIDE, top + at as i32 / SIDE);
-            let cell = |v: i32| v.div_euclid(PIXELS_PER_CELL);
-            *count.entry((cell(x), cell(y))).or_insert(0) += 1;
+        // The tile rarely starts at the edge of a cell, so it can touch one more.
+        const ACROSS: usize = TILE as usize + 1;
+        let (first_x, first_y) = (
+            left.div_euclid(PIXELS_PER_CELL),
+            top.div_euclid(PIXELS_PER_CELL),
+        );
+        let (in_x, in_y) = (
+            left.rem_euclid(PIXELS_PER_CELL) as usize,
+            top.rem_euclid(PIXELS_PER_CELL) as usize,
+        );
+        let side = PIXELS_PER_CELL as usize;
+        let mut count = [[0u8; ACROSS]; ACROSS];
+        for (y, line) in tile.colour.chunks_exact(SIDE as usize).enumerate() {
+            let row = &mut count[(y + in_y) / side];
+            for (x, pixel) in line.iter().enumerate() {
+                row[(x + in_x) / side] += u8::from(pixel[3] != 0);
+            }
         }
-        let half = PIXELS_PER_CELL * PIXELS_PER_CELL / 2;
-        for (&(x, y), _) in count.iter().filter(|(_, n)| **n >= half) {
-            visit(x, y);
+        for (y, row) in (first_y..).zip(&count) {
+            for (x, &n) in (first_x..).zip(row) {
+                if usize::from(n) >= side * side / 2 {
+                    visit(x, y);
+                }
+            }
         }
     }
 
     /// Draw a character with its feet at `FEET`. `dummy` gives it the colours
     /// of a practice target.
     pub fn draw(&self, i: usize, c: &Character, dummy: bool, to: &mut Canvas) {
-        to.colour.fill([0; 4]);
-        to.normal.fill([0; 4]);
+        self.put_together(&self.look(i, c, dummy), to);
+    }
+
+    fn look(&self, i: usize, c: &Character, dummy: bool) -> Look {
         let m = self.motion(i, c);
         let pose = self.pose(c, &m);
-        let l = &c.loadout;
+        let near = self.shoulder(c, &m, &pose);
+        let arm = pose
+            .arm
+            .zip(near)
+            .map(|((_, nearest), near)| (nearest, near));
+        Look {
+            key: pose.key,
+            legs: pose.legs,
+            arm,
+            left: !right(c),
+            hand: c.hand,
+            loadout: c.loadout,
+            dummy,
+        }
+    }
+
+    fn put_together(&self, look: &Look, to: &mut Canvas) {
+        to.colour.fill([0; 4]);
+        to.normal.fill([0; 4]);
+        let l = &look.loadout;
         // Whoever wears something without a picture still shows.
         let own = self.atlas.colours(l.outfit, l.armour);
         let Some(own) = own.or_else(|| self.atlas.colours(0, 0)) else {
             return;
         };
         let plain = self.atlas.colours(l.outfit, 0);
-        let palette = if dummy {
+        let palette = if look.dummy {
             &practice(own, plain.is_some_and(|p| std::ptr::eq(p, own)))
         } else {
             own
         };
         let feet = (to.width / 2, FEET.1 + (to.height - SIDE) / 2);
         let mut put = |key: &str, at: Point, edge: bool| {
-            let left = !right(c);
-            let found = self.atlas.put(to, key, feet, at, left, palette, edge);
+            let found = self.atlas.put(to, key, feet, at, look.left, palette, edge);
             debug_assert!(found, "no sprite {key}");
         };
-        let weapon = self.weapon(c);
-        let key = &pose.key;
-        let arm = pose.arm.zip(self.shoulder(c, &pose));
-        let braced = c.hand == Hand::Gun && self.atlas.braced(l.ranged);
+        let weapon = self.weapon(look.hand, l);
+        let key = &look.key;
+        let braced = look.hand == Hand::Gun && self.atlas.braced(l.ranged);
         // From back to front: far arm, body, jetpack, near arm, weapon.
         let far = self.atlas.joints(key).map(|j| j.far);
-        if let (Some(((angle, nearest), mut near)), Some(far)) = (arm, far) {
-            if c.hand == Hand::Gun {
-                let (up, ahead) = angle.to_radians().sin_cos();
-                // Not in the tick of the shot, so that the flash meets it.
-                let back = match m.since_shot {
-                    since @ 1..RECOIL => KICKBACK * (1.0 - f32::from(since) / f32::from(RECOIL)),
-                    _ => 0.0,
-                };
-                near = (near.0 - ahead * back, near.1 + up * back);
-            }
+        if let (Some((nearest, near)), Some(far)) = (look.arm, far) {
             if braced {
                 put(&format!("brace/aim/{nearest}"), near, false);
             } else {
-                put(&format!("off/{}", pose.legs), far, false);
+                put(&format!("off/{}", look.legs), far, false);
             }
             put(&format!("body/{key}"), (0.0, 0.0), false);
             if self.atlas.pack(l.outfit) {
@@ -702,7 +814,7 @@ fn practice(own: &Palette, bare: bool) -> Palette {
 pub(crate) mod tests {
     use super::*;
     use crate::atlas::Image;
-    use game::{Bolt, Loadout, record::Recording, scene::Description};
+    use game::{Bolt, record::Recording, scene::Description};
     use sim::{Cell, World};
     use std::collections::BTreeSet;
 
@@ -744,7 +856,7 @@ pub(crate) mod tests {
     const MOVEMENT: &str = include_str!("../../game/tests/fixtures/movement.rec");
 
     /// Plays recordings and then random buttons, and shows every tick.
-    fn play(gun: u8, recordings: &[&str], mut check: impl FnMut(&Game, &Runner)) {
+    fn play(gun: u8, recordings: &[&str], mut check: impl FnMut(&Game, &mut Runner)) {
         let mut inputs = vec![];
         for text in recordings {
             for (n, input) in Recording::decode(text).unwrap().runs {
@@ -770,7 +882,7 @@ pub(crate) mod tests {
         for input in inputs {
             game.step(input);
             r.tick(&game);
-            check(&game, &r);
+            check(&game, &mut r);
         }
     }
 
@@ -869,6 +981,42 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_kept_figure_is_the_same_as_a_new_one() {
+        let mut fresh = Canvas::new(SIDE, SIDE);
+        let (mut frames, mut kept) = (0, 0);
+        play(0, &[ATTACKS], |game, r| {
+            let tick = game.world().tick();
+            let old: Vec<_> = r.drawn.iter().map(|d| d.version).collect();
+            r.compose(game, |i| i > 0);
+            for (i, c) in game.characters().iter().enumerate() {
+                let (tile, version) = r.tile(i);
+                frames += 1;
+                kept += usize::from(old.get(i) == Some(&version));
+                if !(tick + i as u64).is_multiple_of(5) {
+                    continue;
+                }
+                r.draw(i, c, i > 0, &mut fresh);
+                assert!(tile.colour == fresh.colour, "{i} at tick {tick}");
+                assert!(tile.normal == fresh.normal, "{i} at tick {tick}");
+                // Count its pixels in each cell of the world the slow way.
+                let (x, y) = feet(c, &r.motion(i, c));
+                let (left, top) = (x.round() as i32 - FEET.0, y.round() as i32 - FEET.1);
+                let mut count = std::collections::BTreeMap::new();
+                for (at, _) in fresh.colour.iter().enumerate().filter(|(_, p)| p[3] != 0) {
+                    let (x, y) = (left + at as i32 % SIDE, top + at as i32 / SIDE);
+                    let cell = |v: i32| v.div_euclid(PIXELS_PER_CELL);
+                    *count.entry((cell(y), cell(x))).or_insert(0) += 1;
+                }
+                let want: Vec<_> = count.iter().filter(|c| *c.1 >= 8).map(|c| *c.0).collect();
+                let mut seen = vec![];
+                r.cover(i, c, |x, y| seen.push((y, x)));
+                assert_eq!(seen, want, "{i} at tick {tick}");
+            }
+        });
+        assert!(kept * 2 > frames, "{kept} of {frames} kept");
+    }
+
+    #[test]
     fn figure_and_body_share_the_row_of_the_feet() {
         let r = runner();
         for low in [false, true] {
@@ -933,6 +1081,27 @@ pub(crate) mod tests {
             count += 1;
         });
         assert!(count >= 15 && shots.len() >= 5, "{count} {shots:?}");
+    }
+
+    #[test]
+    fn the_flash_stays_at_the_gun_while_it_kicks_back() {
+        let mut r = runner();
+        let mut c = standing();
+        c.input.aim = (60, -c.shoulder_rows() as i16);
+        r.motions = vec![Motion::new(&c)];
+        let mut tips = BTreeSet::new();
+        for since in 0..=RECOIL {
+            r.motions[0].since_shot = since;
+            let tile = picture(&r, &c);
+            let solid = tile.colour.iter().enumerate().filter(|(_, p)| p[3] != 0);
+            let tip = solid.map(|(i, _)| i as i32 % SIDE + 1).max().unwrap();
+            let ((x, _), _) = r.muzzle(0, &c).unwrap();
+            let muzzle = x * PIXELS_PER_CELL as f32 - feet(&c, &r.motions[0]).0;
+            let off = (tip - FEET.0) as f32 - muzzle;
+            assert!(off.abs() <= 1.5, "{off} after {since} ticks");
+            tips.insert(tip);
+        }
+        assert!(tips.len() > 3, "it kicks back: {tips:?}");
     }
 
     #[test]

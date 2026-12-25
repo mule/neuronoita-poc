@@ -17,7 +17,7 @@ use macroquad::miniquad::{EventHandler, KeyMods};
 use macroquad::prelude::*;
 use sim::{Material, scene};
 use std::time::{Duration, Instant};
-use viewer::atlas::{self, Atlas, Canvas};
+use viewer::atlas::{self, Atlas};
 use viewer::brush::paint;
 use viewer::frame::{Viewport, rgba};
 use viewer::input::{Aimer, Controls, PadAxis, PadButton, PadEvent, PadFrame, Pads, STAY_LOW};
@@ -754,7 +754,6 @@ fn is_dummy(game: &Game, i: usize) -> bool {
 struct Scenery {
     gpu: Gpu,
     figures: Figures,
-    tile: Canvas,
 }
 
 impl Scenery {
@@ -766,7 +765,6 @@ impl Scenery {
         Self {
             gpu,
             figures: Figures::new(runner::SCALE),
-            tile: Canvas::new(runner::SIDE, runner::SIDE),
         }
     }
 
@@ -774,20 +772,19 @@ impl Scenery {
         self.figures.clear();
         let runner = play.runner.as_ref().expect("the new look has figures");
         for (i, c) in game.characters().iter().enumerate().take(SLOTS) {
-            runner.draw(i, c, is_dummy(game, i), &mut self.tile);
             let slot = Slot {
                 at: runner.corner(i, c),
                 shown: true,
                 hurt: c.health != 0 && hurt(c),
             };
-            let (colour, surface) = (&self.tile.colour, &self.tile.normal);
-            self.figures
-                .set(i, slot, colour.as_flattened(), surface.as_flattened());
+            let (tile, version) = runner.tile(i);
+            let (colour, surface) = (tile.colour.as_flattened(), tile.normal.as_flattened());
+            self.figures.set(i, slot, version, colour, surface);
         }
         let dpi = macroquad::miniquad::window::dpi_scale();
         let size = gpu::picture_size(view.width * dpi, view.height * dpi, u32::MAX);
         self.gpu
-            .draw(game, &self.figures, play.particles.dots(), size);
+            .draw(game, &mut self.figures, play.particles.dots(), size);
     }
 
     /// Stops if the picture lacks its materials, light or figures, or if the
@@ -1022,8 +1019,9 @@ async fn run(options: Options, tape: Tape) {
                     all.extend(ms);
                 }
             }
-            if let Some(runner) = &play.runner {
+            if let Some(runner) = &mut play.runner {
                 let game = session.game();
+                runner.compose(game, |i| is_dummy(game, i));
                 viewer::sprite::draw_marks(game, &play.effects, runner, &mut image.bytes);
             }
             scenery.draw(session.game(), &play, view);
@@ -1192,7 +1190,7 @@ mod tests {
         let mut c = Game::arena(42).characters()[0];
         c.movement.grounded = true;
         c.input.aim = (30, -4);
-        let mut tile = Canvas::new(runner::SIDE, runner::SIDE);
+        let mut tile = atlas::Canvas::new(runner::SIDE, runner::SIDE);
         for low in [false, true] {
             c.movement.low = low;
             runner.draw(0, &c, false, &mut tile);

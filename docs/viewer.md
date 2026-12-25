@@ -6,7 +6,7 @@ Run from the repository root with stable Rust, a native linker and a desktop dis
 cargo run --release -p viewer --locked -- --seed 42
 ```
 
-On Ubuntu, install the runtime libraries with `sudo apt-get install libgl1 libgl1-mesa-dri libxi6 libxkbcommon0 libudev1`. Building also needs `libudev-dev` and `pkg-config` for controllers. The window tries X11 first and falls back to Wayland. Resize it to fit the scene. The bars preserve square cells and the header shows run state, seed, tick and FPS. In the arena it also shows health, jet energy in ticks, the weapon in hand and the outfit, and “Low” and “Torch” while those are on. Health turns red with “LOW” from 30 points down, and jet turns red with “EMPTY” below four ticks. You are the runner in the white jacket on the left. The three figures in yellow with red lights are practice dummies. They never aim, so their weapons hang. With `--plain` you are pink and they are yellow and white.
+On Ubuntu, install the runtime libraries with `sudo apt-get install libgl1 libgl1-mesa-dri libxi6 libxkbcommon0 libudev1`. Building also needs `libudev-dev` and `pkg-config` for controllers. The window tries X11 first and falls back to Wayland. Resize it to fit the scene. The bars preserve square cells and the header shows run state, seed, tick and FPS. In the arena it also shows health, jet energy in ticks, the weapon in hand and the outfit, and “Low” and “Torch” while those are on. Health turns red with “LOW” from 30 points down, and jet turns red with “EMPTY” below four ticks. You are the runner in the white jacket on the left. The other three figures have red lights and are practice dummies: two in yellow and, on the far right, one in blue-grey plate. They never aim, so their weapons hang. With `--plain` you are pink and they are yellow and white.
 
 | Input | Action |
 | --- | --- |
@@ -154,7 +154,16 @@ Same desktop and virtual display with an RTX 3070, seed 42, 1080×636 release wi
 | Frames over 25 ms | 3/3480 (0.086%) | ≤ 1% |
 | Discarded ticks | 0 | 0 |
 
-An earlier run beside heavier programs missed the interval target (p95 38.052 ms, 16% of frames over 25 ms, 44 ticks discarded). Putting the figures together costs more than the old sprites: drawing took 2.1 ms (p95) against 0.7 ms for the build before, in two short runs of each. It grows with the number of characters, of which the arena has four. A physical 60 Hz display remains untested.
+An earlier run beside heavier programs missed the interval target (p95 38.052 ms, 16% of frames over 25 ms, 44 ticks discarded). A physical 60 Hz display remains untested.
+
+That build put every figure together and sent all of them to the graphics card in every frame. Now this happens only for a figure that looks different from the frame before. Sent whole, the picture of the figures also held up the drawing calls after it. Two runs each of 600 frames, on a processor that other programs kept about 60–80% busy:
+
+| Drawing on the processor, p95 | Before | After |
+| --- | ---: | ---: |
+| Four figures | 1.824, 2.022 ms | 0.578, 0.712 ms |
+| Eight figures | 2.116, 2.768 ms | 0.786, 0.868 ms |
+
+The eight figures are the arena with four more dummies, from temporary code. In both cases 50 frames from a replay were the same pixel for pixel before and after, apart from the header.
 
 ### Attack build timings, 2026-12-22
 
