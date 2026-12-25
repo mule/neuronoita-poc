@@ -8,7 +8,7 @@
 //! Shadows spread outwards from the lamp. A tile takes the light of the one or
 //! two tiles between it and the lamp and dims it by what stands in the tile.
 //! That is one visit per tile and lamp, with no rays.
-use crate::{Bolt, CELL, Character, Game, MAX_CHARACTERS, Vector, WIDTH, digest::feed};
+use crate::{CELL, Character, Game, MAX_CHARACTERS, Vector, WIDTH, digest::feed};
 use sim::{
     Material::{self, *},
     World,
@@ -87,7 +87,12 @@ pub const fn power([r, g, b]: [u8; 3], pixels: u32, gain: u32) -> u32 {
     // flicker of the tubes.
     let (r, g, b) = (r as u64, g as u64, b as u64);
     let weight = (2 * r * r + 2 * g * g + b * b) / 5;
-    (weight * pixels as u64 * gain as u64 * 9804 / 100 / 65025) as u32
+    let power = weight as u128 * pixels as u128 * gain as u128 * 9804 / 100 / 65025;
+    if power > u32::MAX as u128 {
+        u32::MAX
+    } else {
+        power as u32
+    }
 }
 
 /// Everything about light that lasts from one tick to the next.
@@ -100,17 +105,9 @@ pub(crate) struct State {
     pub lights: Vec<Light>,
     /// Index of the lamp worked out this tick.
     pub turn: u8,
-    /// One for each character.
-    guns: Box<[Muzzle]>,
+    /// Ticks of gun flash left, one for each character.
+    flashes: Box<[u8]>,
     grid: Grid,
-}
-
-/// What a character's gun did last tick.
-#[derive(Default, Clone, Copy)]
-struct Muzzle {
-    cooldown: u8,
-    /// Ticks of flash left.
-    flash: u8,
 }
 
 impl State {
@@ -132,17 +129,11 @@ impl State {
         if characters.is_empty() {
             return state;
         }
-        state.guns = characters
-            .iter()
-            .map(|c| Muzzle {
-                cooldown: c.gun_cooldown,
-                flash: 0,
-            })
-            .collect();
+        state.flashes = vec![0; characters.len()].into_boxed_slice();
         // No tick may allocate, so make room for everything that can shine.
         state.lights = Vec::with_capacity(MAX_CHARACTERS * LIGHTS_EACH);
         state.grid = Grid::new(world, &state.lamps);
-        state.list_lights(world, characters);
+        state.list_lights(world, characters, 0);
         if state.has_light() {
             state.grid.occupy(world);
             for (layer, lamp) in state.grid.layers.iter_mut().zip(&state.lamps) {
@@ -177,6 +168,7 @@ impl State {
     ///
     /// A break shows at once. Anything else that changes a lamp's light shows
     /// when it is that lamp's turn, so at most one lamp is worked out per tick.
+    /// Bit i of `fired` marks a shot by character i, from `ranged::step`.
     ///
     /// Nothing here allocates. This counts the heap calls of 600 ticks with
     /// eight characters who all have torches, shots, jets, breaking lamps and
@@ -228,9 +220,9 @@ impl State {
     /// assert_eq!(CALLS.load(Relaxed), 0);
     /// assert_eq!(most, 8 * 2 + 2);
     /// ```
-    pub fn step(&mut self, world: &World, characters: &[Character], _bolts: &[Option<Bolt>]) {
+    pub fn step(&mut self, world: &World, characters: &[Character], fired: u8) {
         let shone = self.has_light();
-        self.list_lights(world, characters);
+        self.list_lights(world, characters, fired);
         // Without a source the grid is dark and stays so.
         if !shone && !self.has_light() {
             return;
@@ -270,21 +262,18 @@ impl State {
     }
 
     /// List what the living characters shine with this tick.
-    fn list_lights(&mut self, world: &World, characters: &[Character]) {
+    fn list_lights(&mut self, world: &World, characters: &[Character], fired: u8) {
         self.lights.clear();
-        for (i, (c, gun)) in characters.iter().zip(&mut self.guns).enumerate() {
-            // The cooldown falls every tick unless a shot sets it again. Bolts
-            // cannot tell, since one that hits at once is gone by now.
-            let fired = c.gun_cooldown > 0 && c.gun_cooldown >= gun.cooldown;
-            gun.cooldown = c.gun_cooldown;
-            gun.flash = match gun.flash {
-                _ if c.health == 0 => 0,
-                _ if fired => FLASH,
-                left => left.saturating_sub(1),
-            };
+        for (i, (c, flash)) in characters.iter().zip(&mut self.flashes).enumerate() {
             if c.health == 0 {
+                *flash = 0;
                 continue;
             }
+            *flash = if fired >> i & 1 != 0 {
+                FLASH
+            } else {
+                flash.saturating_sub(1)
+            };
             let (from, way) = (shoulder(c), direction(c));
             if c.torch {
                 // The others carry weaker and warmer torches.
@@ -307,10 +296,10 @@ impl State {
                     ..beam
                 });
             }
-            if gun.flash > 0 {
+            if *flash > 0 {
                 self.lights.push(Light {
                     at: ahead(world, from, way, 14),
-                    power: 2 * UNIT * u32::from(gun.flash),
+                    power: 2 * UNIT * u32::from(*flash),
                     colour: [120, 220, 255],
                     cone: None,
                 });
@@ -336,7 +325,7 @@ impl State {
             broken,
             lights,
             turn,
-            guns,
+            flashes,
             grid,
         } = self;
         feed!(to; lamps.len() as u16);
@@ -372,16 +361,14 @@ impl State {
             }
         }
         feed!(to; turn);
-        feed!(to; guns.len() as u16);
-        for &Muzzle { cooldown, flash } in guns {
-            feed!(to; cooldown, flash);
-        }
+        feed!(to; flashes.len() as u16);
+        to(flashes);
         grid.digest(to);
     }
 }
 
 fn half_cells(v: i32) -> i32 {
-    (v * 2).div_euclid(CELL)
+    v.div_euclid(CELL / 2)
 }
 /// Where torch and gun are held, in half cells: in the middle of the third
 /// row of cells.
@@ -402,12 +389,12 @@ fn direction(c: &Character) -> Vector {
     let scale = |v: i64| (v * 1024 * 256 / length) as i32;
     (scale(x), scale(y))
 }
-/// The last point before metal or dust, at most `far` half cells away. A
-/// light must not start inside a wall or behind it.
+/// The last point before metal, dust or the end of the world, at most `far`
+/// half cells away. A light must not start inside a wall or behind it.
 fn ahead(world: &World, from: Vector, way: Vector, far: i32) -> Vector {
     (1..=far)
         .map(|i| (from.0 + way.0 * i / 1024, from.1 + way.1 * i / 1024))
-        .take_while(|&(x, y)| !matches!(material(world, x, y), Some(Alloy | Regolith)))
+        .take_while(|&(x, y)| !matches!(material(world, x, y), None | Some(Alloy | Regolith)))
         .last()
         .unwrap_or(from)
 }
@@ -1114,6 +1101,42 @@ mod tests {
         }
     }
 
+    /// Nothing stands at the edges of the arena, but the world ends there.
+    #[test]
+    fn lights_stay_inside_at_every_open_edge() {
+        let edges = [
+            ("left", (0, 80), (-60, 0)),
+            ("right", (314, 80), (60, 0)),
+            ("top", (100, 0), (0, -60)),
+            ("bottom", (100, 173), (0, 60)),
+        ];
+        for (edge, (x, y), aim) in edges {
+            let mut c = Character::new((x * CELL, y * CELL), Loadout::default());
+            c.movement.low = edge == "bottom";
+            c.torch = true;
+            c.movement.jet = true;
+            c.input.aim = aim;
+            let mut game = Game::from_scene(Description {
+                characters: vec![c],
+                ..Description::new(empty())
+            });
+            let check = |game: &Game| {
+                assert_eq!(game.lights().len(), 3, "{edge}");
+                for l in game.lights() {
+                    let inside = (0..640).contains(&l.at.0) && (0..360).contains(&l.at.1);
+                    assert!(inside, "{edge}: {l:?}");
+                    assert!(game.light_at(l.at.0, l.at.1) > 0, "{edge}: {l:?}");
+                }
+                assert!(game.visibility(0) > HIDDEN, "{edge}");
+            };
+            // Torch, spill and jet, then torch, spill and flash.
+            check(&game);
+            let held = Input::FIRE | if edge == "bottom" { Input::DOWN } else { 0 };
+            game.step(Input { held, aim });
+            check(&game);
+        }
+    }
+
     #[test]
     fn the_jet_shines_below_the_feet() {
         let mut game = Game::from_scene(room(vec![]));
@@ -1190,6 +1213,28 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn extreme_numbers_stay_in_range() {
+        assert_eq!(power([255; 3], 60, 100), 60 * 9804);
+        assert_eq!(power([255; 3], 100_000, 500), u32::MAX);
+        assert_eq!(power([255; 3], u32::MAX, u32::MAX), u32::MAX);
+        for v in [i32::MIN, i32::MAX, -129, -128, -1, 0, 127, 128] {
+            let exact = (i64::from(v) * 2).div_euclid(CELL.into());
+            assert_eq!(i64::from(half_cells(v)), exact);
+        }
+    }
+
+    #[test]
+    fn a_cooldown_without_a_shot_gives_no_flash() {
+        let mut scene = room(vec![]);
+        scene.characters[0].gun_cooldown = 10;
+        let mut game = Game::from_scene(scene);
+        for _ in 0..12 {
+            assert!(game.lights().is_empty());
+            idle(&mut game, 1);
         }
     }
 
@@ -1284,15 +1329,14 @@ mod tests {
         let build = || Game::from_scene(room(vec![lamp(0, 322, 182), lamp(1, 90, 90)]));
         let mut seen = vec![build().digest()];
         assert_eq!(seen[0], build().digest());
-        let changes: [fn(&mut State); 8] = [
+        let changes: [fn(&mut State); 7] = [
             |s| s.grid.total[7] += 1,
             |s| s.grid.cast.through[7] -= 1,
             |s| s.grid.layers[1].light[7] += 1,
             |s| s.grid.layers[1].clear[0] -= 1,
             |s| s.grid.layers[1].stale = true,
             |s| s.grid.layers[1].out = true,
-            |s| s.guns[0].cooldown = 1,
-            |s| s.guns[0].flash = 1,
+            |s| s.flashes[0] = 1,
         ];
         for change in changes {
             let mut game = build();
@@ -1330,12 +1374,12 @@ mod tests {
                 c.torch = tick % 90 > 30;
                 c.movement.jet = tick % 70 < 20;
                 c.movement.low = tick % 110 < 40;
-                c.gun_cooldown = 12 - (tick % 12) as u8;
             }
             if tick == 300 {
                 assert!(state.break_lamp(1));
             }
-            state.step(&world, &characters, &[]);
+            let fired = [3, 0, 1, 0][tick as usize % 4];
+            state.step(&world, &characters, fired);
             // Hashing is slow, and a wrong light stays in the lamps' sums.
             if tick % 20 != 19 {
                 continue;
@@ -1346,6 +1390,6 @@ mod tests {
                 }
             });
         }
-        assert_eq!(format!("{hash:016x}"), "a389734d75ac9168");
+        assert_eq!(format!("{hash:016x}"), "5f3dc67a6026192b");
     }
 }
