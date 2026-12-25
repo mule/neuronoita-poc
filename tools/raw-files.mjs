@@ -20,18 +20,91 @@ const STARTS = [
   ['\x1f\x8b', 'compressed'],
   ['\x28\xb5\x2f\xfd', 'compressed'],
 ];
-/** OBJ has no fixed start: its first statement is a vertex, or names before one. */
-const OBJ = /^(?:[ \t]*(?:(?:#|mtllib|o|g|s|usemtl)(?:[ \t].*)?)?\r?\n)*v(?:[ \t]+-?[\d.]+(?:e[-+]?\d+)?){3}/i;
+const NUMBER = /^[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?$/;
+
+/** Text without its byte order mark, which also tells the encoding. */
+function decode(bytes) {
+  const mark = bytes.toString('latin1', 0, 2);
+  if (mark === '\xff\xfe') return bytes.toString('utf16le', 2);
+  if (mark === '\xfe\xff') {
+    // Skip an odd last byte, which swap16 rejects.
+    return Buffer.from(bytes.subarray(2, bytes.length - (bytes.length % 2))).swap16().toString('utf16le');
+  }
+  return bytes.toString('utf8').replace(/^\ufeff/, '');
+}
+
+/** OBJ has no fixed start. Its first statement is a vertex, or names before one. */
+function isObj(text) {
+  for (const [line] of text.matchAll(/[^\r\n]+/g)) {
+    const [word, ...values] = line.split('#', 1)[0].trim().split(/[ \t]+/);
+    if (['', 'mtllib', 'usemtl', 'o', 'g', 's'].includes(word)) continue;
+    const needed = { v: 3, vt: 2, vn: 2 }[word];
+    return needed <= values.length && values.slice(0, needed).every((v) => NUMBER.test(v));
+  }
+  return false;
+}
+
+/** Brackets, colons and strings of JSON that may have comments or be cut off.
+ * Strings keep their opening quote. Reads each character once. */
+function* tokens(text) {
+  for (let i = 0; i < text.length; i++) {
+    if (text.startsWith('//', i)) {
+      while (i < text.length && text[i] !== '\n' && text[i] !== '\r') i++;
+    } else if (text.startsWith('/*', i)) {
+      const end = text.indexOf('*/', i + 2);
+      if (end < 0) return;
+      i = end + 1;
+    } else if (text[i] === '"') {
+      const start = i++;
+      while (i < text.length && text[i] !== '"') i += text[i] === '\\' ? 2 : 1;
+      yield text.slice(start, i);
+    } else if ('{}[]:'.includes(text[i])) {
+      yield text[i];
+    }
+  }
+}
+
+/** glTF requires a version such as "2.0" directly inside its top "asset". */
+function isGltf(text) {
+  if (!/^\s*\{/.test(text)) return false;
+  try {
+    const version = JSON.parse(text).asset?.version;
+    return typeof version === 'string' && /^\d+\.\d+$/.test(version);
+  } catch {
+    // Some programs also read broken JSON, so look through its parts.
+  }
+  let depth = 0;
+  let inAsset = false;
+  let key = '';
+  let before = '';
+  for (const token of tokens(text)) {
+    const name = before === ':' ? key : '';
+    if (token === '{' || token === '[') {
+      depth++;
+      if (depth === 2) inAsset = token === '{' && name === '"asset';
+    } else if (token === '}' || token === ']') {
+      depth--;
+    } else if (depth === 2 && inAsset && name === '"version' && /^"\d+\.\d+$/.test(token)) {
+      return true;
+    }
+    if (token === ':') key = before;
+    before = token;
+  }
+  return false;
+}
+
+function kindByStart(text) {
+  const known = STARTS.find(([start]) => text.startsWith(start));
+  return known ? `${known[1]} file` : null;
+}
 
 /** What a file is if it is refused, otherwise null. */
 export function rawKind(path, bytes) {
-  if (ENDING.test(path)) return `3D file ending`;
-  const start = bytes.toString('latin1', 0, 16);
-  const known = STARTS.find(([magic]) => start.startsWith(magic));
-  if (known) return `${known[1]} file`;
-  const text = bytes.toString('utf8', 0, 65536).replace(/^\ufeff/, '');
-  if (/^\s*\{/.test(text) && /"asset"\s*:\s*\{/.test(bytes.toString('utf8'))) return 'glTF file';
-  return OBJ.test(text) ? 'OBJ file' : null;
+  if (ENDING.test(path)) return '3D file ending';
+  const binary = kindByStart(bytes.toString('latin1', 0, 16));
+  if (binary) return binary;
+  const text = decode(bytes);
+  return kindByStart(text) ?? (isGltf(text) ? 'glTF file' : isObj(text) ? 'OBJ file' : null);
 }
 
 const git = (args, input) =>
