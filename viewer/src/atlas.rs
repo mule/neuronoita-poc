@@ -342,7 +342,7 @@ impl Atlas {
         }
         for y in s.y..bottom {
             let row = &image.rgba[(y * image.width + s.x) * 4..(y * image.width + right) * 4];
-            let mut solid = row.chunks_exact(4).filter(|p| p[3] > 0);
+            let mut solid = row.as_chunks::<4>().0.iter().filter(|p| p[3] > 0);
             if let Some(p) = solid.find(|p| usize::from(p[0]) >= MATERIALS.len() * TONES) {
                 return Err(format!("a pixel has the unknown tone {}", p[0]));
             }
