@@ -20,6 +20,8 @@ pub struct Controls {
     pub stick: Option<(i16, i16)>,
     /// Crouching without a held key.
     low: bool,
+    /// A controller pressed for it last, not a key.
+    pad_low: bool,
 }
 
 impl Controls {
@@ -37,9 +39,20 @@ impl Controls {
         self.pending |= pressed;
     }
 
-    /// Stop staying low.
+    /// Note who asked to stay low. Call with the new presses of a frame.
+    pub fn stay_low_from(&mut self, keys: u16, pads: u16) {
+        if (keys | pads) & STAY_LOW != 0 {
+            self.pad_low = pads & STAY_LOW != 0;
+        }
+    }
+
+    /// A controller is gone. If one asked to stay low, stop it, also when no
+    /// tick has seen the press yet.
     pub fn stand(&mut self) {
-        self.low = false;
+        if self.pad_low {
+            self.low = false;
+            self.pending &= !STAY_LOW;
+        }
     }
 
     /// Down is held for the player.
@@ -757,7 +770,10 @@ mod tests {
                 "liquid" => player.movement.submerged = true,
                 "death" => player.health = 0,
                 "focus" => controls.frame(0, 0, false),
-                _ => controls.stand(),
+                _ => {
+                    controls.stay_low_from(0, STAY_LOW);
+                    controls.stand();
+                }
             }
             assert_eq!(held(&mut controls, &player), 0, "{end}");
             // It does not come back, and a press there does nothing.
@@ -779,6 +795,30 @@ mod tests {
             pads.event(0, Unplugged);
             assert_eq!(pads.frame().stand, stand);
             assert_eq!(pads.frame(), PadFrame::default());
+        }
+    }
+
+    /// Pressed and unplugged before any tick ran, as on a fast display.
+    #[test]
+    fn an_unplugged_controller_takes_a_waiting_stay_low_along() {
+        let game = Game::arena(42);
+        let view = Viewport::fit(game.world(), 320.0, 180.0);
+        let mut player = game.characters()[0];
+        let (mut pads, mut controls) = (Pads::default(), Controls::default());
+        let mut frame = |event| {
+            pads.event(0, event);
+            let pad = pads.frame();
+            controls.stay_low_from(0, pad.pressed);
+            controls.frame(pad.held, pad.pressed, true);
+            if pad.stand {
+                controls.stand();
+            }
+        };
+        frame(PadEvent::Button(PadButton::LeftStick, true));
+        frame(PadEvent::Unplugged);
+        for _ in 0..3 {
+            player.input = controls.tick(view, (0.0, 0.0), game.world(), &player);
+            assert_eq!(player.input.held, 0);
         }
     }
 

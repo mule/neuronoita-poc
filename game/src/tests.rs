@@ -513,8 +513,8 @@ fn an_early_press_is_kept_for_ten_ticks() {
         let mut game = start(Hand::Sword, Input::ATTACK, at);
         assert_eq!(wait(&mut game, Input::ATTACK, &swing), expected, "at {at}");
     }
-    // A swap sees the end of the swing one tick later.
-    for (at, expected) in [(9, None), (10, Some(9)), (18, Some(1)), (19, Some(0))] {
+    // So does a swap.
+    for (at, expected) in [(8, None), (9, Some(9)), (17, Some(1)), (18, Some(0))] {
         let mut game = start(Hand::Sword, Input::ATTACK, at);
         assert_eq!(wait(&mut game, Input::SWAP, &swap), expected, "at {at}");
     }
@@ -536,6 +536,71 @@ fn an_early_press_is_kept_for_ten_ticks() {
     let mut game = start(Hand::Sword, Input::SWAP, 1);
     assert_eq!(wait(&mut game, Input::ATTACK, &one), Some(7));
     assert_eq!(wait(&mut game, 0, &one), None);
+}
+
+/// A swap that waits for a swing or a kick comes in the tick that ends it,
+/// before anything held or pressed there can attack.
+#[test]
+fn a_waiting_swap_lets_no_attack_in_first() {
+    use Input as I;
+    for (hand, first, end) in [
+        (Hand::Gun, I::KICK, 16),
+        (Hand::Sword, I::KICK, 16),
+        (Hand::Sword, I::ATTACK, 18),
+    ] {
+        // Pressed before the last tick, and in it.
+        for at in [end - 6, end] {
+            for also in [0, I::ATTACK, I::SECOND, I::KICK] {
+                for held in [0, I::ATTACK] {
+                    let what = format!("{hand:?} {first} at {at} also {also} held {held}");
+                    let mut game = Game::arena(42);
+                    game.characters[0].hand = hand;
+                    tick(&mut game, first);
+                    for t in 1..=end {
+                        let press = if t == at { I::SWAP | also } else { 0 };
+                        // Held after the first press, which it could be part of.
+                        let held = if t > 1 { held } else { 0 };
+                        let c = tick(&mut game, press | held);
+                        assert_eq!(shots(&game), 0, "{what}, tick {t}");
+                        let swapped = c.hand != hand;
+                        assert_eq!(swapped, t == end, "{what}, tick {t}");
+                    }
+                    let c = game.characters()[0];
+                    assert_eq!(c.swing.action, Action::Idle, "{what}");
+                    assert_eq!((c.swap_ticks, c.early), (items::SWAP_TICKS, 0), "{what}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn an_attack_leaves_no_other_press_behind() {
+    use Input as I;
+    for hand in [Hand::Gun, Hand::Sword] {
+        for held in [
+            I::KICK | I::ATTACK,
+            I::KICK | I::SECOND,
+            I::ATTACK | I::SECOND,
+            I::KICK | I::ATTACK | I::SECOND,
+        ] {
+            let mut game = Game::arena(42);
+            game.characters[0].hand = hand;
+            let now = tick(&mut game, held);
+            assert_eq!((now.early, now.early_ticks), (0, 0), "{hand:?} {held}");
+            // The same press during a kick gives the same attack after it.
+            let mut game = Game::arena(42);
+            game.characters[0].hand = hand;
+            tick(&mut game, I::KICK);
+            for _ in 1..10 {
+                tick(&mut game, 0);
+            }
+            tick(&mut game, held);
+            let later = (11..=16).map(|_| tick(&mut game, 0)).last().unwrap();
+            assert_eq!(later.swing.action, now.swing.action, "{hand:?} {held}");
+            assert_eq!(later.gun_cooldown, now.gun_cooldown, "{hand:?} {held}");
+        }
+    }
 }
 
 #[test]

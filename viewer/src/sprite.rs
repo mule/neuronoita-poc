@@ -1227,6 +1227,8 @@ impl Figure {
     fn sword(&mut self, look: &Blade, c: &Character) {
         let mut grip = Grip::new(self.size, c);
         grip.along = (0.6, -0.8);
+        // A kick keeps its side while the aim may cross over.
+        grip.right = c.facing_right;
         let edge = look.colours[0].1;
         for i in 0..=10 * self.size.1 / GRID.1 {
             for (across, colour) in [(0.0, WHITE), (1.0, edge)] {

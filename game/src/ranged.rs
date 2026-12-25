@@ -32,15 +32,13 @@ pub fn step(
         }
         let row = c.loadout.ranged;
         let second = GUNS.get(usize::from(row)).and_then(|g| g.second);
-        let (bit, row) = match second {
-            Some(second) if c.wants(Input::SECOND) => (Input::SECOND, second),
-            _ if c.input.held & Input::ATTACK != 0 || c.wants(Input::ATTACK) => {
-                (Input::ATTACK, row)
-            }
+        let row = match second {
+            Some(second) if c.wants(Input::SECOND) => second,
+            _ if c.input.held & Input::ATTACK != 0 || c.wants(Input::ATTACK) => row,
             _ => continue,
         };
         if fire(c, owner as u8, row, world.tick(), bolts) {
-            c.used(bit);
+            c.acted();
             fired |= 1 << owner;
         }
     }

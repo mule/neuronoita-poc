@@ -176,11 +176,10 @@ impl Character {
     pub(crate) fn wants(&self, bit: u16) -> bool {
         (self.pressed | self.early) & bit != 0
     }
-    /// Forget the remembered press once it is used.
-    pub(crate) fn used(&mut self, bit: u16) {
-        if self.early == bit {
-            (self.early, self.early_ticks) = (0, 0);
-        }
+    /// Forget the remembered press. Whatever starts also answers the other
+    /// presses of its tick.
+    pub(crate) fn acted(&mut self) {
+        (self.early, self.early_ticks) = (0, 0);
     }
 }
 

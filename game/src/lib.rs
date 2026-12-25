@@ -158,8 +158,13 @@ fn hands(c: &mut Character) {
     if c.early_ticks == 0 {
         c.early = 0;
     }
-    // Of several presses in one tick the last of these counts.
-    for bit in [Input::KICK, Input::ATTACK, Input::SECOND, Input::SWAP] {
+    // Of several presses in one tick the last of these counts, as it does when
+    // nothing has to wait.
+    let order = match c.hand {
+        Hand::Gun => [Input::ATTACK, Input::SECOND, Input::KICK, Input::SWAP],
+        Hand::Sword => [Input::SECOND, Input::KICK, Input::ATTACK, Input::SWAP],
+    };
+    for bit in order {
         let kept = match bit {
             // A late parry would be no parry.
             Input::SECOND => c.hand == Hand::Gun,
@@ -171,8 +176,9 @@ fn hands(c: &mut Character) {
             (c.early, c.early_ticks) = (bit, items::EARLY_TICKS);
         }
     }
-    if c.early == Input::SWAP && c.swap_ticks == 0 && c.swing.action == Action::Idle {
-        c.used(Input::SWAP);
+    // Also in the tick that ends a swing, or an attack would come first.
+    if c.early == Input::SWAP && c.swap_ticks == 0 && melee::over(c) {
+        c.acted();
         c.hand = match c.hand {
             Hand::Gun => Hand::Sword,
             Hand::Sword => Hand::Gun,

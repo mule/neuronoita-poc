@@ -41,31 +41,34 @@ fn ahead(c: &Character) -> i16 {
     if c.facing_right { 1 } else { -1 }
 }
 
+/// Will `advance` find nothing running, or end it?
+pub(crate) fn over(c: &Character) -> bool {
+    strike(c).is_none_or(|s| {
+        u16::from(c.swing.age) + 1
+            >= u16::from(s.windup) + u16::from(s.active) + u16::from(s.recovery)
+    })
+}
+
 /// Age a running action, end it after its last tick, then start a new one on a
 /// press. A blade press with an unknown melee ID does nothing.
 fn advance(c: &mut Character) {
-    if c.swing.action != Action::Idle {
-        c.swing.age = c.swing.age.saturating_add(1);
-        let ended = strike(c).is_none_or(|s| {
-            u16::from(c.swing.age)
-                >= u16::from(s.windup) + u16::from(s.active) + u16::from(s.recovery)
-        });
-        if ended {
-            c.swing = Swing::default();
-        }
+    if over(c) {
+        c.swing = Swing::default();
+    } else {
+        c.swing.age += 1;
     }
     if c.swing.action != Action::Idle || c.swap_ticks != 0 {
         return;
     }
     let blade = c.hand == Hand::Sword && BLADES.get(usize::from(c.loadout.melee)).is_some();
-    let (action, bit) = if blade && c.wants(Input::ATTACK) {
-        (Action::Blade, Input::ATTACK)
+    let action = if blade && c.wants(Input::ATTACK) {
+        Action::Blade
     } else if c.wants(Input::KICK) {
-        (Action::Kick, Input::KICK)
+        Action::Kick
     } else {
         return;
     };
-    c.used(bit);
+    c.acted();
     let short = |v: i32| v.clamp(i16::MIN.into(), i16::MAX.into()) as i16;
     let (x, y) = c.aim();
     let mut aim = (short(x), short(y));

@@ -306,6 +306,8 @@ impl Play {
             frame.pressed | frame.pad.pressed,
             frame.focused && !reset,
         );
+        self.controls
+            .stay_low_from(frame.pressed, frame.pad.pressed);
         if frame.pad.stand {
             self.controls.stand();
         }
@@ -1549,6 +1551,41 @@ mod tests {
             assert!(!turn(0.5, true) && turn(0.5, true));
             assert!(!turn(3.0, false) && !turn(0.0, true), "sized the brush");
             assert!(!turn(0.9, false) && !turn(0.9, true));
+        }
+    }
+
+    #[test]
+    fn unplugging_ends_staying_low_only_when_the_controller_asked_for_it() {
+        for by_key in [false, true] {
+            let (mut s, mut play) = (Session::arena(42), Play::default());
+            let mut pads = Pads::default();
+            // No tick runs in a frame without time.
+            let mut tick = |pads: &mut Pads, key, seconds| {
+                let mut f = frame(&s, 0, 0);
+                (f.pad, f.pressed) = (pads.frame(), key);
+                play.update(&mut s, seconds, |_| false, f);
+                s.game().characters()[0].input.held
+            };
+            let press = |pads: &mut Pads| {
+                pads.event(0, PadEvent::Button(PadButton::LeftStick, true));
+                pads.event(0, PadEvent::Button(PadButton::LeftStick, false));
+            };
+            if by_key {
+                // The controller stays low and stands up, then the key.
+                for _ in 0..2 {
+                    press(&mut pads);
+                    tick(&mut pads, 0, 1. / 60.);
+                }
+                assert_eq!(tick(&mut pads, STAY_LOW, 1. / 60.), Input::DOWN);
+            } else {
+                press(&mut pads);
+                assert_eq!(tick(&mut pads, 0, 0.), 0);
+            }
+            pads.event(0, PadEvent::Unplugged);
+            let expected = if by_key { Input::DOWN } else { 0 };
+            for _ in 0..3 {
+                assert_eq!(tick(&mut pads, 0, 1. / 60.), expected);
+            }
         }
     }
 

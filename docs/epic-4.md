@@ -415,7 +415,7 @@ Without characters, only step 5 runs.
 - A gun flash comes only from the bits of `ranged::step`, never from the cooldown or the bolts. Every kind of shot must set its bit, on the tick it is fired.
 - `Character::height()` is this body's height. `HEIGHT` is only the standing height.
 - `swap_ticks` counts down after a swap. No attack starts before it is 0.
-- `early` is the bit of one press that came too early, and `early_ticks` counts down from 10 until it is forgotten. It acts as soon as it can, with the weapon that is in hand by then. A newer press replaces it, and death clears it. Second with the sword in hand and a swap during a swap are not kept.
+- `early` is the bit of one press that came too early, and `early_ticks` counts down from 10 until it is forgotten. It acts as soon as it can, with the weapon that is in hand by then. A newer press replaces it, any attack or swap that starts clears it, and so does death. A waiting swap comes in the tick that ends the swing, before any attack. Second with the sword in hand and a swap during a swap are not kept.
 - `Character::shoulder` is where shots and slashes start. `Character::aim` leads from there to the aimed cell. `Input::aim` still counts from the centre.
 - `Gun::second` names the row of the shot on the second button. Both shots share `gun_cooldown`.
 - Bit 9 switches `Character::torch`. A dead character gives no light, whatever is switched on.
