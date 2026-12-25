@@ -385,7 +385,7 @@ fn point_blank(game: &Game, c: &Character) -> Option<((i32, i32), Rgb)> {
 
 fn in_body(c: &Character, (x, y): (i32, i32)) -> bool {
     let (left, top) = cell(c.position);
-    (left..left + WIDTH).contains(&x) && (top..top + HEIGHT).contains(&y)
+    (left..left + WIDTH).contains(&x) && (top..top + c.height()).contains(&y)
 }
 
 /// The first cell of terrain that would stop the bolt on its next stretch, also
@@ -467,7 +467,8 @@ pub fn draw(game: &Game, effects: &Effects, pixels: &mut [u8]) {
                     .get(target)
                     .filter(|c| c.health != 0)
                     .map_or(effect.at, |c| cell(c.position));
-                draw_hit(&mut image, (x, y), effect.age);
+                let height = characters.get(target).map_or(HEIGHT, Character::height);
+                draw_hit(&mut image, (x, y), height, effect.age);
             }
             _ => {}
         }
@@ -503,7 +504,7 @@ fn arc_cells(c: &Character, mut visit: impl FnMut(i32, i32, f32, f32)) {
         return;
     };
     let (left, top) = cell(c.position);
-    let (ox, oy) = (left + WIDTH / 2, top + HEIGHT / 2);
+    let (ox, oy) = (left + WIDTH / 2, top + c.height() / 2);
     let Some((ax, ay)) = direction((c.swing.aim.0.into(), c.swing.aim.1.into())) else {
         return;
     };
@@ -582,7 +583,7 @@ fn draw_blade(image: &mut Image, c: &Character) {
     let (sin, cos) = (swing_side(c) * blade_angle(blade, age).to_radians()).sin_cos();
     let (dx, dy) = (ax * cos - ay * sin, ax * sin + ay * cos);
     let (left, top) = cell(c.position);
-    let (ox, oy) = ((left + WIDTH / 2) as f32, (top + HEIGHT / 2) as f32);
+    let (ox, oy) = ((left + WIDTH / 2) as f32, (top + c.height() / 2) as f32);
     let edge = look.colours[0].1;
     let across = if dx.abs() > dy.abs() { (0, 1) } else { (1, 0) };
     // Half steps leave no gaps on diagonals.
@@ -611,7 +612,7 @@ fn draw_aim(image: &mut Image, c: &Character) {
     let ahead = if c.facing_right { 1.0 } else { -1.0 };
     let (dx, dy) = direction((c.input.aim.0.into(), c.input.aim.1.into())).unwrap_or((ahead, 0.0));
     let (left, top) = cell(c.position);
-    let (ox, oy) = (left + WIDTH / 2, top + HEIGHT / 2);
+    let (ox, oy) = (left + WIDTH / 2, top + c.height() / 2);
     // Work to the right and mirror, so both sides look the same.
     let right = dx > 0.0 || dx == 0.0 && c.facing_right;
     let at = |r: i32| {
@@ -641,7 +642,10 @@ fn draw_kick(image: &mut Image, c: &Character) {
     }
     let fade = 1.0 - late.max(0) as f32 / (LINGER + 1) as f32;
     let (left, top) = cell(c.position);
-    let (width, height) = (i32::from(KICK.width), i32::from(KICK.height));
+    let (width, height) = (
+        i32::from(KICK.width),
+        i32::from(KICK.height).min(c.height()),
+    );
     let column = |n: i32| {
         if c.swing.aim.0 < 0 {
             left - 1 - n
@@ -649,7 +653,7 @@ fn draw_kick(image: &mut Image, c: &Character) {
             left + WIDTH + n
         }
     };
-    let foot = top + HEIGHT - 1;
+    let foot = top + c.height() - 1;
     for row in 0..height {
         for n in 0..width {
             let strength = if n == width - 1 {
@@ -675,7 +679,7 @@ fn draw_flash(image: &mut Image, c: &Character, age: u8) {
     let Some(look) = GUN_LOOKS.get(usize::from(c.loadout.ranged)) else {
         return;
     };
-    let grip = Grip::new((WIDTH, HEIGHT), c);
+    let grip = Grip::new((WIDTH, c.height()), c);
     let (left, top) = cell(c.position);
     let length = if look.double { 6 } else { 4 } - i32::from(age);
     for i in 0..length {
@@ -710,29 +714,29 @@ fn draw_burst(image: &mut Image, (cx, cy): (i32, i32), age: u8, colour: Rgb) {
 
 /// A white spark on the chest, then rays that fly off around the body, so the
 /// body itself stays visible.
-fn draw_hit(image: &mut Image, (left, top): (i32, i32), age: u8) {
+fn draw_hit(image: &mut Image, (left, top): (i32, i32), height: i32, age: u8) {
     if age < 2 {
-        draw_burst(image, (left + WIDTH / 2, top + HEIGHT / 2), 0, WHITE);
+        draw_burst(image, (left + WIDTH / 2, top + height / 2), 0, WHITE);
     }
     let out = 1 + i32::from(age) / 2;
     for i in out..out + 3 {
         for x in [left - 1 - i, left + WIDTH + i] {
             image.put(x, top - i / 2, WHITE);
-            image.put(x, top + HEIGHT / 2, RED);
-            image.put(x, top + HEIGHT - 1 + i / 2, WHITE);
+            image.put(x, top + height / 2, RED);
+            image.put(x, top + height - 1 + i / 2, WHITE);
         }
     }
 }
 
 /// The figure bursts apart, falls and thins out.
 fn draw_death(image: &mut Image, c: &Character, player: bool, age: u8) {
-    let mut figure = Figure::new((WIDTH, HEIGHT));
+    let mut figure = Figure::new((WIDTH, c.height()));
     for layer in LAYERS {
         figure.layer(layer, c, player, 0);
     }
     let (left, top) = cell(c.position);
     let t = f32::from(age);
-    for y in 0..HEIGHT {
+    for y in 0..c.height() {
         for x in 0..WIDTH {
             let Some(colour) = figure.get(x, y) else {
                 continue;
@@ -840,7 +844,7 @@ fn draw_characters(image: &mut Image, characters: &[Character], tick: u64) {
     // The player comes first in the list and is drawn on top.
     for (i, character) in characters.iter().enumerate().rev() {
         if character.health != 0 {
-            let mut figure = Figure::new((WIDTH, HEIGHT));
+            let mut figure = Figure::new((WIDTH, character.height()));
             for layer in LAYERS {
                 figure.layer(layer, character, i == 0, tick);
             }
@@ -1980,5 +1984,86 @@ mod tests {
             }
         }
         panic!("the dummy survived");
+    }
+
+    /// The same character, crouched on the same feet.
+    fn crouched() -> Character {
+        let mut c = standing();
+        c.movement.low = true;
+        c.position.1 += (HEIGHT - c.height()) * CELL;
+        c
+    }
+
+    #[test]
+    fn a_crouched_figure_keeps_its_feet_and_fits_its_body() {
+        // Rows count from the top of the standing body. Its feet end before 12.
+        let top = HEIGHT - game::LOW;
+        let rows = |paint: &dyn Fn(&mut Image)| {
+            let cells = changed(paint);
+            let rows = cells.iter().map(|&(_, y)| y);
+            (rows.clone().min().unwrap(), rows.max().unwrap())
+        };
+        let mut c = crouched();
+        // The rim is one row above the head.
+        let figure = rows(&|image| draw_characters(image, &[c], 0));
+        assert_eq!(figure, (top - 1, HEIGHT - 1));
+        // All of head, chest and legs are still there.
+        let colours: std::collections::HashSet<_> = painted(&whole((WIDTH, c.height()), &c))
+            .map(|(_, _, rgb)| rgb)
+            .collect();
+        for (letter, colour) in PLAYER.iter().filter(|(l, _)| b"hsv".contains(l)) {
+            assert!(colours.contains(colour), "{}", *letter as char);
+        }
+
+        let hit = rows(&|image| draw_hit(image, cell(c.position), c.height(), 4));
+        assert_eq!(hit, (top - 2, HEIGHT + 1));
+        let death = rows(&|image| draw_death(image, &c, true, 0));
+        assert_eq!(death, (top, HEIGHT - 1));
+
+        c.swing = swing(Action::Kick, KICK.strike.windup, (1, 0));
+        let kick = rows(&|image| draw_kick(image, &c));
+        assert_eq!(kick, (top, HEIGHT - 1));
+        // The blade starts at the middle of the low body, as in the game.
+        c.swing = swing(Action::Blade, BLADES[0].strike.windup, (0, -1));
+        let reach = i32::from(BLADES[0].reach);
+        let sweep = rows(&|image| draw_sweep(image, &c));
+        assert_eq!(sweep.0, top + c.height() / 2 - reach);
+        c.input.aim = (9, 0);
+        let marker = rows(&|image| draw_aim(image, &c));
+        let middle = top + c.height() / 2;
+        assert_eq!(marker, (middle - 1, middle + 1));
+    }
+
+    /// A shot over a crouched character shows its spark on the wall behind. On
+    /// a standing one the hit is shown instead.
+    #[test]
+    fn a_shot_over_a_crouched_figure_reaches_the_wall() {
+        use game::Input;
+        for low in [false, true] {
+            let mut game = Game::arena(42);
+            game.step(Input::default());
+            if low {
+                // Only the player takes input.
+                game.step(Input {
+                    held: Input::DOWN,
+                    aim: (0, 0),
+                });
+            }
+            let c = game.characters()[0];
+            assert_eq!(c.movement.low, low);
+            let (x, y) = cell(c.position);
+            let head = y + c.height() - HEIGHT + 1;
+            let wall = (x + WIDTH, head);
+            game.world_mut()
+                .set(wall.0 as u32, wall.1 as u32, Cell::new(Material::Alloy))
+                .unwrap();
+            let bolt = Bolt {
+                owner: 1,
+                remaining: 100 * CELL,
+                ..bolt(0, x + 1, head, (6 * CELL, 0))
+            };
+            let spark = stop(&game, &bolt).map(|(at, _)| at);
+            assert_eq!(spark, low.then_some(wall));
+        }
     }
 }

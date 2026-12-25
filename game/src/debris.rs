@@ -1,5 +1,5 @@
 //! Loose cells in flight. Every cell is either in the grid or in one slot.
-use crate::{CELL, Character, Flying, GRAVITY, HEIGHT, Vector, WIDTH};
+use crate::{CELL, Character, Flying, GRAVITY, Vector, WIDTH};
 use sim::{Cell, Material::*, World};
 
 /// Rows or columns a blocked landing may move per tick.
@@ -80,7 +80,7 @@ fn strikes(characters: &[Character], owner: u8, x: i32, y: i32) -> bool {
         i != usize::from(owner)
             && c.health != 0
             && (0..WIDTH).contains(&(x - c.position.0.div_euclid(CELL)))
-            && (0..HEIGHT).contains(&(y - c.position.1.div_euclid(CELL)))
+            && (0..c.height()).contains(&(y - c.position.1.div_euclid(CELL)))
     })
 }
 
@@ -298,7 +298,9 @@ pub fn step(world: &mut World, characters: &[Character], flying: &mut [Option<Fl
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{FULL_HEALTH, Game, Input, Loadout, MAX_FLYING, body, exhaust, health};
+    use crate::{
+        FULL_HEALTH, Game, HEIGHT, Input, LOW, Loadout, MAX_FLYING, body, exhaust, health,
+    };
     use sim::Material;
 
     fn world(width: u32, height: u32, seed: u64) -> World {
@@ -932,5 +934,27 @@ mod tests {
             digests
         };
         assert_eq!(run(), run());
+    }
+
+    /// Flying cells stop in the rows a body fills and pass over a lower one.
+    #[test]
+    fn flying_cells_pass_over_a_crouching_body() {
+        for low in [false, true] {
+            let rows = if low { LOW } else { HEIGHT };
+            for row in 10..30_u32 {
+                let mut w = world(80, 40, 42);
+                let mut f = pool(1);
+                let mut target = actor(30, 26 - rows);
+                target.movement.low = low;
+                let cast = [actor(0, 0), target];
+                // Straight across: gravity adds less than half a row on the way.
+                throw(&mut w, &mut f, Regolith, (20, row), (12 * CELL, -GRAVITY));
+                step(&mut w, &cast, &mut f);
+                step(&mut w, &cast, &mut f);
+                let inside = (26 - rows..26).contains(&(row as i32));
+                assert_eq!(f[0].is_none(), inside, "low {low} row {row}");
+                assert_eq!(totals(&w, &f)[Regolith as usize], 1);
+            }
+        }
     }
 }

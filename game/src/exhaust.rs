@@ -1,6 +1,6 @@
 //! Loose cells pushed by jets and by bodies landing in liquid.
 use crate::{
-    CELL, Character, Flying, HEIGHT, WIDTH,
+    CELL, Character, Flying, WIDTH,
     debris::{cell, lift, scatter},
 };
 use sim::{Material::*, World};
@@ -42,7 +42,7 @@ fn clearance(c: &Character, out: i32, (column, row): (i32, i32), covered: i32, a
     } else {
         py.div_euclid(CELL) * CELL
     };
-    let rise = y - sole - HEIGHT * CELL;
+    let rise = y - sole - c.height() * CELL;
     // Positive when that side moves away. The cell moves once before it does.
     let ease = -out * vx;
     let side = if out < 0 {
@@ -63,7 +63,7 @@ fn clearance(c: &Character, out: i32, (column, row): (i32, i32), covered: i32, a
 /// by the nearer side, or all behind a body moving sideways.
 fn jet(w: &mut World, flying: &mut [Option<Flying>], owner: u8, c: &Character) {
     let (x, y) = (c.position.0.div_euclid(CELL), c.position.1.div_euclid(CELL));
-    let feet = y + HEIGHT;
+    let feet = y + c.height();
     let flip = scatter(w, x as u32, y as u32, 4) & 1 != 0;
     for i in 0..WIDTH {
         // Pair the columns from the outside in, with the first side hashed.
@@ -107,7 +107,7 @@ fn jet(w: &mut World, flying: &mut [Option<Flying>], owner: u8, c: &Character) {
 /// stays if it can, so that the body does not enter it a second time next tick.
 fn splash(w: &mut World, flying: &mut [Option<Flying>], owner: u8, c: &Character) {
     let (x, y) = (c.position.0.div_euclid(CELL), c.position.1.div_euclid(CELL));
-    let feet = y + HEIGHT;
+    let feet = y + c.height();
     let wet = |x, y| matches!(cell(w, x, y).material, Coolant | Acid);
     let Some(line) = (y..feet).find(|&y| (x..x + WIDTH).any(|x| wet(x, y))) else {
         return;
@@ -144,7 +144,7 @@ fn splash(w: &mut World, flying: &mut [Option<Flying>], owner: u8, c: &Character
         }
     }
     if thrown == [0; 2] {
-        splash_below(w, flying, owner, (x, y), speed);
+        splash_below(w, flying, owner, (x, y), feet, speed);
     }
 }
 
@@ -180,9 +180,9 @@ fn splash_below(
     flying: &mut [Option<Flying>],
     owner: u8,
     (x, y): (i32, i32),
+    feet: i32,
     speed: i32,
 ) {
-    let feet = y + HEIGHT;
     let first = (scatter(w, x as u32, y as u32, 5) & 1) as usize;
     let sides = [first, 1 - first];
     let column = |side: usize, inset: i32| [x + inset, x + WIDTH - 1 - inset][side];
@@ -233,7 +233,7 @@ pub fn step(world: &mut World, characters: &[Character], flying: &mut [Option<Fl
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Input, Loadout, Vector, body, debris};
+    use crate::{HEIGHT, Input, LOW, Loadout, Vector, body, debris};
     use sim::{Cell, Material};
 
     fn fill(w: &mut World, x: u32, y: u32, width: u32, height: u32, m: Material) {
@@ -645,5 +645,78 @@ mod tests {
             g.step(Input { held, aim: (9, 0) });
         }
         assert!(pile(&g) + 40 < before, "{before} {}", pile(&g));
+    }
+
+    /// The splash and the jet work from the feet, so a crouching body and a
+    /// standing one on the same feet lift cells from the same rows. Which side
+    /// goes first is hashed from the top of the body, so columns may differ.
+    #[test]
+    fn a_low_body_splashes_and_blows_from_its_own_feet() {
+        for jet in [false, true] {
+            for width in [46, 6] {
+                let lifted = |low: bool| {
+                    let mut w = World::new(46, 40, 42).unwrap();
+                    fill(&mut w, 0, 23, 46, 17, Alloy);
+                    let left = if width == 6 { 20 } else { 0 };
+                    fill(
+                        &mut w,
+                        left,
+                        23,
+                        width,
+                        17,
+                        if jet { Empty } else { Coolant },
+                    );
+                    fill(&mut w, left, 26, width, 14, Coolant);
+                    let mut c = if jet { hovering(20) } else { landing(600) };
+                    if low {
+                        c.movement.low = true;
+                        c.position.1 += (HEIGHT - LOW) * CELL;
+                    }
+                    let mut f = vec![None; 64];
+                    step(&mut w, &[c], &mut f);
+                    let mut rows: Vec<_> = sources(&f).iter().map(|&(_, y)| y).collect();
+                    rows.sort();
+                    rows
+                };
+                let standing = lifted(false);
+                assert!(!standing.is_empty(), "jet {jet} width {width}");
+                assert_eq!(lifted(true), standing, "jet {jet} width {width}");
+            }
+        }
+    }
+
+    /// Crouched off a ledge into a pool: one splash, then a standing swimmer.
+    #[test]
+    fn a_crouching_fall_splashes_once_and_no_jet_blows_in_a_gap() {
+        let mut w = World::new(80, 80, 42).unwrap();
+        fill(&mut w, 0, 60, 80, 20, Coolant);
+        let mut c = [Character::new((20 * CELL, 20 * CELL), Loadout::default())];
+        c[0].movement.low = true;
+        c[0].input.held = Input::DOWN;
+        let mut f = vec![None; 64];
+        let mut splashes = 0;
+        for _ in 0..60 {
+            body::step(&w, &mut c[0]);
+            splashes += u32::from(c[0].movement.landing_speed >= SPLASH_SPEED);
+            step(&mut w, &c, &mut f);
+        }
+        assert_eq!((splashes, f.iter().flatten().count()), (1, 24));
+        assert!(c[0].movement.submerged && !c[0].movement.low);
+
+        // Lying dust under a crouching body in a gap stays where it is.
+        let mut w = World::new(80, 40, 42).unwrap();
+        fill(&mut w, 0, 30, 80, 10, Regolith);
+        fill(&mut w, 0, 20, 80, 2, Alloy);
+        let mut c = [Character::new((20 * CELL, 23 * CELL), Loadout::default())];
+        c[0].movement.low = true;
+        let mut f = vec![None; 64];
+        for t in 0..60 {
+            c[0].pressed = if t == 0 { Input::JUMP } else { 0 };
+            c[0].input.held = Input::JUMP;
+            body::step(&w, &mut c[0]);
+            step(&mut w, &c, &mut f);
+        }
+        assert!(c[0].movement.low && f.iter().all(Option::is_none));
+        assert_eq!(count(&w, Regolith), 800);
     }
 }
