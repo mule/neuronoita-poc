@@ -4,18 +4,23 @@
 //! and no swing, kick or swap may be running. The attack button repeats while
 //! it is held. The second button gives one shot for each press and goes first.
 use crate::{
-    Action, Bolt, CELL, Character, Flying, Hand, Input, Vector, WIDTH, debris, health,
-    items::{GUNS, Gun},
+    Action, Bolt, CELL, Character, Flying, Guard, Hand, Input, Lamp, Vector, WIDTH, debris, guard,
+    health,
+    items::{ARMOUR, GUNS, Gun},
+    light,
 };
 use sim::{Material::*, World};
 
 /// Fire before moving any bolts, then resolve impacts in slot order. Bit i of
-/// the result is set if character i fired, which makes its gun flash.
-pub fn step(
+/// the result is set if character i fired, which makes its gun flash. A guard's
+/// bolts pass the other guards.
+pub(crate) fn step(
     world: &mut World,
     characters: &mut [Character],
     bolts: &mut [Option<Bolt>],
     flying: &mut [Option<Flying>],
+    lights: &mut light::State,
+    guards: &mut [Guard],
 ) -> u8 {
     let mut fired = 0;
     for (owner, c) in characters.iter_mut().enumerate() {
@@ -50,15 +55,38 @@ pub fn step(
         let Some(gun) = GUNS.get(usize::from(bolt.gun)) else {
             continue;
         };
-        let Some((site, target)) = advance(world, characters, &mut bolt, gun) else {
+        let owner = bolt.owner;
+        let is_guard = |id: usize| guards.iter().any(|g| usize::from(g.character) == id);
+        let passes = |id: usize| id == usize::from(owner) || is_guard(owner.into()) && is_guard(id);
+        let Some((site, target)) = advance(world, characters, lights, &mut bolt, gun, passes)
+        else {
             if bolt.remaining > 0 {
                 *slot = Some(bolt);
             }
             continue;
         };
-        if let Some(id) = target {
+        match target {
             // Each pellet is one attack and is consumed on first contact.
-            health::hit(&mut characters[id], gun.damage, (0, 0));
+            Target::Character(id) => {
+                let c = &mut characters[id];
+                let way = bolt.velocity.0;
+                let front = way == 0 || (way < 0) == c.facing_right;
+                let armour = &ARMOUR[usize::from(c.loadout.armour)];
+                if !(armour.stops_front && front) {
+                    health::hit(c, gun.damage, (0, 0));
+                }
+                if let Some(g) = guards.iter_mut().find(|g| usize::from(g.character) == id) {
+                    g.shot(c, way);
+                }
+            }
+            Target::Lamp(lamp) => {
+                lights.break_lamp(lamp.id);
+                let [x0, y0, x1, y1] = lamp.area.map(i32::from);
+                let middle = ((x0 + x1).div_euclid(4), (y0 + y1).div_euclid(4));
+                guard::startle(world, characters, guards, middle);
+                continue;
+            }
+            Target::Terrain => {}
         }
         impact(world, flying, &bolt, gun, site);
     }
@@ -130,15 +158,39 @@ fn fire(c: &mut Character, owner: u8, row: u8, tick: u64, bolts: &mut [Option<Bo
     true
 }
 
-/// Visit the starting cell too, in case a target moved onto a bolt.
+/// What stops a bolt.
+enum Target {
+    Terrain,
+    Character(usize),
+    Lamp(Lamp),
+}
+
+/// The lamp that a bolt in this cell breaks. A tube can be half a cell thin, so
+/// one cell above and below it counts too. Caged and broken lamps are passed.
+fn lamp_at(lights: &light::State, x: i32, y: i32) -> Option<Lamp> {
+    let lamps = || lights.lamps.iter().zip(&lights.broken);
+    let caged = |id: u8| lamps().any(|(l, _)| l.id == id && l.caged);
+    let hit = |l: &Lamp| {
+        let [x0, y0, x1, y1] = l.area.map(i32::from);
+        2 * x + 2 > x0 && 2 * x < x1 && 2 * y + 4 > y0 && 2 * y - 2 < y1
+    };
+    lamps()
+        .find(|&(l, &broken)| !broken && hit(l) && !caged(l.id))
+        .map(|(l, _)| *l)
+}
+
+/// Visit the starting cell too, in case a target moved onto a bolt. The bolt
+/// goes on past any character that `passes` accepts.
 /// Compare boundary crossing times by cross multiplication. Distances
 /// measured from subcell centres in half units reflect exactly.
 fn advance(
     world: &World,
     characters: &[Character],
+    lights: &light::State,
     bolt: &mut Bolt,
     gun: &Gun,
-) -> Option<(Vector, Option<usize>)> {
+    passes: impl Fn(usize) -> bool,
+) -> Option<(Vector, Target)> {
     let distance = bolt.remaining.min(gun.speed);
     bolt.remaining -= distance;
     let (px, py) = bolt.position;
@@ -161,16 +213,19 @@ fn advance(
             return None;
         };
         if matches!(cell.material, Alloy | Regolith | Coolant | Acid) {
-            return Some(((x, y), None));
+            return Some(((x, y), Target::Terrain));
         }
         for (id, c) in characters.iter().enumerate() {
-            if id != usize::from(bolt.owner)
-                && c.health != 0
+            if c.health != 0
+                && !passes(id)
                 && (0..WIDTH).contains(&(x - c.position.0.div_euclid(CELL)))
                 && (0..c.height()).contains(&(y - c.position.1.div_euclid(CELL)))
             {
-                return Some(((x, y), Some(id)));
+                return Some(((x, y), Target::Character(id)));
             }
+        }
+        if let Some(lamp) = lamp_at(lights, x, y) {
+            return Some(((x, y), Target::Lamp(lamp)));
         }
         if (x, y) == (end_x, end_y) {
             return None;
@@ -228,6 +283,16 @@ fn impact(
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Without lamps and guards. Their tests are in `guard`.
+    fn step(
+        world: &mut World,
+        characters: &mut [Character],
+        bolts: &mut [Option<Bolt>],
+        flying: &mut [Option<Flying>],
+    ) -> u8 {
+        let mut lights = light::State::default();
+        super::step(world, characters, bolts, flying, &mut lights, &mut [])
+    }
     use crate::{FULL_HEALTH, Game, LOW, Loadout};
     use sim::Cell;
 

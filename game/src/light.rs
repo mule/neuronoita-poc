@@ -200,7 +200,8 @@ impl State {
     /// for c in &mut scene.characters {
     ///     c.torch = true;
     /// }
-    /// scene.lamps.push(Lamp { id: 99, ..scene.lamps[0] });
+    /// // Out of the line of fire.
+    /// scene.lamps.push(Lamp { id: 99, area: [8, 8, 40, 12], ..scene.lamps[0] });
     /// let mut game = Game::from_scene(scene);
     ///
     /// // The counter works.
