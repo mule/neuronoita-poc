@@ -145,12 +145,14 @@ pub fn signs(lamps: &[Lamp], picture: &mut [[u8; 4]]) {
 
 /// Size of the city's picture, with its three rows of towers below each other.
 pub const CITY: (usize, usize) = (900, 3 * HEIGHT);
+/// Pixels of one row of towers.
+const ROW: usize = CITY.0 * HEIGHT;
 
 /// The far, middle and near towers. RGBA8. Alpha is 0 outside, 128 for walls
 /// and 255 for lights. None of these lights reaches the scene.
 pub fn city() -> Vec<[u8; 4]> {
     let mut picture = vec![[0; 4]; CITY.0 * CITY.1];
-    for (row, rows) in ROWS.iter().zip(picture.chunks_exact_mut(CITY.0 * HEIGHT)) {
+    for (row, rows) in ROWS.iter().zip(picture.as_chunks_mut::<ROW>().0) {
         let mut x = -10;
         for n in 0.. {
             if x >= CITY.0 as i32 {
@@ -400,7 +402,7 @@ mod tests {
         let picture = city();
         assert!(picture == city());
         let mut above = 0;
-        for row in picture.chunks_exact(CITY.0 * HEIGHT) {
+        for row in picture.as_chunks::<ROW>().0 {
             let share = |a| row.iter().filter(|p| p[3] == a).count() as f32 / row.len() as f32;
             let (sky, lit) = (share(0), share(255));
             assert!(sky > 0.1 && (0.01..0.3).contains(&lit), "{sky} {lit}");
