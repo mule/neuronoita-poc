@@ -42,7 +42,7 @@ export class Poser {
     return sheet;
   }
 
-  /// The joints every frame has: near and far shoulder, both nozzles, a point up
+  /// The joints every frame has: near and far shoulder, both nozzles, a point down
   /// the flame, the grip, the blade's tip, head and toe.
   joints(sheet, id, at, p, item, toe) {
     const hand = p.at('RightHand'), blade = this.items.find(i => i.name === 'blade');
@@ -126,7 +126,7 @@ export class Poser {
       const at = KEYS[name]?.low ? [this.root[0], figure.lowest(p), this.root[2]] : this.at, body = figure.draw(p, at, WHOLE);
       sheet.take(`body/${id}`, body, WHOLE);
       sheet.take(`pack/${id}`, figure.draw(p, at, [...WHOLE, PART.pack]), [PART.pack]);
-      for (const w of this.items) if (hold.includes(w.name)) sheet.take(`${w.name}/${id}`, arm(body, w, grip(p, item, w, w.blade)), [PART.item]);
+      for (const w of this.items) if (hold.includes(w.name)) sheet.take(`${w.name}/${id}`, arm(body, w, grip(p, item, w, at[1])), [PART.item]);
       this.joints(sheet, id, at, p, item, CLIPS[name].toe ?? 'LeftToeBase');
     }));
   }

@@ -38,7 +38,7 @@ export class Canvas {
     return set;
   }
 }
-/// One figure, layer by layer in the order of the contract. `look` has colours,
+/// One figure, layer by layer in the order of docs/assets.md. `look` has colours,
 /// model parts and a weapon, and `aim` is the angle of the arm that points.
 export function figure(canvas, sheets, move, f, i, x, y, look, aim = 12, zoom = 1) {
   const sheet = sheets.find(s => s.n.has(move)), arms = sheets.find(s => s.s.has('arm/aim/0')), id = `${move}/${f}/${i}`, { colours, weapon } = look;

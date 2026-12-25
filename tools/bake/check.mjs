@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { FILES, LOCK, readAll, record } from './files.mjs';
 import { readLock } from './figure.mjs';
 import { MATS, TONES, readGear, readPalettes, weapons } from './gear.mjs';
-import { BASIC, CLIPS, LEGS, SETS, count, parts, tilts, wanted } from './moves.mjs';
+import { BASIC, CLIPS, LEGS, SETS, count, parts, tilts, sources as needed, wanted } from './moves.mjs';
 import { png, readPng } from './png.mjs';
 import { Canvas, figure, readSheet } from './sheet.mjs';
 
@@ -20,6 +20,8 @@ const STANDS = name => LEGS[name] || BASIC[name]?.ground === 'frame';
 const GROUNDED = name => STANDS(name) || BASIC[name]?.ground || CLIPS[name] && !CLIPS[name].air;
 /// Seven cells of four pixels, and the hood a little above them when it looks up.
 const CROUCH = 32;
+/// How far the toe of a kick may be from the front of the body, in pixels.
+const TOE = 8;
 /// Numbers of the joints, in pairs.
 const JOINTS = 18;
 
@@ -90,6 +92,12 @@ export function problems(files) {
         lowest = Math.max(lowest, foot, pack ? pack[5] + pack[3] : foot);
         if (GROUNDED(name) && foot > 0) say(`${name}/${f}/${i} is ${foot} pixels in the floor`);
         if (STANDS(name) && foot < 0) say(`${name}/${f}/${i} floats ${-foot} pixels`);
+        for (const w of CLIPS[name] && GROUNDED(name) ? items : []) {
+          const s = sprites.get(`${w}/${name}/${f}/${i}`);
+          if (s && s[5] + s[3] > 1) say(`${w}/${name}/${f}/${i} is ${s[5] + s[3]} pixels in the floor`);
+        }
+        const [wind, live] = parts(name), toe = at.get(`${name}/${f}/${i}`)?.[16];
+        if (/kick$/.test(name) && f >= wind && f < wind + live && v[4] + v[2] - toe > TOE) say(`${name}/${f}/${i} has its toe on the standing foot`);
         if (name === 'crouch' && -v[5] > CROUCH) say(`${name}/${f}/${i} is ${-v[5]} pixels high`);
       }
       if (GROUNDED(name) && lowest < 0) say(`${name} never touches the floor`);
@@ -105,7 +113,9 @@ export function problems(files) {
     sources.push([name, sha]);
     if (lock.get(name)?.sha !== sha) found.push(`${name} in models.lock is not the file of the last bake`);
   }
-  if (!sources.length) found.push('bake.lock names no source');
+  const have = new Set(sources.map(([name]) => name));
+  for (const name of needed()) if (!have.delete(name)) found.push(`bake.lock does not name ${name}`);
+  for (const name of have) found.push(`bake.lock names ${name}, which no move uses`);
   const now = record(files, sources).split('\n'), then = new Set(text(LOCK).split(/\r?\n/));
   for (const line of now) if (!then.has(line)) found.push(`${line.split(' ').at(-1)} has changed since the last bake`);
 

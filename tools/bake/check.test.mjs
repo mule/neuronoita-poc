@@ -18,7 +18,7 @@ function broken(name, change, seal = true) {
   assert.ok(!old.equals(Buffer.from(now)), 'the change did nothing');
   files.set(name, Buffer.from(now));
   // A file that cannot be read has no checksum to write.
-  if (seal && !/unknown material|is there twice/.test(problems(files)[0])) files.set(LOCK, Buffer.from(record(files, sources(files))));
+  if (seal && !/^(gear|palettes)\.txt/.test(problems(files)[0])) files.set(LOCK, Buffer.from(record(files, sources(files))));
   return problems(files);
 }
 /// A change to the first pixel of the sprite `body/idle/0/0`.
@@ -51,6 +51,14 @@ const CASES = [
   ['a box of unknown material', 'assets/gear.txt', t => t.replace('metal 0.85', 'cheese 0.85'), /unknown material cheese/],
   ['an outfit in unknown colours', 'assets/gear.txt', t => t.replace('outfit 1 lift', 'outfit 1 pink'), /outfit 1 has unknown colours pink/],
   ['an item twice', 'assets/gear.txt', t => t.replace('outfit 1 lift', 'outfit 0 lift'), /outfit 0 is there twice/],
+  ...['1.5', '-1', '300', '0x1', 'one'].map(id => [`the ID ${id}`, 'assets/gear.txt', t => t.replace('outfit 1 lift', `outfit ${id} lift`), /is not an ID from 0 to 255/]),
+  ['words too many', 'assets/gear.txt', t => t.replace('armour 1 plate', 'armour 1 plate what'), /has 4 words instead of 3/],
+  ['words too few', 'assets/gear.txt', t => t.replace(' coil 0.75', ' coil'), /has 7 words instead of 8 or 9/],
+  ['a weapon like one that is not there', 'assets/gear.txt', t => `${t}gun 2 rifle\n`, /no gun above it has that picture/],
+  ['a gun that looks like a blade', 'assets/gear.txt', t => `${t}gun 2 blade\n`, /no gun above it has that picture/],
+  ['two weapons that share a name', 'assets/gear.txt', t => `${t}gun 2 pistol 0.2 0 1\nbox 0 0.4 0 0.05 0.02 metal 0.8\n`, /the picture pistol is used twice/],
+  ['a kick that follows the wrong foot', MOVES, move('at lowkick/3/0', 18, -30), /lowkick\/3\/0 has its toe on the standing foot/],
+  ['a gun in the floor', MOVES, move('s scatter/lowkick/3/0', 7, 5), /scatter\/lowkick\/3\/0 is \d+ pixels in the floor/],
   ['a colour set without skin', 'assets/palettes.txt', t => t.replace(/^lift skin.*\n/m, ''), /lift has no skin/],
   ['a colour that is none', 'assets/palettes.txt', t => t.replace(/ffffff$/m, 'fffffg'), /needs 5 colours/],
   ['a source without a licence', 'assets/models.lock', t => t.replace(/  library$/m, ''), /needs a SHA-256 and a licence note/],
@@ -63,6 +71,11 @@ test('checksums tell of a change that broke nothing else', () => {
   assert.deepEqual(broken(PICTURE, pixel((px, o) => { px[o] ^= 1; return true; }), false), [`${PICTURE} has changed since the last bake`]);
   assert.match(broken('assets/models.lock', t => t.replace(/^[0-9a-f]{8}/m, '00000000'), false).join(), /runner\/character.glb in models.lock is not the file of the last bake/);
 });
+test('the lock names every source, and no other', () => {
+  const change = (from, to) => { const files = new Map(good); files.set(LOCK, Buffer.from(good.get(LOCK).toString().replace(from, to))); return problems(files); };
+  assert.deepEqual(change(/^source .* clips\/206-kick.glb\r?\n/m, ''), ['bake.lock does not name clips/206-kick.glb']);
+  assert.ok(change('clips/206-kick.glb', 'clips/4-attack.glb').includes('bake.lock names clips/4-attack.glb, which no move uses'));
+});
 test('a missing file is named', () => {
   const files = new Map(good);
   files.delete(PICTURE);
@@ -71,6 +84,8 @@ test('a missing file is named', () => {
 test('colours and outfits need no new bake, and line ends do not matter', () => {
   assert.deepEqual(broken('assets/palettes.txt', t => t.replace('4a4866', '4a4867'), false), []);
   assert.deepEqual(broken('assets/gear.txt', t => t.replace('outfit 1 lift', 'outfit 2 guard body\noutfit 1 lift'), false), []);
+  // A guard without a jetpack and with a gun that looks like the pistol.
+  assert.deepEqual(broken('assets/gear.txt', t => `${t}outfit 2 guard body\ngun 2 pistol\nblade 1 blade\n`, false), []);
   const files = new Map([...good].map(([n, b]) => [n, n.endsWith('.png') ? b : Buffer.from(b.toString().replace(/\r?\n/g, '\r\n'))]));
   assert.deepEqual(problems(files), []);
   assert.equal(shapes(readGear(files.get('assets/gear.txt').toString())), shapes(readGear(good.get('assets/gear.txt').toString())));

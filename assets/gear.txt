@@ -12,6 +12,7 @@ armour 1 plate
 # gun and blade: ID, picture, tip ahead of and above the grip, hands when aiming
 # box: from and to along the aim, from and to upwards, half depth, material,
 # tone, and how much of its height is left at the far end
+# Only an ID and a picture, such as "gun 2 pistol": looks like the one above
 gun 0 pistol 0.215 0.035 1
 box -0.03 0.17 0.005 0.062 0.026 metal 0.85
 box 0.17 0.215 0.015 0.05 0.018 dark 0.9

@@ -54,12 +54,16 @@ pub struct Joints {
     pub near: Point,
     pub far: Point,
     pub nozzles: [Point; 2],
-    /// A little up the flame from the first nozzle.
+    /// A little down the flame of the first nozzle. The flame points along
+    /// `thrust` minus `nozzles[0]`.
     pub thrust: Point,
+    /// The right hand, and the end of a blade in it. Always a blade, even while
+    /// a gun is held. In moves with an arm that aims, it is the hidden hand of
+    /// the clip: use [`Atlas::muzzle`] there.
     pub grip: Point,
-    /// The end of the blade, if one is held.
     pub tip: Point,
     pub head: Point,
+    /// The foot that kicks in a kick, otherwise the left one.
     pub toe: Point,
 }
 
@@ -73,6 +77,7 @@ pub struct Frames {
 /// Colour and glow of every material and tone.
 pub type Palette = [([u8; 3], u8); MATERIALS.len() * TONES];
 
+#[derive(Clone, Copy)]
 struct Weapon {
     picture: &'static str,
     both_hands: bool,
@@ -91,7 +96,8 @@ pub struct Canvas {
 }
 impl Canvas {
     pub fn new(width: i32, height: i32) -> Self {
-        let n = (width * height) as usize;
+        let side = |v: i32| usize::try_from(v).expect("a canvas has no negative side");
+        let n = side(width) * side(height);
         Self {
             width,
             height,
@@ -121,13 +127,48 @@ fn rows(text: &'static str) -> impl Iterator<Item = Vec<&'static str>> {
         .filter(|w: &Vec<_>| !w.is_empty())
 }
 
+/// `count` numbers.
+fn numbers(words: &[&str], count: usize) -> Result<Vec<f32>, String> {
+    if words.len() != count {
+        return Err(format!("{} numbers instead of {count}", words.len()));
+    }
+    let number = |w: &&str| w.parse().ok().filter(|n: &f32| n.is_finite());
+    let bad = |w: &&str| format!("\"{w}\" is not a number");
+    words.iter().map(|w| number(w).ok_or(bad(w))).collect()
+}
+/// A whole number from `least` to 65,535.
+fn whole(n: f32, least: i32) -> Result<i32, String> {
+    if n.fract() == 0. && n >= least as f32 && n <= 65_535. {
+        Ok(n as i32)
+    } else {
+        Err(format!("{n} is not a whole number from {least} to 65535"))
+    }
+}
+fn add<K: std::hash::Hash + Eq, V>(map: &mut HashMap<K, V>, key: K, v: V) -> Result<(), String> {
+    match map.insert(key, v) {
+        None => Ok(()),
+        Some(_) => Err("is there twice".into()),
+    }
+}
+
 impl Atlas {
     /// `decode` turns the bytes of a PNG file into pixels. The files are part of
     /// the program and `tools/bake/check.mjs` has checked them, so a mistake in
-    /// one is a panic at the start.
+    /// one, or in the decoder, is a panic at the start that names the line.
     pub fn new(decode: impl Fn(&[u8]) -> Image) -> Self {
+        let images = SHEETS.iter().map(|(png, _)| decode(png)).collect();
+        let texts = SHEETS.map(|(_, text)| text);
+        Self::read(images, &texts, PALETTES, GEAR).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    fn read(
+        images: Vec<Image>,
+        sheets: &[&'static str],
+        palettes: &'static str,
+        gear: &'static str,
+    ) -> Result<Self, String> {
         let mut atlas = Self {
-            images: SHEETS.iter().map(|(png, _)| decode(png)).collect(),
+            images,
             sprites: HashMap::new(),
             joints: HashMap::new(),
             muzzles: HashMap::new(),
@@ -138,67 +179,133 @@ impl Atlas {
             guns: HashMap::new(),
             blades: HashMap::new(),
         };
-        for (sheet, (_, text)) in SHEETS.iter().enumerate() {
+        if atlas.images.len() != sheets.len() {
+            return Err("not one picture for each list".into());
+        }
+        for (i, image) in atlas.images.iter().enumerate() {
+            let row = image.width.saturating_mul(4);
+            if image.rgba.is_empty() || row == 0 || !image.rgba.len().is_multiple_of(row) {
+                let n = image.rgba.len();
+                return Err(format!("sheet {i}: {n} bytes in rows of {row}"));
+            }
+        }
+        for (sheet, text) in sheets.iter().enumerate() {
             for words in rows(text) {
-                let v: Vec<f32> = words[2..].iter().map(|n| n.parse().unwrap()).collect();
-                atlas.line(sheet, words[0], words[1], &v);
+                atlas
+                    .line(sheet, &words)
+                    .map_err(|e| format!("sheet {sheet}, {}: {e}", words.join(" ")))?;
             }
         }
-        for words in rows(PALETTES) {
-            let material = MATERIALS.iter().position(|m| *m == words[1]).unwrap();
-            let glow = (words[2].parse::<f32>().unwrap() * 255.) as u8;
-            let palette = atlas
-                .palettes
-                .entry(words[0])
-                .or_insert([([0; 3], 0); MATERIALS.len() * TONES]);
-            for (tone, hex) in words[3..].iter().enumerate() {
-                let [_, r, g, b] = u32::from_str_radix(hex, 16).unwrap().to_be_bytes();
-                palette[material * TONES + tone] = ([r, g, b], glow);
-            }
+        atlas.read_palettes(palettes)?;
+        for words in rows(gear).filter(|w| w[0] != "box") {
+            atlas
+                .item(&words)
+                .map_err(|e| format!("gear.txt, {}: {e}", words.join(" ")))?;
         }
-        for words in rows(GEAR).filter(|w| w[0] != "box") {
-            let id = words[1].parse().unwrap();
-            let weapon = || Weapon {
-                picture: words[2],
-                both_hands: words[5] == "2",
-            };
-            match words[0] {
-                "outfit" => {
-                    let pack = words[3..].contains(&"pack");
-                    let colours = words[2];
-                    atlas.outfits.insert(id, Outfit { colours, pack });
-                }
-                "armour" => {
-                    atlas
-                        .armour
-                        .insert(id, Some(words[2]).filter(|c| *c != "-"));
-                }
-                "gun" => {
-                    atlas.guns.insert(id, weapon());
-                }
-                "blade" => {
-                    atlas.blades.insert(id, weapon());
-                }
-                other => panic!("unknown word {other} in gear.txt"),
-            }
-        }
-        atlas
+        Ok(atlas)
     }
 
-    fn line(&mut self, sheet: usize, kind: &str, key: &'static str, v: &[f32]) {
+    fn read_palettes(&mut self, text: &'static str) -> Result<(), String> {
+        let mut seen = HashMap::new();
+        for words in rows(text) {
+            let mut read = || {
+                let [name, material, glow, tones @ ..] = &words[..] else {
+                    return Err("too few words".to_string());
+                };
+                let m = MATERIALS.iter().position(|m| m == material);
+                let m = m.ok_or("unknown material")?;
+                add(&mut seen, (*name, m), ())?;
+                let glow = numbers(&[glow], 1)?[0];
+                if !(0. ..=1.).contains(&glow) || tones.len() != TONES {
+                    return Err(format!("needs a glow from 0 to 1 and {TONES} colours"));
+                }
+                let empty = [([0; 3], 0); MATERIALS.len() * TONES];
+                let palette = self.palettes.entry(name).or_insert(empty);
+                for (tone, hex) in tones.iter().enumerate() {
+                    let colour = u32::from_str_radix(hex, 16).ok().filter(|_| hex.len() == 6);
+                    let colour = colour.ok_or(format!("{hex} is not a colour"))?;
+                    let [_, r, g, b] = colour.to_be_bytes();
+                    palette[m * TONES + tone] = ([r, g, b], (glow * 255.) as u8);
+                }
+                Ok(())
+            };
+            read().map_err(|e| format!("palettes.txt, {}: {e}", words.join(" ")))?;
+        }
+        for name in self.palettes.keys() {
+            if let Some(m) = (0..MATERIALS.len()).find(|m| !seen.contains_key(&(*name, *m))) {
+                return Err(format!("palettes.txt, {name}: no {}", MATERIALS[m]));
+            }
+        }
+        Ok(())
+    }
+
+    /// A row of gear.txt.
+    fn item(&mut self, words: &[&'static str]) -> Result<(), String> {
+        let [kind, id, name, more @ ..] = words else {
+            return Err("too few words".into());
+        };
+        let id = id.parse::<u8>();
+        let id = id.map_err(|_| "the ID is not from 0 to 255")?;
+        let known = |colours: &'static str| match self.palettes.contains_key(colours) {
+            true => Ok(colours),
+            false => Err(format!("no colours {colours}")),
+        };
+        match (*kind, more) {
+            ("outfit", _) => {
+                let (colours, pack) = (known(name)?, more.contains(&"pack"));
+                add(&mut self.outfits, id, Outfit { colours, pack })
+            }
+            ("armour", []) => {
+                let over = Some(*name).filter(|c| *c != "-").map(known).transpose()?;
+                add(&mut self.armour, id, over)
+            }
+            ("gun" | "blade", _) => {
+                let map = match *kind {
+                    "gun" => &mut self.guns,
+                    _ => &mut self.blades,
+                };
+                let weapon = match more {
+                    // It looks like one above it.
+                    [] => map.values().find(|w| w.picture == *name).copied(),
+                    [_, _, hands @ ("1" | "2")] => Some(Weapon {
+                        picture: name,
+                        both_hands: *hands == "2",
+                    }),
+                    _ => return Err("needs a tip and 1 or 2 hands".into()),
+                };
+                add(map, id, weapon.ok_or("no such picture above it")?)
+            }
+            _ => Err("unknown kind of line".into()),
+        }
+    }
+
+    /// A line in the list of a sheet.
+    fn line(&mut self, sheet: usize, words: &[&'static str]) -> Result<(), String> {
+        let [kind, key, v @ ..] = words else {
+            return Err("too few words".into());
+        };
+        let count = match *kind {
+            "s" => 6,
+            "at" => 18,
+            "tip" => 2,
+            "n" => 4,
+            _ => return Err("unknown kind of line".into()),
+        };
+        let v = numbers(v, count)?;
         let point = |i: usize| (v[i * 2], v[i * 2 + 1]);
-        match kind {
+        match *kind {
             "s" => {
                 let sprite = Sprite {
                     sheet,
-                    x: v[0] as usize,
-                    y: v[1] as usize,
-                    width: v[2] as i32,
-                    height: v[3] as i32,
-                    left: v[4] as i32,
-                    top: v[5] as i32,
+                    x: whole(v[0], 0)? as usize,
+                    y: whole(v[1], 0)? as usize,
+                    width: whole(v[2], 1)?,
+                    height: whole(v[3], 1)?,
+                    left: whole(v[4], -65_535)?,
+                    top: whole(v[5], -65_535)?,
                 };
-                self.sprites.insert(key, sprite);
+                self.check_pixels(&sprite)?;
+                add(&mut self.sprites, key, sprite)
             }
             "at" => {
                 let joints = Joints {
@@ -211,20 +318,36 @@ impl Atlas {
                     head: point(7),
                     toe: point(8),
                 };
-                self.joints.insert(key, joints);
+                add(&mut self.joints, key, joints)
             }
-            "tip" => {
-                self.muzzles.insert(key, point(0));
-            }
-            "n" => {
+            "tip" => add(&mut self.muzzles, key, point(0)),
+            _ => {
+                let part = |i: usize| whole(v[i], 0).map(|n| n as usize);
                 let frames = Frames {
-                    parts: [0, 1, 2].map(|i| v[i] as usize),
-                    tilts: v[3] as usize,
+                    parts: [part(0)?, part(1)?, part(2)?],
+                    tilts: whole(v[3], 1)? as usize,
                 };
-                self.frames.insert(key, frames);
+                add(&mut self.frames, key, frames)
             }
-            other => panic!("unknown line {other} in a sheet"),
         }
+    }
+
+    /// That a sprite is inside its picture and every pixel has a colour, so that
+    /// `put` cannot fail in the middle of a game.
+    fn check_pixels(&self, s: &Sprite) -> Result<(), String> {
+        let image = &self.images[s.sheet];
+        let (right, bottom) = (s.x + s.width as usize, s.y + s.height as usize);
+        if right > image.width || bottom > image.rgba.len() / 4 / image.width {
+            return Err("outside the picture".into());
+        }
+        for y in s.y..bottom {
+            let row = &image.rgba[(y * image.width + s.x) * 4..(y * image.width + right) * 4];
+            let mut solid = row.chunks_exact(4).filter(|p| p[3] > 0);
+            if let Some(p) = solid.find(|p| usize::from(p[0]) >= MATERIALS.len() * TONES) {
+                return Err(format!("a pixel has the unknown tone {}", p[0]));
+            }
+        }
+        Ok(())
     }
 
     /// Frames of a move such as `run`, if it is baked.
@@ -240,6 +363,8 @@ impl Atlas {
     pub fn muzzle(&self, key: &str) -> Option<Point> {
         self.muzzles.get(key).copied()
     }
+    /// Whether there is such a sprite. `off/run/0` tells that `run` has no arms of
+    /// its own and carries an arm that aims, unlike a cut or a fall.
     pub fn has(&self, key: &str) -> bool {
         self.sprites.contains_key(key)
     }
@@ -287,11 +412,13 @@ impl Atlas {
             return false;
         };
         let image = &self.images[s.sheet];
-        let (x0, y0) = (at.0.round() as i32 + s.left, at.1.round() as i32 + s.top);
-        let (width, height) = (to.width, to.height);
+        // Wide enough that a place far outside the canvas cannot overflow.
+        let far = |v: f32, side: i32| i64::from(v.round() as i32) + i64::from(side);
+        let (x0, y0) = (far(at.0, s.left), far(at.1, s.top));
+        let (width, height) = (i64::from(to.width), i64::from(to.height));
         let spot = |x: i32, y: i32| {
-            let x = if left { -1 - x0 - x } else { x0 + x } + feet.0;
-            let y = y0 + y + feet.1;
+            let (x, y) = (x0 + i64::from(x), y0 + i64::from(y) + i64::from(feet.1));
+            let x = if left { -1 - x } else { x } + i64::from(feet.0);
             let inside = (0..width).contains(&x) && (0..height).contains(&y);
             inside.then(|| (y * width + x) as usize)
         };
@@ -355,14 +482,78 @@ mod tests {
         })
     }
 
+    /// A small picture of 4 by 2 pixels with its files, some changed.
+    fn small(tone: u8, bytes: usize, sheet: &str, palettes: &str, gear: &str) -> Option<String> {
+        let rgba = [tone, 128, 128, 255].repeat(8)[..bytes].to_vec();
+        let texts = [sheet, palettes, gear].map(|t| &*t.to_string().leak());
+        let images = vec![Image { width: 4, rgba }];
+        Atlas::read(images, &texts[..1], texts[1], texts[2]).err()
+    }
+
     #[test]
-    fn every_sprite_is_inside_its_picture() {
-        let a = atlas();
-        for (key, s) in &a.sprites {
-            let (width, height) = size(SHEETS[s.sheet].0);
-            assert!(s.x + s.width as usize <= width, "{key}");
-            assert!(s.y + s.height as usize <= height, "{key}");
+    fn a_broken_file_is_refused() {
+        let all = PALETTES;
+        let good = "s body/a/0/0 1 0 3 2 -1 -2";
+        assert_eq!(small(39, 32, good, all, GEAR), None);
+        let sheet = |text| small(39, 32, text, all, GEAR);
+        let gear = |text| small(39, 32, good, all, text);
+        let short = all.trim_end().rsplit_once('\n').unwrap().0;
+        for (error, part) in [
+            (small(40, 32, good, all, GEAR), "unknown tone 40"),
+            (small(39, 28, good, all, GEAR), "28 bytes in rows of 16"),
+            (small(39, 0, good, all, GEAR), "0 bytes"),
+            (sheet("s a 2 0 3 2 0 0"), "outside the picture"),
+            (sheet("s a 0 1 3 2 0 0"), "outside the picture"),
+            (sheet("s a -1 0 3 2 0 0"), "whole number"),
+            (sheet("s a 0.5 0 3 2 0 0"), "whole number"),
+            (sheet("s a 0 0 0 2 0 0"), "whole number"),
+            (sheet("s a 0 0 3 2 1e9 0"), "whole number"),
+            (sheet("s a 0 0 3 2 0"), "5 numbers instead of 6"),
+            (sheet("at a 1 2"), "2 numbers instead of 18"),
+            (sheet("tip a 1 NaN"), "not a number"),
+            (sheet("n a 1 1 1 0"), "whole number"),
+            (sheet("s"), "too few words"),
+            (sheet("what a 1"), "unknown kind"),
+            (sheet("tip a 1 2\ntip a 1 2"), "twice"),
+            (small(39, 32, good, short, GEAR), "palettes.txt, "),
+            (small(39, 32, good, "x hair 0 0 0 0 0 0", ""), "material"),
+            (small(39, 32, good, "x skin 2 0 0 0 0 0", ""), "glow"),
+            (gear("outfit 256 lift body"), "0 to 255"),
+            (gear("outfit 1.5 lift body"), "0 to 255"),
+            (gear("outfit 0 nobody body"), "no colours nobody"),
+            (gear("armour 0 - what"), "unknown kind"),
+            (gear("armour 0 -\narmour 0 -"), "twice"),
+            (gear("gun 0 pistol 0.2 0 3"), "hands"),
+            (gear("gun 0 pistol"), "no such picture"),
+            (gear("gun 0"), "too few words"),
+        ] {
+            let error = error.expect(part);
+            assert!(error.contains(part), "{error} instead of {part}");
         }
+    }
+
+    /// What the guards need: no jetpack, and the picture of another weapon.
+    #[test]
+    fn items_can_share_a_picture_and_go_without_a_jetpack() {
+        let gear = format!("{GEAR}\noutfit 2 guard body\ngun 2 scatter\nblade 1 blade\n");
+        let a = Atlas::read(vec![], &[], PALETTES, gear.leak()).unwrap();
+        assert!(!a.pack(2) && a.colours(2, 0).is_some());
+        assert!(a.gun(2) == a.gun(1) && a.braced(2));
+        assert_eq!(a.blade(1), a.blade(0));
+    }
+
+    #[test]
+    fn places_far_away_draw_nothing() {
+        let a = atlas();
+        let palette = a.colours(0, 0).unwrap();
+        let mut c = Canvas::new(8, 8);
+        for left in [false, true] {
+            for far in [i32::MIN, i32::MAX] {
+                let at = (far as f32, far as f32);
+                assert!(a.put(&mut c, "body/run/0/2", (far, far), at, left, palette, true));
+            }
+        }
+        assert!(c.colour.iter().all(|c| c[3] == 0));
     }
 
     #[test]
@@ -382,11 +573,11 @@ mod tests {
             assert!(a.has(&format!("{}/cut/0/1", a.blade(blade).unwrap())));
         }
         for outfit in ids(OUTFITS.len()) {
-            assert!(a.pack(outfit));
             for armour in ids(ARMOUR.len()) {
                 assert!(a.colours(outfit, armour).is_some());
             }
         }
+        assert!(a.pack(0) && a.pack(1));
         assert_ne!(a.colours(0, 0), a.colours(1, 0));
         assert_ne!(a.colours(0, 0), a.colours(0, 1));
         assert!(a.gun(200).is_none() && a.colours(200, 0).is_none());

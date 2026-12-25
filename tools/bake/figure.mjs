@@ -114,7 +114,7 @@ export class Figure {
     for (let v = 0; v < this.padding.length; v++) y = Math.min(y, s.P[v * 3 + 1] + unit(s.N.subarray(v * 3, v * 3 + 3))[1] * this.padding[v]);
     return y;
   }
-  /// Both nozzles of the jetpack, and a point 0.1 up its flame.
+  /// Both nozzles of the jetpack, and a point 0.1 down the flame of the first.
   nozzles(pose) {
     const s = this.skin(pose), w = pose.world[pose.g.name.Spine2], inv = [-w.q[0], -w.q[1], -w.q[2], w.q[3]];
     const end = side => {
@@ -170,10 +170,15 @@ export function arm(b, item, { at, f, u, n }) {
   return out;
 }
 /// A weapon held as the hand is, with its top on the thumb's side. `blade` is
-/// the grip for a blade, which leaves the fist on that side.
-export function grip(pose, blade, item, isBlade) {
-  if (isBlade) return blade;
-  const hand = pose.at('RightHand'), f = unit(sub(pose.at('RightHandMiddle4'), hand)), d = blade.f[0] * f[0] + blade.f[1] * f[1] + blade.f[2] * f[2];
+/// the grip for a blade, which leaves the fist on that side. No barrel goes into
+/// the `floor`.
+export function grip(pose, blade, item, floor) {
+  if (item.blade) return blade;
+  const hand = pose.at('RightHand');
+  let f = unit(sub(pose.at('RightHandMiddle4'), hand));
+  const least = (floor + 0.03 - hand[1]) / (item.tip[0] + 0.045);
+  if (f[1] < least && least < 1) { const k = Math.sqrt(1 - least * least) / (Math.hypot(f[0], f[2]) || 1); f = [f[0] * k, least, f[2] * k]; }
+  const d = blade.f[0] * f[0] + blade.f[1] * f[1] + blade.f[2] * f[2];
   const u = unit(sub(blade.f, mul(f, d)));
   return { at: add(hand, mul(f, 0.045)), f, u, n: unit(cross(f, u)) };
 }

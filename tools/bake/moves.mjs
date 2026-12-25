@@ -46,6 +46,7 @@ export const LEGS = {
 //   keys   whose key frames give the blade, if not its own     lead   starts the blow this much into it
 //   hold   a fixed place for the sword hand and blade
 //   any    any weapon may be in the hand, not only the blade
+//   toe    the foot of the ninth joint, which should be the one that kicks. Left if not given
 //   times  the moments of the frames, for poses made wholly by hand
 export const REST = ['89-stance', 0];
 const STAB = 't-stab5', SLASH = '219-slash', COMBO = '241-combo', LOW = '202-combo';
@@ -89,7 +90,7 @@ export const CLIPS = {
   block: { n: [0, 0, 6], key: 0.4, at: [[2, ['149-two-hand-parry', 0]], [3, ['149-two-hand-parry', 0.2]]] },
   dead3: { any: true, n: [0, 0, 12], hand: 0, blade: 'palm', at: [[2, ['187-knock-down', 0.72]], [2.75, ['187-knock-down', 1.5]], [3, ['187-knock-down', 1.75]]] },
   lowslash: { n: [3, 5, 2], key: 1, times: [0.3, 0.8, 1, 1.2, 1.4, 1.6, 1.8, 2, 2.4, 2.8] },
-  lowkick: { any: true, n: [2, 3, 1], key: 1, toe: 'RightToeBase', times: [0.5, 1, 1.4, 1.6, 2, 2.6] },
+  lowkick: { any: true, n: [2, 3, 1], key: 1, times: [0.5, 1, 1.4, 1.6, 2, 2.6] },
 };
 
 /// Times of the frames: the first and last of each part sit on its ends.
@@ -102,6 +103,19 @@ export const tilts = name => !CLIPS[name] ? PITCHES : KEYS[name]?.rolls ? [-90, 
 /// Frames of the wind-up, the blow and the rest. Moves without a blow are all rest.
 export const parts = name => CLIPS[name]?.n ?? [0, 0, (BASIC[name] ?? LEGS[name]).times.length];
 export const count = name => parts(name).reduce((a, b) => a + b);
+
+/// The source files behind the sets.
+export function sources() {
+  const all = new Set(['runner/character', 'clips/0-idle']), clip = ([name]) => all.add(`clips/${name}`);
+  for (const name of Object.values(SETS).flat()) {
+    if (BASIC[name]) all.add(BASIC[name].file);
+    if (LEGS[name]?.clip) clip([LEGS[name].clip]);
+    if (name === 'ready' || name === 'duck') clip(REST);
+    if (name === 'duck') clip([LEGS.crouch.clip]);
+    CLIPS[name]?.at?.forEach(([, at]) => clip(at));
+  }
+  return [...all].map(n => `${n}.glb`).sort();
+}
 
 /// Every line a set must have: sprites, `at` for joints and `tip` for muzzles.
 export function wanted(set, items) {
