@@ -49,7 +49,8 @@ function isGltf(text) {
     const version = JSON.parse(text).asset?.version;
     return typeof version === 'string' && /^\d+\.\d+$/.test(version);
   } catch {
-    return false;
+    // Some programs also read broken JSON, so look for the same words.
+    return /"asset"\s*:\s*\{[^]*?"version"\s*:\s*"\d+\.\d+"/.test(text);
   }
 }
 

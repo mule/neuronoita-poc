@@ -142,6 +142,13 @@ test('JSON is glTF only with a version inside its asset', () => {
   }
 });
 
+test('a glTF that is not strict JSON is still refused', () => {
+  const asset = '"asset":{"extras":{},"version":"2.0"}';
+  for (const text of [`{${asset},}`, `{// note\n${asset}}`, `{${asset}}\0\0`, `{${asset}`]) {
+    assert.equal(rawKind('a.dat', Buffer.from(text)), 'glTF file', text);
+  }
+});
+
 test('ordinary files pass', () => {
   for (const [name, bytes] of Object.entries({
     'a.png': '\x89PNG\r\n', 'a.json': '{"name":"asset"}', 'a.md': '# v 1 2 3\ntext\n', 'a.rs': 'v\n', 'b.md': 'v 2 is out\n', 'c.txt': 'vn is a normal\n', 'odd': '\xfe\xffabc',
