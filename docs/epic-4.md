@@ -13,7 +13,8 @@ E4.1 saves this section as `docs/epic-4.md`. Epic 3's contract stays valid where
 - The same seed and input give the same digest on Windows and Linux.
 - The seed 42 chamber still gives `e21a9531ecc60cbd` at tick 600.
 - **Guard sight is a rule.** It is worked out in `game` and never reads anything from the graphics card.
-- Picture settings, such as contrast, quality and view cones, never reach `game`.
+- **Player sight is not a rule.** It is worked out in `game/src/sight.rs` from a finished tick, in whole numbers. `Game` neither holds nor reads it, so no setting of it changes a digest.
+- Picture settings, such as contrast, quality, view cones and player sight, never reach `Game`.
 - **No raw Meshy file in the public repository**, in any commit of any branch.
 
 ### One lamp list
@@ -51,7 +52,7 @@ impl Game {
 - **Picture-only lights:** city windows, rain glints and glowing eyes stay in the viewer, and must be too weak to make a hidden place look lit.
 - **Swinging lamps** hang still in Epic 4. In the light test only the picture swung them. A lamp that swings must swing in the rules, which would re-cast its light every tick.
 
-**Agreement check.** The viewer compares the finished picture with the rules' grid, tile by tile. No tile may be "lit" in one and "hidden" in the other. The darkness test met this, with 3–9% of open tiles one band off, but it had **no bounced light**. This is the main unknown when the two are joined.
+**Agreement check.** The viewer compares the finished picture with the rules' grid, tile by tile. No tile may be "lit" in one and "hidden" in the other. The darkness test met this, with 3–9% of open tiles one band off, but it had **no bounced light**. This is the main unknown when the two are joined. The check runs with player sight off, because that darkens whatever is not in view.
 
 ### Input and recording
 
@@ -96,12 +97,77 @@ The sight distances are the "long" setting of the second darkness test, **chosen
 | Suspicion | 0 to 1,000. Comes to look at 350, certain at 1,000. Middle zone and noises stop at 600 |
 | Noises heard | Shot 55 cells, jet 40, landing 30, running 24, soft landing 12. Crouched steps none |
 | Bolts | 20 damage, one every 45 ticks while it sees you |
+| Aiming before a shot | 18 ticks (0.3 s) of sure sight without a break. Losing you starts it again |
 
 - Metal and dust block sight. Standing still in the dark or dim gives nothing away in the middle zone.
 - **Chest plate:** bolts from the front do nothing. From behind they do full damage.
 - **Blade:** one cut kills a calm guard, or a curious one from behind. From the front, a curious or alert guard loses 20. An alert one loses 35 from behind.
 - A guard who is alert aims at whatever part of you shows over cover.
 - The player's death makes the guards forget.
+- **What a guard tells the viewer.** Player sight needs it:
+
+```rust
+pub struct Guard {             // two more fields, both in the digest
+    pub watching: bool,        // a clear line to some part of the player, within
+                               // its view and range, so it could notice them now
+    pub aiming: u8,            // ticks of sure sight without a break
+}
+pub enum NoiseKind { Walk, Run, Voice(Mood) }
+pub struct Noise { pub character: u8, pub at: (i32, i32), pub kind: NoiseKind }
+impl Game {
+    pub fn noises(&self) -> &[Noise];  // rebuilt each tick, from guards only
+}
+```
+
+- `at` is the guard's feet in cells. A step comes every 24 ticks walking and every 13 running, start. Standing and crouching guards make none. A voice comes when the mood rises to curious or alert.
+
+### Player sight
+
+The player sees what the character could see. The owner played four versions and chose **B, "remembered"**: places you have seen stay as a dim, frozen picture, places you have never seen are dark, and guards show only while you can see them.
+
+```rust
+// game/src/sight.rs. The viewer owns one Sight. Game does not contain it.
+pub enum Mode { Off, Round, Aimed }     // Round is the default
+pub enum Know { Hidden, Seen, Felt }    // Felt: not seen, but it could notice you
+pub struct Mark {                       // one for each character
+    pub know: Know,
+    pub last: Option<Character>,        // as last seen
+    pub age: u16,                       // ticks since then
+    pub detail: u8,                     // 255 lit or near, 0 only an outline
+}
+pub struct Sound { pub at: (i32, i32), pub reach: i32, pub voice: Option<Mood> }
+impl Sight {
+    pub fn new(mode: Mode) -> Self;
+    pub fn set(&mut self, mode: Mode);   // the viewer's setting
+    pub fn look(&mut self, game: &Game); // once after each tick, allocates nothing
+    pub fn round(&self) -> &[u8];        // clear view for each cell, 0 to 255
+    pub fn view(&self) -> &[u8];         // the same, or favouring the aim
+    pub fn marks(&self) -> &[Mark];
+    pub fn sounds(&self) -> &[Sound];
+    pub fn digest(&self) -> u64;         // for tests only, not in the game's digest
+}
+```
+
+All numbers are **start** values from the test.
+
+| Value | Setting |
+| --- | --- |
+| Shape | All around. Favouring the aim is an option: full to about 63° on each side, gone at 84°, and always full within 28 cells |
+| Past corners | You also look from 6 cells to the side you aim at and from 4 cells higher, unless a wall is in the way |
+| Metal | Blocks. A hole opens the view at once |
+| Dust | Each grain lets about 55% through, so one grain dims and a heap blocks. Averaged over about 16 ticks |
+| A guard shows | From 80 of 255 on its body, until below 40, and 10 ticks longer |
+| Last seen | Fades over 480 ticks. Gone after 20 ticks of seeing the place empty |
+| Heard | Walking 60 cells, running 85, voice 110. Walls do not stop it |
+| Views in the picture | Open in about 4 ticks and close in about 20 |
+
+- **Fairness:** a guard whose `watching` is true is always shown. If you cannot see it, it is `Felt`.
+- **Hints:** an orange outline with its view cone for `Felt`. A fading blue outline where you last saw a guard. Small rings for steps. "?" or "!" for the voice of a hidden guard. The arrow at the screen edge from the test is not needed while the whole level fits the screen.
+- **Sight and light are separate.** A lit guard far away is clear, an unlit one is only an outline. The torch does not extend your sight. Light from a room you cannot see into still falls through gaps.
+- **Only in the viewer:** the memory, soft edges and fading. The memory is the scene drawn small, without characters, sparks and smoke.
+- **Aim help**, if there is any, turns only towards guards that are not `Hidden`. Otherwise the stick gives them away.
+- Guards never react to what you see.
+- **Off** shows everything, as without this feature. `--plain`, the chamber and the stress scene are always off.
 
 ### Characters and gear
 
@@ -134,6 +200,7 @@ Checked against the current viewer, the light test, the darkness test and the sw
 | Painting on or off | B | – | None |
 | Paint material and size | 0–6, wheel, left button | – | Only while painting |
 | Contrast, help (picture only) | M, H | – | New |
+| Player sight: all around, favouring the aim, off (picture only, E4.12) | K | – | New |
 | View cones, light the rules see (test) | V, L | – | New |
 | Next outfit (test) | T | – | Keyboard only |
 | Next armour, gun, blade (test, Epic 5) | Y, G, U | – | New |
@@ -163,7 +230,7 @@ The right stick press is free.
 - Left stick **down** crouches and never aims at the floor.
 - Down plus attack picks the low strike, also in the air, unless the aim is steeply up. It is one rule in `game`, for keyboard and controller.
 
-While painting is on, the mouse and the controller do not attack, as today. X, Y, G, U, M, H, V, L, C and Ctrl are unused in the current viewer. The new letter keys sit in the same place on Finnish and US keyboards.
+While painting is on, the mouse and the controller do not attack, as today. X, Y, G, U, M, H, K, V, L, C and Ctrl are unused in the current viewer. The new letter keys sit in the same place on Finnish and US keyboards.
 
 ### Asset path
 
@@ -233,6 +300,8 @@ These are local branches on the owner's PC, not on GitHub. Without them, ask the
 | `duel/rules/moves.rs` | **Carry over** the second move set. Drop the first and form B |
 | `duel/rules/chain.rs`, `foe.rs` | **Carry over**, adjusted to any number of characters |
 | `duel/rules/fight.rs` | **Rewrite around** `melee.rs`, `ranged.rs` and `health.rs` |
+| `sight/rules/sight.rs` | **Carry over.** Read the guards' noises instead of working them out again |
+| Player sight test: memory, soft edges and hints | **Port by hand** to the new renderer. The test sits on the darkness test's older copy |
 | Scripted players | **Carry over** as tests and balance tools |
 | Bake scripts | **Join.** `look/bake/bake.mjs`, `dark/bake/crouch.mjs`, and `figure.mjs` with `clips.mjs` in `duel/bake` repeat the same mesh and pixel code |
 
@@ -258,12 +327,15 @@ Ryzen 5 3600 and RTX 3070, 1920×1080. A 60 fps frame has 16.7 ms. All values in
 | Drawing on the processor | 0.6 (2.7) | Sword, round 2 |
 | Graphics card, neon rooms, bounce and shadows | 3.98 (7.59) / 3.75 (5.90) | Light, round 2, two runs |
 | Graphics card, shadow hall | 4.45 (6.25) / 5.89 (6.88) | Same |
+| Player sight, added on the processor | 0.6, median only | Player sight test |
+| Player sight, added on the graphics card | 0.5, median only | Same, without bounced light |
 
-Adding the slowest 95th percentiles gives about 12.8 ms. It should fit, but **nobody has measured the parts together**.
+Adding the slowest 95th percentiles gives about 12.8 ms. Player sight adds about 1.1 ms by its medians, so about 13.9 ms. It should fit, but **nobody has measured the parts together**.
 
 | Target, arena and dark level | Value |
 | --- | --- |
 | `Game::step` with the world step, p95 | ≤ 2.5 ms |
+| `Sight::look`, p95, start | ≤ 1.5 ms |
 | Drawing on the processor, p95 | ≤ 3 ms |
 | Graphics card, whole frame, p95 | ≤ 8 ms |
 | Time between frames p95, frames over 25 ms, lost ticks | ≤ 18 ms, ≤ 1%, 0 |
@@ -276,6 +348,7 @@ Adding the slowest 95th percentiles gives about 12.8 ms. It should fit, but **no
 - Late frames came and went with the PC's load: 156 of 900 in the last sword run, none or one in the last light runs. A quiet PC is needed for a verdict.
 - **The graphics card itself varies:** the same sword test took 1.8 ms one day and 5.0 ms the next. Compare builds only in turns.
 - Only one graphics card was tried. Low and High quality stay as options.
+- **The graphics card target is tight.** The slowest light run plus player sight comes to about 8.1 ms, against 8.
 - Light through a small hole is about 44% off in strength.
 - Only eight sharp lamps at a time. The viewer picks the strongest near the action.
 - The white jacket is hard to see in front of the big sign.
@@ -293,7 +366,10 @@ These details are not in the Contract. E4.1 settled them so that later tasks can
 | `game/src/light.rs` | `Lamp`, `Light`, `RoomLight`, the light state with its digest, and the `Game` functions that read it | E4.8 |
 | `game/src/guard.rs` | `Guard`, `Mood`, the guard step and digest | E4.10 |
 | `game/src/scene.rs` | `Description`, what a game starts from | E4.8 lamps, E4.9 room light, E4.11 dark level |
-| `viewer/src/{atlas,runner,hud}.rs` | Nothing yet | E4.3, E4.7, E4.11 |
+| `game/src/sight.rs` | Not there yet. Will hold `Sight`, what the player can see | E4.12 |
+| `viewer/src/atlas.rs` | Nothing yet | E4.3 |
+| `viewer/src/runner.rs` | Nothing yet | E4.7 |
+| `viewer/src/hud.rs` | Nothing yet | E4.12, then E4.11 |
 | `tools/bake/check.mjs` | Nothing yet. CI runs it | E4.3 |
 | `tools/raw-files.mjs` | The check that refuses raw 3D files | – |
 

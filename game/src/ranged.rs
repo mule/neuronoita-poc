@@ -1,6 +1,6 @@
 //! One volley per trigger interval. Positions and distances use 1/256 cell.
 use crate::{
-    Bolt, CELL, Character, Flying, HEIGHT, Input, Vector, WIDTH, debris, health,
+    Bolt, CELL, Character, Flying, Input, Vector, WIDTH, debris, health,
     items::{GUNS, Gun},
 };
 use sim::{Material::*, World};
@@ -151,7 +151,7 @@ fn advance(
             if id != usize::from(bolt.owner)
                 && c.health != 0
                 && (0..WIDTH).contains(&(x - c.position.0.div_euclid(CELL)))
-                && (0..HEIGHT).contains(&(y - c.position.1.div_euclid(CELL)))
+                && (0..c.height()).contains(&(y - c.position.1.div_euclid(CELL)))
             {
                 return Some(((x, y), Some(id)));
             }
@@ -212,7 +212,7 @@ fn impact(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Loadout;
+    use crate::{FULL_HEALTH, Game, LOW, Loadout};
     use sim::Cell;
 
     fn shooter(gun: u8, aim: (i16, i16)) -> Character {
@@ -690,6 +690,83 @@ mod tests {
                 assert_eq!(totals[Coolant as usize], 55);
                 assert_eq!(totals[Acid as usize], 10);
             }
+        }
+    }
+
+    /// A bolt at each row against a body with its feet on row 26.
+    #[test]
+    fn bolts_pass_over_a_crouching_body() {
+        for low in [false, true] {
+            for row in 10..30 {
+                let mut world = World::new(80, 40, 42).unwrap();
+                let mut shooter = shooter(0, (1, 0));
+                // A standing body fires from six rows below its top.
+                shooter.position.1 = (row - 6) * CELL;
+                let mut target = Character::new((40 * CELL, 14 * CELL), Loadout::default());
+                if low {
+                    target.movement.low = true;
+                    target.position.1 = (26 - LOW) * CELL;
+                }
+                let mut actors = [shooter, target];
+                let mut bolts = [None; 5];
+                for _ in 0..8 {
+                    step(&mut world, &mut actors, &mut bolts, &mut []);
+                    actors[0].input.held = 0;
+                }
+                let top = if low { 19 } else { 14 };
+                assert_eq!(
+                    actors[1].pending_damage != 0,
+                    (top..26).contains(&row),
+                    "low {low} row {row}"
+                );
+            }
+        }
+    }
+
+    /// The whole game: the shot that wounds a standing player misses one who
+    /// ducks after it was fired.
+    #[test]
+    fn a_player_ducks_under_a_shot_in_flight() {
+        let play = |held: u16| {
+            let mut game = Game::arena(42);
+            for _ in 0..10 {
+                game.step(Input::default());
+            }
+            // From the second character's side, at the player's head.
+            let (x, y) = game.characters()[0].position;
+            game.bolts[0] = Some(Bolt {
+                owner: 1,
+                gun: 0,
+                position: (x + 30 * CELL, y + 2 * CELL),
+                velocity: (-6 * CELL, 0),
+                remaining: 60 * CELL,
+                fired_at: 0,
+                hits: 0,
+            });
+            for _ in 0..12 {
+                game.step(Input { held, aim: (9, 0) });
+            }
+            let c = game.characters()[0];
+            (c.movement.low, c.health)
+        };
+        assert_eq!(play(0), (false, FULL_HEALTH - 20 * 60));
+        assert_eq!(play(Input::DOWN), (true, FULL_HEALTH));
+    }
+
+    #[test]
+    fn a_crouching_body_fires_from_its_own_middle() {
+        for (aim, row) in [((1, 0), 22), ((0, 1), 22), ((0, -1), 21)] {
+            let mut world = World::new(60, 40, 42).unwrap();
+            let mut c = shooter(0, aim);
+            c.movement.low = true;
+            c.position.1 = 19 * CELL;
+            let mut bolts = [None];
+            let mut actors = [c];
+            fire(&mut actors[0], 0, &GUNS[0], world.tick(), &mut bolts);
+            assert_eq!(bolts[0].unwrap().position.1.div_euclid(CELL), row);
+            // It leaves the shooter alone.
+            step(&mut world, &mut actors, &mut bolts, &mut []);
+            assert_eq!(actors[0].pending_damage, 0);
         }
     }
 }
