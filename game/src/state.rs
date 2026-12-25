@@ -25,10 +25,13 @@ impl Input {
     pub const RIGHT: u16 = 1 << 1;
     pub const JUMP: u16 = 1 << 2;
     pub const DOWN: u16 = 1 << 3;
-    pub const FIRE: u16 = 1 << 4;
-    pub const BLADE: u16 = 1 << 5;
+    /// With what is in hand.
+    pub const ATTACK: u16 = 1 << 4;
+    /// Scatter shot with the gun. Kept for the parry with the sword, which
+    /// needs to know how long it is held.
+    pub const SECOND: u16 = 1 << 5;
     pub const KICK: u16 = 1 << 6;
-    pub const NEXT_GUN: u16 = 1 << 7;
+    pub const SWAP: u16 = 1 << 7;
     pub const NEXT_OUTFIT: u16 = 1 << 8;
     pub const TORCH: u16 = 1 << 9;
 }
@@ -69,6 +72,7 @@ pub struct Movement {
 pub struct Swing {
     pub action: Action,
     pub age: u8,
+    /// From the shoulder, see `Character::aim`.
     pub aim: (i16, i16),
     /// Bit i marks character i already struck in this action.
     pub hits: u8,
@@ -96,6 +100,10 @@ pub struct Character {
     pub hand: Hand,
     /// Ticks left of changing hands. No attack starts before it is 0.
     pub swap_ticks: u8,
+    /// The bit of a press that came too early, or 0. It acts as soon as it can.
+    pub early: u16,
+    /// Ticks until that press is forgotten.
+    pub early_ticks: u8,
     /// Switched on. The light it gives is worked out in `light`.
     pub torch: bool,
     pub movement: Movement,
@@ -120,6 +128,8 @@ impl Character {
             loadout,
             hand: Hand::default(),
             swap_ticks: 0,
+            early: 0,
+            early_ticks: 0,
             torch: false,
             movement: Movement::default(),
             swing: Swing::default(),
@@ -137,6 +147,39 @@ impl Character {
             self.position.0 + WIDTH * CELL / 2,
             self.position.1 + self.height() * CELL / 2,
         )
+    }
+    /// Where gun and sword are held: on the middle line of the body, in the
+    /// middle of the third row of cells.
+    pub fn shoulder(&self) -> Vector {
+        (
+            (self.position.0.div_euclid(CELL) + WIDTH / 2) * CELL,
+            (self.position.1.div_euclid(CELL) + 2) * CELL + CELL / 2,
+        )
+    }
+    /// Rows of cells from the shoulder down to the centre, where `Input::aim`
+    /// starts.
+    pub fn shoulder_rows(&self) -> i32 {
+        self.centre().1.div_euclid(CELL) - self.shoulder().1.div_euclid(CELL)
+    }
+    /// Whole cells from the shoulder to the aimed cell. Level and ahead without
+    /// an aim or with one at the shoulder itself, so never (0, 0).
+    pub fn aim(&self) -> Vector {
+        let (x, y) = (i32::from(self.input.aim.0), i32::from(self.input.aim.1));
+        let way = (x, y + self.shoulder_rows());
+        if (x, y) == (0, 0) || way == (0, 0) {
+            (if self.facing_right { 1 } else { -1 }, 0)
+        } else {
+            way
+        }
+    }
+    /// Does a new or remembered press ask for this?
+    pub(crate) fn wants(&self, bit: u16) -> bool {
+        (self.pressed | self.early) & bit != 0
+    }
+    /// Forget the remembered press. Whatever starts also answers the other
+    /// presses of its tick.
+    pub(crate) fn acted(&mut self) {
+        (self.early, self.early_ticks) = (0, 0);
     }
 }
 

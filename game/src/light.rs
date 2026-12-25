@@ -214,7 +214,7 @@ impl State {
     ///         assert!(game.break_lamp(99));
     ///     }
     ///     let jump = if tick % 60 < 40 { Input::JUMP } else { 0 };
-    ///     game.step(Input { held: Input::FIRE | jump, aim: (30, -9) });
+    ///     game.step(Input { held: Input::ATTACK | jump, aim: (30, -9) });
     ///     most = most.max(game.lights().len());
     /// }
     /// assert_eq!(CALLS.load(Relaxed), 0);
@@ -1047,7 +1047,7 @@ mod tests {
         let mut game = Game::from_scene(room(vec![]));
         torch_on(&mut game);
         game.step(Input {
-            held: Input::FIRE | Input::JUMP,
+            held: Input::ATTACK | Input::JUMP,
             aim: (60, 0),
         });
         assert_eq!(game.lights().len(), 3, "torch, its spill and a flash");
@@ -1061,21 +1061,19 @@ mod tests {
     }
 
     #[test]
-    fn a_shot_flashes_for_six_ticks_also_at_a_wall_and_after_a_change_of_gun() {
-        for (gun, wall) in [(0, false), (0, true), (1, false), (1, true)] {
+    fn a_shot_flashes_for_six_ticks_also_at_a_wall_and_after_a_swap() {
+        for (shot, wall) in [Input::ATTACK, Input::SECOND]
+            .into_iter()
+            .flat_map(|shot| [(shot, false), (shot, true)])
+        {
             let mut scene = room(vec![]);
-            scene.characters[0].loadout.ranged = gun;
             if wall {
                 fill(&mut scene.world, [17, 120, 21, 170], Alloy);
             }
             let mut game = Game::from_scene(scene);
             let mut powers = vec![];
             for tick in 0..60 {
-                // The other gun has another interval.
-                let held = [Input::FIRE, Input::NEXT_GUN]
-                    .get(tick)
-                    .copied()
-                    .unwrap_or(0);
+                let held = [shot, Input::SWAP].get(tick).copied().unwrap_or(0);
                 game.step(Input { held, aim: (60, 0) });
                 powers.extend(game.lights().iter().map(|l| l.power / UNIT));
                 if tick == 0 && wall {
@@ -1083,7 +1081,7 @@ mod tests {
                     assert!(behind < front / 4, "{front} {behind}");
                 }
             }
-            assert_eq!(powers, [12, 10, 8, 6, 4, 2], "gun {gun}, wall {wall}");
+            assert_eq!(powers, [12, 10, 8, 6, 4, 2], "shot {shot}, wall {wall}");
         }
     }
 
@@ -1131,7 +1129,7 @@ mod tests {
             };
             // Torch, spill and jet, then torch, spill and flash.
             check(&game);
-            let held = Input::FIRE | if edge == "bottom" { Input::DOWN } else { 0 };
+            let held = Input::ATTACK | if edge == "bottom" { Input::DOWN } else { 0 };
             game.step(Input { held, aim });
             check(&game);
         }

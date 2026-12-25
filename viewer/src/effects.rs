@@ -647,7 +647,7 @@ mod tests {
     fn shots_jets_landings_and_dives_show() {
         let (mut game, mut effects) = (over(Alloy), Effects::default());
         let fire = Input {
-            held: Input::FIRE,
+            held: Input::ATTACK,
             aim: (0, 100),
         };
         let mut flames = 0;

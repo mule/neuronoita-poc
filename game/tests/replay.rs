@@ -70,7 +70,7 @@ fn sample_inputs() -> Vec<Input> {
         6,
     ));
     seq.push(Input {
-        held: Input::RIGHT | Input::JUMP | Input::NEXT_GUN,
+        held: Input::RIGHT | Input::JUMP | Input::SWAP,
         aim: (18, -8),
     });
     seq.extend(std::iter::repeat_n(
@@ -81,12 +81,12 @@ fn sample_inputs() -> Vec<Input> {
         5,
     ));
     seq.push(Input {
-        held: Input::LEFT | Input::FIRE | Input::NEXT_OUTFIT,
+        held: Input::LEFT | Input::ATTACK | Input::NEXT_OUTFIT,
         aim: (-12, 3),
     });
     seq.extend(std::iter::repeat_n(
         Input {
-            held: Input::BLADE | Input::KICK,
+            held: Input::SECOND | Input::KICK,
             aim: (-6, 0),
         },
         3,
@@ -141,7 +141,7 @@ fn chamber_recording_matches_epic_1_digest_at_tick_600() {
         runs: vec![(
             600,
             Input {
-                held: Input::LEFT | Input::FIRE,
+                held: Input::LEFT | Input::ATTACK,
                 aim: (9, -9),
             },
         )],

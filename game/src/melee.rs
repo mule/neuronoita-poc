@@ -1,18 +1,20 @@
 //! Blade slash and kick. Values come from the rows in `items`.
 //!
-//! A press starts an action on the tick it arrives, if the character is idle.
-//! That tick has age 0. Ages `windup..windup + active` strike and the action
+//! The attack button swings the blade if the sword is in hand. A kick works with
+//! either weapon. A press starts an action on the tick it arrives, if the
+//! character is idle and not changing hands. That tick has age 0. Ages `windup..windup + active` strike and the action
 //! ends after `windup + active + recovery` ticks, so the next press can start
-//! a new one on the tick after the last recovery tick. Presses during an action
-//! are ignored. With both buttons new on the same tick, the blade wins.
+//! a new one on the tick after the last recovery tick. `Character::early`
+//! remembers a press during an action for a short time. With both buttons new on
+//! the same tick, the blade wins.
 //!
 //! Both attacks work from the rounded-down box, 6 cells wide and 12 high, or 7
-//! while crouching. The blade measures from a cell corner, the centre of that
-//! box or half a cell above it while crouching, and uses cell centres, so a
-//! mirrored scene gives a mirrored result. An empty aim means straight
+//! while crouching. The blade measures from the shoulder, on the middle line in
+//! the middle of the third row, and uses cell centres, so a mirrored scene gives
+//! a mirrored result. It goes to the aimed cell. An empty aim means straight
 //! ahead. An aim with a horizontal part turns the character towards it.
 use crate::{
-    Action, CELL, Character, Flying, Input, Swing, Vector, WIDTH,
+    Action, CELL, Character, Flying, Hand, Input, Swing, Vector, WIDTH,
     debris::{cell, lift},
     health,
     items::{BLADES, Blade, KICK, Strike},
@@ -39,34 +41,37 @@ fn ahead(c: &Character) -> i16 {
     if c.facing_right { 1 } else { -1 }
 }
 
+/// Will `advance` find nothing running, or end it?
+pub(crate) fn over(c: &Character) -> bool {
+    strike(c).is_none_or(|s| {
+        u16::from(c.swing.age) + 1
+            >= u16::from(s.windup) + u16::from(s.active) + u16::from(s.recovery)
+    })
+}
+
 /// Age a running action, end it after its last tick, then start a new one on a
 /// press. A blade press with an unknown melee ID does nothing.
 fn advance(c: &mut Character) {
-    if c.swing.action != Action::Idle {
-        c.swing.age = c.swing.age.saturating_add(1);
-        let ended = strike(c).is_none_or(|s| {
-            u16::from(c.swing.age)
-                >= u16::from(s.windup) + u16::from(s.active) + u16::from(s.recovery)
-        });
-        if ended {
-            c.swing = Swing::default();
-        }
+    if over(c) {
+        c.swing = Swing::default();
+    } else {
+        c.swing.age += 1;
     }
-    if c.swing.action != Action::Idle {
+    if c.swing.action != Action::Idle || c.swap_ticks != 0 {
         return;
     }
-    let action =
-        if c.pressed & Input::BLADE != 0 && BLADES.get(usize::from(c.loadout.melee)).is_some() {
-            Action::Blade
-        } else if c.pressed & Input::KICK != 0 {
-            Action::Kick
-        } else {
-            return;
-        };
-    let mut aim = c.input.aim;
-    if aim == (0, 0) {
-        aim = (ahead(c), 0);
-    }
+    let blade = c.hand == Hand::Sword && BLADES.get(usize::from(c.loadout.melee)).is_some();
+    let action = if blade && c.wants(Input::ATTACK) {
+        Action::Blade
+    } else if c.wants(Input::KICK) {
+        Action::Kick
+    } else {
+        return;
+    };
+    c.acted();
+    let short = |v: i32| v.clamp(i16::MIN.into(), i16::MAX.into()) as i16;
+    let (x, y) = c.aim();
+    let mut aim = (short(x), short(y));
     if action == Action::Kick {
         // Only the side matters. Straight up or down kicks ahead.
         aim = (if aim.0 == 0 { ahead(c) } else { aim.0.signum() }, 0);
@@ -191,30 +196,27 @@ fn slash(
 ) {
     let c = characters[attacker];
     let mut swing = c.swing;
-    let (x, y) = corner(&c);
-    let (ox, oy) = (x + WIDTH / 2, y + c.height() / 2);
+    // The middle line lies between two columns, the shoulder within a row.
+    let origin = c.shoulder();
+    let (ox, oy) = (origin.0.div_euclid(CELL), origin.1.div_euclid(CELL));
     let a = (i64::from(swing.aim.0), i64::from(swing.aim.1));
     let s = &blade.strike;
     let reach = i32::from(blade.reach);
     let arc = blade.arc_degrees;
     let push = along(a, s.push);
     // Cell centres in half cells from the origin.
-    let half = |x: i32, y: i32| (i64::from(2 * (x - ox) + 1), i64::from(2 * (y - oy) + 1));
+    let half = |x: i32, y: i32| (i64::from(2 * (x - ox) + 1), i64::from(2 * (y - oy)));
     let inside = |x: i32, y: i32| in_arc(half(x, y), a, 2 * i64::from(reach), arc);
     strike_targets(characters, attacker, &mut swing, s.damage, push, inside);
 
     let owner = attacker as u8;
-    let origin = (
-        i64::from(ox) * i64::from(CELL),
-        i64::from(oy) * i64::from(CELL),
-    );
     // Turn every cell in the arc that this slash has not turned or thrown yet,
     // whoever owns it. A new flight, also in a reused slot, starts unmarked.
     let bit = handled_bit(attacker);
     for f in flying.iter_mut().flatten() {
         let d = (
-            i64::from(f.position.0) - origin.0,
-            i64::from(f.position.1) - origin.1,
+            i64::from(f.position.0 - origin.0),
+            i64::from(f.position.1 - origin.1),
         );
         if bit == 0
             || f.stopped
@@ -243,8 +245,8 @@ fn slash(
     let mut free = flying.iter().filter(|f| f.is_none()).count();
     let mut next = 0;
     for ring in 0..2 * i64::from(reach) {
-        for row in -reach..reach {
-            let dy = i64::from(2 * row + 1);
+        for row in 1 - reach..reach {
+            let dy = i64::from(2 * row);
             for column in 0..reach {
                 let dx = i64::from(2 * column + 1);
                 let r2 = dx * dx + dy * dy;
@@ -375,7 +377,7 @@ fn kick(
 ///
 /// ```standalone_crate
 /// use sim::{Cell, Material::*, World};
-/// use game::{Flying, Game, Input, MAX_FLYING, melee};
+/// use game::{Flying, Game, Hand, Input, MAX_FLYING, melee};
 /// use std::alloc::{GlobalAlloc, Layout, System};
 /// use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 ///
@@ -406,7 +408,10 @@ fn kick(
 ///         world.set(x, y, Cell::new(m));
 ///     }
 /// }
+/// game.step(Input { held: Input::SWAP, aim: (9, 0) });
+/// (0..8).for_each(|_| game.step(Input::default()));
 /// let mut characters = game.characters().to_vec();
+/// assert_eq!((characters[0].hand, characters[0].swap_ticks), (Hand::Sword, 0));
 /// let full = Flying {
 ///     owner: 1,
 ///     cell: Cell::new(Regolith),
@@ -425,7 +430,7 @@ fn kick(
 /// drop(std::hint::black_box(vec![0u8; 9]));
 /// assert_eq!(CALLS.swap(0, Relaxed), 2);
 /// for tick in 0..120 {
-///     let held = [Input::BLADE, Input::KICK, 0][tick % 3];
+///     let held = [Input::ATTACK, Input::KICK, 0][tick % 3];
 ///     characters[0].input = Input { held, aim: (9, 2) };
 ///     characters[0].pressed = held;
 ///     melee::step(&mut world, &mut characters, &mut flying);
@@ -514,11 +519,22 @@ mod tests {
     fn actor(x: i32, y: i32) -> Character {
         let mut c = Character::new((x * CELL + CELL / 2, y * CELL), Loadout::default());
         c.movement.grounded = true;
+        c.hand = Hand::Sword;
         c
     }
-    fn press(c: &mut Character, held: u16, aim: (i16, i16)) {
+    /// The aim counts from the shoulder.
+    fn press(c: &mut Character, held: u16, mut aim: (i16, i16)) {
+        if aim != (0, 0) {
+            aim.1 = aim.1.saturating_sub(c.shoulder_rows() as i16);
+        }
         c.input = Input { held, aim };
         c.pressed = held;
+    }
+    /// The arena with the sword in the player's hand.
+    fn armed() -> Game {
+        let mut game = Game::arena(42);
+        game.characters[0].hand = Hand::Sword;
+        game
     }
     fn release(c: &mut Character) {
         c.input.held = 0;
@@ -546,7 +562,7 @@ mod tests {
     #[test]
     fn phases_follow_the_rows_and_presses_need_an_idle_character() {
         for (held, s, damage) in [
-            (Input::BLADE, &BLADES[0].strike, BLADE_HIT),
+            (Input::ATTACK, &BLADES[0].strike, BLADE_HIT),
             (Input::KICK, &KICK.strike, KICK_HIT),
         ] {
             let mut w = world(80, 60);
@@ -582,11 +598,12 @@ mod tests {
     fn blade_reaches_fourteen_cells_in_eight_directions_and_never_behind() {
         for (ax, ay) in EIGHT {
             let mut w = world(90, 90);
-            // Box corners so that the box centre lies `n` cells along the aim.
-            let at = |n: i32| actor(45 + i32::from(ax) * n - 3, 45 + i32::from(ay) * n - 6);
+            // Box corners so that the box centre lies `n` cells along the aim
+            // from the shoulder, which is in row 41.
+            let at = |n: i32| actor(45 + i32::from(ax) * n - 3, 41 + i32::from(ay) * n - 6);
             let mut cs = [actor(42, 39), at(10), at(22), at(-10)];
             let aim = (ax * 7, ay * 7);
-            swing(&mut w, &mut cs, &mut pool(4), Input::BLADE, aim, 18);
+            swing(&mut w, &mut cs, &mut pool(4), Input::ATTACK, aim, 18);
             let damage: Vec<_> = cs.iter().map(|c| c.pending_damage).collect();
             assert_eq!(damage, [0, BLADE_HIT, 0, 0], "aim {aim:?}");
         }
@@ -594,31 +611,31 @@ mod tests {
 
     #[test]
     fn reach_and_arc_edges_use_cell_centres() {
-        // Origin (23, 36). Offsets of cell centres in half cells are odd.
-        let inside = [(13, 0), (0, 0), (2, -4), (2, 3), (9, -10)];
-        let outside = [(14, 0), (1, -4), (1, 3), (10, -10), (-1, 0)];
+        // From the left edge of column 23 in the middle of row 32.
+        let inside = [(13, 0), (0, 0), (2, -4), (2, 4), (9, -10)];
+        let outside = [(14, 0), (1, -3), (1, 3), (10, -10), (-1, 0)];
         for (ax, mirror) in [(1i16, 1), (-1, -1)] {
             let mut w = world(60, 60);
             for (dx, dy) in inside.iter().chain(&outside) {
                 let x = if mirror > 0 { 23 + dx } else { 22 - dx };
-                fill(&mut w, x, 36 + dy, 1, 1, Regolith);
+                fill(&mut w, x, 32 + dy, 1, 1, Regolith);
             }
             let mut cs = [actor(20, 30)];
             swing(
                 &mut w,
                 &mut cs,
                 &mut pool(64),
-                Input::BLADE,
+                Input::ATTACK,
                 (ax * 3, 0),
                 18,
             );
             for (dx, dy) in inside {
                 let x = if mirror > 0 { 23 + dx } else { 22 - dx };
-                assert_eq!(material(&w, x, 36 + dy), Empty, "{dx},{dy} aim {ax}");
+                assert_eq!(material(&w, x, 32 + dy), Empty, "{dx},{dy} aim {ax}");
             }
             for (dx, dy) in outside {
                 let x = if mirror > 0 { 23 + dx } else { 22 - dx };
-                assert_eq!(material(&w, x, 36 + dy), Regolith, "{dx},{dy} aim {ax}");
+                assert_eq!(material(&w, x, 32 + dy), Regolith, "{dx},{dy} aim {ax}");
             }
         }
         // 120° about the aim, inclusive. 180° is a half plane, 360° everything.
@@ -640,9 +657,9 @@ mod tests {
     #[test]
     fn one_hit_per_target_with_damage_armour_and_push() {
         for (held, aim, push) in [
-            (Input::BLADE, (4_i16, -4_i16), (271, -271)),
-            (Input::BLADE, (-4, -4), (-271, -271)),
-            (Input::BLADE, (3, 0), (384, 0)),
+            (Input::ATTACK, (4_i16, -4_i16), (271, -271)),
+            (Input::ATTACK, (-4, -4), (-271, -271)),
+            (Input::ATTACK, (3, 0), (384, 0)),
             (Input::KICK, (9, -9), (1024, 0)),
             (Input::KICK, (-1, 5), (-1024, 0)),
         ] {
@@ -656,7 +673,7 @@ mod tests {
             cs[2].loadout.armour = PLATE;
             cs[0].velocity = (5, -3);
             swing(&mut w, &mut cs, &mut pool(8), held, aim, 30);
-            let damage = if held == Input::BLADE {
+            let damage = if held == Input::ATTACK {
                 BLADE_HIT
             } else {
                 KICK_HIT
@@ -677,7 +694,7 @@ mod tests {
         let mut cs = [actor(30, 30); 11];
         cs[0] = actor(20, 30);
         cs[3].health = 0;
-        swing(&mut w, &mut cs, &mut pool(8), Input::BLADE, (1, 0), 18);
+        swing(&mut w, &mut cs, &mut pool(8), Input::ATTACK, (1, 0), 18);
         let hit: Vec<_> = cs.iter().map(|c| c.pending_damage == BLADE_HIT).collect();
         let mut expected = [true; 11];
         for i in [0, 3, 8, 9, 10] {
@@ -703,8 +720,7 @@ mod tests {
 
     #[test]
     fn blade_cuts_a_thin_line_of_metal_within_the_limit() {
-        // Origin (23, 36), so a level aim runs along the edge between rows 35
-        // and 36 and takes both.
+        // From the middle of row 32, so a level aim takes that row alone.
         let mut w = world(80, 60);
         fill(&mut w, 30, 20, 1, 30, Alloy);
         let mut f = pool(64);
@@ -713,53 +729,66 @@ mod tests {
             &mut w,
             &mut [actor(20, 30)],
             &mut f,
-            Input::BLADE,
+            Input::ATTACK,
             (5, 0),
             18,
         );
-        assert_eq!(count(&w, Alloy), 28);
-        assert_eq!((material(&w, 30, 35), material(&w, 30, 36)), (Empty, Empty));
+        assert_eq!(count(&w, Alloy), 29);
+        assert_eq!(material(&w, 30, 32), Empty);
         let thrown: Vec<_> = f
             .iter()
             .flatten()
             .map(|f| (f.cell.material, f.velocity))
             .collect();
-        assert_eq!(thrown, [(Regolith, (384, 0)); 2]);
+        assert_eq!(thrown, [(Regolith, (384, 0))]);
         let after = totals(&w, &f);
         assert_eq!(
             after[Alloy as usize] + after[Regolith as usize],
             before[Alloy as usize]
         );
 
-        // A thick wall loses the nearest 12 cells along the line, 6 columns deep.
+        // A thick wall loses one row as far as the blade reaches.
         let mut w = world(80, 60);
         fill(&mut w, 28, 20, 16, 30, Alloy);
         let mut cs = [actor(20, 30)];
-        swing(&mut w, &mut cs, &mut pool(64), Input::BLADE, (5, 0), 18);
+        swing(&mut w, &mut cs, &mut pool(64), Input::ATTACK, (5, 0), 18);
         for x in 28..44 {
             for y in 20..50 {
-                let cut = (28..34).contains(&x) && (35..37).contains(&y);
+                let cut = (28..37).contains(&x) && y == 32;
                 assert_eq!(material(&w, x, y) == Empty, cut, "{x},{y}");
             }
         }
 
-        // Diagonally, one cell per step. Straight up, the two middle columns.
+        // Straight up the line runs between the two middle columns and takes
+        // both, up to the limit of 12 cells.
+        let mut w = world(80, 60);
+        fill(&mut w, 10, 10, 30, 19, Alloy);
+        let mut cs = [actor(20, 30)];
+        swing(&mut w, &mut cs, &mut pool(64), Input::ATTACK, (0, -5), 18);
+        for x in 10..40 {
+            for y in 10..29 {
+                let cut = (22..24).contains(&x) && (23..29).contains(&y);
+                assert_eq!(material(&w, x, y) == Empty, cut, "{x},{y}");
+            }
+        }
+
+        // Diagonally from the middle of a row it takes two cells per column.
         for (aim, cells) in [
             (
                 (3, 3),
-                vec![(28, 41), (29, 42), (30, 43), (31, 44), (32, 45)],
+                (28..33).flat_map(|x| [(x, x + 9), (x, x + 10)]).collect(),
             ),
             ((0, -2), vec![(22, 25), (23, 25)]),
         ] {
             let mut w = world(80, 60);
             fill(&mut w, 0, 25, 80, 1, Alloy);
-            fill(&mut w, 28, 41, 20, 19, Alloy);
+            fill(&mut w, 28, 37, 20, 23, Alloy);
             let alloy = count(&w, Alloy);
             swing(
                 &mut w,
                 &mut [actor(20, 30)],
                 &mut pool(64),
-                Input::BLADE,
+                Input::ATTACK,
                 aim,
                 18,
             );
@@ -778,14 +807,13 @@ mod tests {
             fill(&mut w, 37, 34, 6, 12, Empty);
             let mut f = pool(MAX_FLYING);
             let mut cs = [actor(37, 34)];
-            swing(&mut w, &mut cs, &mut f, Input::BLADE, aim, 18);
+            swing(&mut w, &mut cs, &mut f, Input::ATTACK, aim, 18);
             assert_eq!(f.iter().flatten().count(), 60, "{aim:?}");
-            // Rings of whole half cells from the origin (40, 40), as in `slash`.
-            let far =
-                |x: i32, y: i32| ((2 * (x - 40) + 1).pow(2) + (2 * (y - 40) + 1).pow(2)).isqrt();
+            // Rings of whole half cells from the shoulder, as in `slash`.
+            let far = |x: i32, y: i32| ((2 * (x - 40) + 1).pow(2) + (2 * (y - 36)).pow(2)).isqrt();
             let a = (i64::from(aim.0), i64::from(aim.1));
             let inside = |x: i32, y: i32| {
-                let d = (2 * (x - 40) + 1, 2 * (y - 40) + 1);
+                let d = (2 * (x - 40) + 1, 2 * (y - 36));
                 in_arc((i64::from(d.0), i64::from(d.1)), a, 28, 120)
             };
             let taken = f.iter().flatten().map(|f| {
@@ -835,12 +863,12 @@ mod tests {
         let mut w = world(80, 60);
         let mut f = pool(8);
         let mut cs = [actor(20, 30)];
-        press(&mut cs[0], Input::BLADE, (1, 0));
+        press(&mut cs[0], Input::ATTACK, (1, 0));
         for age in 0..18 {
             if age == 3 {
-                fill(&mut w, 27, 36, 1, 1, Acid);
+                fill(&mut w, 27, 32, 1, 1, Acid);
                 f[3] = None;
-                assert!(debris::lift(&mut w, &mut f, 1, (27, 36), (-384, 0), false));
+                assert!(debris::lift(&mut w, &mut f, 1, (27, 32), (-384, 0), false));
             }
             full_tick(&mut w, &mut cs, &mut f);
             if (3..9).contains(&age) {
@@ -852,11 +880,11 @@ mod tests {
         }
 
         // Review case: the blade's own spray in the arena keeps its gravity.
-        let mut game = Game::arena(42);
+        let mut game = armed();
         game.world_mut().set(29, 145, Cell::new(Coolant)).unwrap();
         game.step(Input {
-            held: Input::BLADE,
-            aim: (1, 0),
+            held: Input::ATTACK,
+            aim: (1, -4),
         });
         let mut seen = 0;
         for tick in 1..30 {
@@ -877,20 +905,20 @@ mod tests {
         let mut w = world(80, 60);
         let mut f = pool(4);
         let mut cs = [actor(20, 30)];
-        press(&mut cs[0], Input::BLADE, (1, -1));
+        press(&mut cs[0], Input::ATTACK, (1, -1));
         let mut turned = 0;
         for age in 0..18 {
             // A foreign cell flies in from outside the arc at age 5, and at
             // age 7 a new foreign cell is born in the slot of the first one.
             if age == 5 {
-                fill(&mut w, 40, 34, 1, 1, Regolith);
-                assert!(debris::lift(&mut w, &mut f, 1, (40, 34), (-1000, 0), false));
+                fill(&mut w, 40, 30, 1, 1, Regolith);
+                assert!(debris::lift(&mut w, &mut f, 1, (40, 30), (-1000, 0), false));
             }
             if age == 7 {
                 assert!(f[0].is_some());
                 f[0] = None;
-                fill(&mut w, 26, 33, 1, 1, Coolant);
-                assert!(debris::lift(&mut w, &mut f, 1, (26, 33), (0, 300), false));
+                fill(&mut w, 26, 29, 1, 1, Coolant);
+                assert!(debris::lift(&mut w, &mut f, 1, (26, 29), (0, 300), false));
             }
             let before: Vec<_> = f.iter().map(|f| f.map(|f| (f.owner, f.velocity))).collect();
             step(&mut w, &mut cs, &mut f);
@@ -913,7 +941,7 @@ mod tests {
     #[test]
     fn targets_entering_late_are_hit_until_the_last_active_tick() {
         for (held, s, damage) in [
-            (Input::BLADE, &BLADES[0].strike, BLADE_HIT),
+            (Input::ATTACK, &BLADES[0].strike, BLADE_HIT),
             (Input::KICK, &KICK.strike, KICK_HIT),
         ] {
             let last = s.windup + s.active - 1;
@@ -960,7 +988,7 @@ mod tests {
 
     #[test]
     fn dead_attackers_do_nothing() {
-        for held in [Input::BLADE, Input::KICK] {
+        for held in [Input::ATTACK, Input::KICK] {
             let mut w = world(80, 60);
             fill(&mut w, 26, 30, 10, 12, Regolith);
             let grid = w.cells().to_vec();
@@ -984,10 +1012,10 @@ mod tests {
 
     #[test]
     fn turned_cells_follow_the_aim_up_and_down() {
-        // Origin (23, 36). |(-700, 90)| = 705 and 705 / √2 = 498.
+        // |(-700, 90)| = 705 and 705 / √2 = 498.
         for (aim, at, expected) in [
-            ((0, -3), (23, 28), (0, -705)),
-            ((2, 2), (30, 43), (498, 498)),
+            ((0, -3), (23, 24), (0, -705)),
+            ((2, 2), (30, 39), (498, 498)),
         ] {
             let mut f = [Some(Flying {
                 owner: 1,
@@ -1002,7 +1030,7 @@ mod tests {
                 &mut world(80, 60),
                 &mut [actor(20, 30)],
                 &mut f,
-                Input::BLADE,
+                Input::ATTACK,
                 aim,
                 4,
             );
@@ -1017,16 +1045,23 @@ mod tests {
             Some(Flying {
                 owner: 0,
                 cell: Cell::new(Regolith),
-                position: (x * CELL + 40, 35 * CELL + 200),
+                position: (x * CELL + 40, 31 * CELL + 200),
                 velocity,
-                landing: (x as u32, 35),
+                landing: (x as u32, 31),
                 stopped: false,
                 handled: 0,
             })
         };
         let mut f = [own(30, (-500, 0)), own(32, (300, -50)), own(34, (0, 400))];
         let mut cs = [actor(20, 30)];
-        swing(&mut world(80, 60), &mut cs, &mut f, Input::BLADE, (1, 0), 4);
+        swing(
+            &mut world(80, 60),
+            &mut cs,
+            &mut f,
+            Input::ATTACK,
+            (1, 0),
+            4,
+        );
         let v: Vec<_> = f
             .iter()
             .flatten()
@@ -1035,29 +1070,32 @@ mod tests {
         assert_eq!(v, [((500, 0), 1), ((384, 0), 1), ((400, 0), 1)]);
 
         // Review case: the player's own fresh jet grain is batted down-right.
-        let mut game = Game::arena(42);
+        let mut game = armed();
         game.world_mut().set(27, 153, Cell::new(Regolith)).unwrap();
         let mut grain = None;
-        for (tick, held) in [Input::BLADE | Input::JUMP, 0, Input::JUMP, 0]
+        for (tick, held) in [Input::ATTACK | Input::JUMP, 0, Input::JUMP, 0]
             .into_iter()
             .enumerate()
         {
-            game.step(Input { held, aim: (3, 1) });
+            game.step(Input { held, aim: (3, 0) });
             if tick == 2 {
                 grain = game.flying().iter().position(|f| {
                     f.is_some_and(|f| f.position == (7263, 39045) && f.velocity == (223, -251))
                 });
+                // The feet are just out of reach from the shoulder.
+                let grain = grain.expect("jet grain at tick 3");
+                game.flying[grain].as_mut().unwrap().position.1 -= CELL;
             }
         }
-        let grain = game.flying()[grain.expect("jet grain at tick 3")].unwrap();
-        assert_eq!((grain.owner, grain.velocity), (0, (364, 137)));
+        let grain = game.flying()[grain.unwrap()].unwrap();
+        assert_eq!((grain.owner, grain.velocity), (0, (230, 323)));
 
         // Review case: a pistol fragment born in the arc mid-swing, as #44
         // throws it, is turned on the next tick.
-        let mut game = Game::arena(42);
+        let mut game = armed();
         game.step(Input {
-            held: Input::BLADE,
-            aim: (1, 0),
+            held: Input::ATTACK,
+            aim: (1, -4),
         });
         game.step(Input::default());
         game.step(Input::default());
@@ -1081,21 +1119,21 @@ mod tests {
         let mut f = [Some(Flying {
             owner: 1,
             cell: Cell::new(Acid),
-            position: (30 * CELL + 40, 35 * CELL + 200),
+            position: (30 * CELL + 40, 31 * CELL + 200),
             velocity: (-700, 90),
-            landing: (30, 35),
+            landing: (30, 31),
             stopped: false,
             handled: 0,
         })];
         let mut cs = [actor(20, 30)];
-        press(&mut cs[0], Input::BLADE, (1, 0));
+        press(&mut cs[0], Input::ATTACK, (1, 0));
         for t in 0..40 {
             if [6, 20].contains(&t) {
                 // Knocked back by something else: only a new slash answers.
                 f[0].as_mut().unwrap().velocity = (-50, 300);
             }
             if t == 18 {
-                press(&mut cs[0], Input::BLADE, (1, 0));
+                press(&mut cs[0], Input::ATTACK, (1, 0));
             }
             if t == 18 || t == 19 {
                 let expected = if t == 18 { 1 } else { 0 };
@@ -1116,7 +1154,7 @@ mod tests {
         let mut cs = [actor(60, 30); 11];
         cs[10] = actor(20, 30);
         f[0].as_mut().unwrap().velocity = (-50, 300);
-        press(&mut cs[10], Input::BLADE, (1, 0));
+        press(&mut cs[10], Input::ATTACK, (1, 0));
         for _ in 0..18 {
             step(&mut w, &mut cs, &mut f);
             release(&mut cs[10]);
@@ -1130,12 +1168,12 @@ mod tests {
         let mut w = world(80, 60);
         let mut f = pool(4);
         let mut cs = [actor(20, 30), actor(35, 30)];
-        press(&mut cs[0], Input::BLADE, (1, 0));
-        press(&mut cs[1], Input::BLADE, (-1, 0));
+        press(&mut cs[0], Input::ATTACK, (1, 0));
+        press(&mut cs[1], Input::ATTACK, (-1, 0));
         for age in 0..18 {
             if age == 3 {
-                fill(&mut w, 31, 36, 1, 1, Acid);
-                assert!(debris::lift(&mut w, &mut f, 2, (31, 36), (0, 0), false));
+                fill(&mut w, 31, 32, 1, 1, Acid);
+                assert!(debris::lift(&mut w, &mut f, 2, (31, 32), (0, 0), false));
             }
             step(&mut w, &mut cs, &mut f);
             release(&mut cs[0]);
@@ -1168,15 +1206,15 @@ mod tests {
             })
         };
         let mut f = [
-            cell(30, 33, (-700, 90), false),
-            cell(27, 38, (0, 10), false),
-            cell(30, 34, (-700, 90), true),
-            cell(10, 33, (900, 0), false),
-            cell(40, 36, (-700, 90), false),
+            cell(30, 29, (-700, 90), false),
+            cell(27, 34, (0, 10), false),
+            cell(30, 30, (-700, 90), true),
+            cell(10, 29, (900, 0), false),
+            cell(40, 32, (-700, 90), false),
         ];
         let before = format!("{:?}", &f[2..]);
         let mut cs = [actor(20, 30), actor(40, 30)];
-        swing(&mut w, &mut cs, &mut f, Input::BLADE, (6, 0), 4);
+        swing(&mut w, &mut cs, &mut f, Input::ATTACK, (6, 0), 4);
         // |(-700, 90)| = 705. A slow cell leaves at the blade's own speed.
         let turned: Vec<_> = f[..2]
             .iter()
@@ -1322,7 +1360,7 @@ mod tests {
         };
         let mut f = vec![Some(parked); MAX_FLYING];
         let mut cs = [actor(20, 30), actor(28, 30)];
-        swing(&mut w, &mut cs, &mut f, Input::BLADE, (1, 0), 18);
+        swing(&mut w, &mut cs, &mut f, Input::ATTACK, (1, 0), 18);
         swing(&mut w, &mut cs, &mut f, Input::KICK, (1, 0), 16);
         assert_eq!(w.cells(), grid);
         assert_eq!(cs[1].pending_damage, BLADE_HIT + KICK_HIT);
@@ -1332,7 +1370,7 @@ mod tests {
         // that becomes unknown mid-swing ends it.
         let mut cs = [actor(20, 30), actor(28, 30)];
         cs[0].loadout.melee = 200;
-        swing(&mut w, &mut cs, &mut pool(4), Input::BLADE, (1, 0), 5);
+        swing(&mut w, &mut cs, &mut pool(4), Input::ATTACK, (1, 0), 5);
         assert_eq!(
             (cs[0].swing.action, cs[1].pending_damage),
             (Action::Idle, 0)
@@ -1341,7 +1379,7 @@ mod tests {
             &mut w,
             &mut cs,
             &mut pool(4),
-            Input::BLADE | Input::KICK,
+            Input::ATTACK | Input::KICK,
             (1, 0),
             5,
         );
@@ -1350,7 +1388,7 @@ mod tests {
             (Action::Kick, KICK_HIT)
         );
         let mut cs = [actor(20, 30), actor(28, 30)];
-        swing(&mut w, &mut cs, &mut pool(4), Input::BLADE, (1, 0), 1);
+        swing(&mut w, &mut cs, &mut pool(4), Input::ATTACK, (1, 0), 1);
         cs[0].loadout.melee = 7;
         step(&mut w, &mut cs, &mut pool(4));
         assert_eq!(cs[0].swing.action, Action::Idle);
@@ -1362,7 +1400,7 @@ mod tests {
                 (i16::MAX, i16::MIN),
                 (0, i16::MAX),
             ]) {
-                for held in [Input::BLADE, Input::KICK] {
+                for held in [Input::ATTACK, Input::KICK] {
                     let mut w = world(40, 40);
                     fill(&mut w, 0, 0, 40, 40, Regolith);
                     fill(&mut w, 0, 0, 40, 1, Alloy);
@@ -1409,7 +1447,7 @@ mod tests {
             let start = totals(&w, &f);
             let mut cut = 0;
             for t in 0..400 {
-                let held = [Input::BLADE, Input::KICK][(t / 20) % 2];
+                let held = [Input::ATTACK, Input::KICK][(t / 20) % 2];
                 let aim = EIGHT[t / 40 % 8];
                 press(
                     &mut cs[0],
@@ -1495,6 +1533,7 @@ mod tests {
                     ),
                     Loadout::default(),
                 );
+                c.hand = Hand::Sword;
                 c.facing_right = roll(2) == 0;
                 c.movement.grounded = roll(2) == 0;
                 c.velocity = (roll(400) - 200, roll(400) - 200);
@@ -1524,7 +1563,7 @@ mod tests {
             let presses: Vec<(u32, u16, (i16, i16))> = (0..4)
                 .map(|_| {
                     let held =
-                        [Input::BLADE, Input::KICK, Input::BLADE | Input::KICK][roll(3) as usize];
+                        [Input::ATTACK, Input::KICK, Input::ATTACK | Input::KICK][roll(3) as usize];
                     let aim = match roll(3) {
                         0 => (0, 0),
                         1 => EIGHT[roll(8) as usize],
@@ -1580,7 +1619,7 @@ mod tests {
                     let target = actor(30 + i32::from(side) * 10, 10);
                     let target = if low { crouched(target) } else { target };
                     let mut cs = [actor(30, 10), target];
-                    swing(&mut w, &mut cs, &mut pool(8), Input::BLADE, aim, 18);
+                    swing(&mut w, &mut cs, &mut pool(8), Input::ATTACK, aim, 18);
                     let hit = if low && ducks { 0 } else { BLADE_HIT };
                     assert_eq!(cs[1].pending_damage, hit, "{aim:?} low {low}");
                 }
@@ -1590,14 +1629,14 @@ mod tests {
 
     #[test]
     fn a_low_swing_starts_lower() {
-        // Reach straight up from the cell corner in the middle: 14 rows.
-        for (low, middle) in [(false, 26), (true, 28)] {
-            for (row, reached) in [(middle - 14, true), (middle - 15, false)] {
+        // Straight up from the row of the shoulder: 13 more rows.
+        for (low, shoulder) in [(false, 22), (true, 27)] {
+            for (row, reached) in [(shoulder - 13, true), (shoulder - 14, false)] {
                 let mut w = world(60, 60);
                 fill(&mut w, 22, row, 1, 1, Regolith);
                 let c = actor(20, 20);
                 let mut cs = [if low { crouched(c) } else { c }];
-                swing(&mut w, &mut cs, &mut pool(8), Input::BLADE, (0, -1), 18);
+                swing(&mut w, &mut cs, &mut pool(8), Input::ATTACK, (0, -1), 18);
                 let moved = material(&w, 22, row) == Empty;
                 assert_eq!(moved, reached, "low {low} row {row}");
             }

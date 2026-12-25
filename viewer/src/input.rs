@@ -5,6 +5,11 @@ use crate::frame::Viewport;
 use game::{CELL, Character, Input};
 use sim::World;
 
+/// A key or button of the viewer: stay low, or stop that. It shares the way of
+/// the game's bits, so taps, focus and pausing treat it alike, and never
+/// reaches the game.
+pub const STAY_LOW: u16 = 1 << 15;
+
 #[derive(Default)]
 pub struct Controls {
     /// Bits down at the last frame.
@@ -13,20 +18,46 @@ pub struct Controls {
     pub pending: u16,
     /// Aim from a controller, or `None` to aim at the pointer.
     pub stick: Option<(i16, i16)>,
+    /// Crouching without a held key.
+    low: bool,
+    /// A controller pressed for it last, not a key.
+    pad_low: bool,
 }
 
 impl Controls {
     /// Call once per frame, even when no tick runs. Presses wait for the next
-    /// tick. Losing focus releases everything, and a key that still reads as
-    /// held afterwards needs a fresh press.
+    /// tick. Losing focus releases everything, also staying low, and a key that
+    /// still reads as held afterwards needs a fresh press.
     pub fn frame(&mut self, held: u16, pressed: u16, focused: bool) {
         if !focused {
             self.held = 0;
             self.pending = 0;
+            self.low = false;
             return;
         }
         self.held = held & (self.held | pressed);
         self.pending |= pressed;
+    }
+
+    /// Note who asked to stay low. Call with the new presses of a frame.
+    pub fn stay_low_from(&mut self, keys: u16, pads: u16) {
+        if (keys | pads) & STAY_LOW != 0 {
+            self.pad_low = pads & STAY_LOW != 0;
+        }
+    }
+
+    /// A controller is gone. If one asked to stay low, stop it, also when no
+    /// tick has seen the press yet.
+    pub fn stand(&mut self) {
+        if self.pad_low {
+            self.low = false;
+            self.pending &= !STAY_LOW;
+        }
+    }
+
+    /// Down is held for the player.
+    pub fn staying_low(&self) -> bool {
+        self.low
     }
 
     /// Input for one tick. `player` must be the state after the previous tick.
@@ -35,7 +66,10 @@ impl Controls {
     /// the next one.
     ///
     /// `aim` leads from the cell holding the player centre to the cell under
-    /// the pointer. Outside the image the same grid continues.
+    /// the pointer. Outside the image the same grid continues. A stick gives a
+    /// direction from the shoulder, so that level stays level.
+    ///
+    /// Staying low ends with a jump, in liquid and with death.
     pub fn tick(
         &mut self,
         viewport: Viewport,
@@ -44,10 +78,18 @@ impl Controls {
         player: &Character,
     ) -> Input {
         let again = self.pending & player.input.held;
-        let held = (self.held | self.pending) & !again;
+        let mut held = (self.held | self.pending) & !again & !STAY_LOW;
+        self.low ^= self.pending & STAY_LOW != 0;
+        self.low &= self.pending & !again & Input::JUMP == 0
+            && !player.movement.submerged
+            && player.health != 0;
+        if self.low {
+            held |= Input::DOWN;
+        }
         self.pending = again;
 
-        if let Some(aim) = self.stick {
+        if let Some((x, y)) = self.stick {
+            let aim = (x, y - player.shoulder_rows() as i16);
             return Input { held, aim };
         }
         // A minimised window has no image to point at.
@@ -86,6 +128,8 @@ pub enum PadButton {
     Right,
     Start,
     Back,
+    /// The left stick pressed in.
+    LeftStick,
 }
 
 impl PadButton {
@@ -95,12 +139,14 @@ impl PadButton {
             Self::Right => Input::RIGHT,
             Self::Down => Input::DOWN,
             Self::A | Self::LeftTrigger => Input::JUMP,
-            Self::RightTrigger => Input::FIRE,
-            Self::X | Self::RightBumper => Input::BLADE,
-            Self::B | Self::LeftBumper => Input::KICK,
-            Self::Y => Input::NEXT_GUN,
-            Self::Up => Input::NEXT_OUTFIT,
-            Self::Start | Self::Back => 0,
+            Self::RightTrigger | Self::X => Input::ATTACK,
+            Self::RightBumper => Input::SECOND,
+            Self::B => Input::KICK,
+            Self::Y => Input::SWAP,
+            Self::Up => Input::TORCH,
+            Self::LeftStick => STAY_LOW,
+            // The left bumper is kept for the dodge of Epic 5.
+            Self::LeftBumper | Self::Start | Self::Back => 0,
         }
     }
 }
@@ -124,12 +170,23 @@ pub enum PadEvent {
 /// How far the left stick must go to count as a key, and how far back it lets
 /// go. The gap stops a stick held near the edge from chattering.
 const RUN_ZONE: (f32, f32) = (0.4, 0.3);
-/// Further for sinking, so that running slightly downwards does not sink.
+/// Further for crouching and sinking, so that running slightly downwards does
+/// neither.
 const SINK_ZONE: (f32, f32) = (0.6, 0.5);
 /// The right stick is at rest within this radius.
 const AIM_ZONE: f32 = 0.35;
+/// The left stick aims up beyond this radius, if it is steep.
+const STEER_ZONE: f32 = 0.5;
 /// Length of a stick aim in cells. Only its direction matters.
 const AIM_LENGTH: f32 = 100.0;
+
+/// Where a stick points in screen coordinates and how far it is pushed.
+type Push = ((i16, i16), f32);
+
+fn direction(x: f32, y: f32) -> (i16, i16) {
+    let part = |v: f32| (v / x.hypot(y) * AIM_LENGTH).round() as i16;
+    (part(x), part(-y))
+}
 
 #[derive(Clone, Copy, Default)]
 struct Pad {
@@ -138,6 +195,8 @@ struct Pad {
     axes: [f32; 4],
     /// Left stick as key bits.
     moving: u16,
+    /// Has switched staying low.
+    stays: bool,
 }
 
 impl Pad {
@@ -148,7 +207,6 @@ impl Pad {
             B,
             X,
             Y,
-            LeftBumper,
             RightBumper,
             LeftTrigger,
             RightTrigger,
@@ -156,6 +214,7 @@ impl Pad {
             Down,
             Left,
             Right,
+            LeftStick,
         ]
         .into_iter()
         .filter(|&b| self.down & (1 << b as u16) != 0)
@@ -178,12 +237,19 @@ impl Pad {
         self.moving = moving;
     }
 
-    /// Direction of the right stick in screen coordinates and its deflection.
-    fn aim(&self) -> Option<((i16, i16), f32)> {
+    /// The right stick.
+    fn aim(&self) -> Option<Push> {
         let [_, _, x, y] = self.axes;
         let length = x.hypot(y);
-        let part = |v: f32| (v / length * AIM_LENGTH).round() as i16;
-        (length > AIM_ZONE).then(|| ((part(x), part(-y)), length))
+        (length > AIM_ZONE).then(|| (direction(x, y), length))
+    }
+
+    /// The left stick, only while it is pushed steeply up. Down crouches and
+    /// must not aim at the floor.
+    fn aim_up(&self) -> Option<Push> {
+        let [x, y, ..] = self.axes;
+        let length = x.hypot(y);
+        (length > STEER_ZONE && y > x.abs()).then(|| (direction(x, y), length))
     }
 }
 
@@ -194,7 +260,11 @@ pub struct PadFrame {
     pub pressed: u16,
     pub pause: bool,
     pub restart: bool,
+    /// The right stick, or else a left stick pushed steeply up.
     pub aim: Option<(i16, i16)>,
+    /// A controller that has switched staying low is gone. See
+    /// [`Controls::stand`].
+    pub stand: bool,
 }
 
 /// All plugged-in controllers acting as one, so any of them can play.
@@ -204,6 +274,7 @@ pub struct Pads {
     pressed: u16,
     pause: bool,
     restart: bool,
+    stand: bool,
 }
 
 impl Pads {
@@ -220,6 +291,7 @@ impl Pads {
             PadEvent::Button(button, true) => {
                 pad.down |= 1 << button as u16;
                 self.pressed |= button.bit();
+                pad.stays |= button == PadButton::LeftStick;
                 self.pause |= button == PadButton::Start;
                 self.restart |= button == PadButton::Back;
             }
@@ -230,20 +302,24 @@ impl Pads {
                 self.pressed |= pad.moving & !before;
             }
             PadEvent::Unplugged => {
-                self.pads.swap_remove(i);
+                self.stand |= self.pads.swap_remove(i).1.stays;
             }
         }
     }
 
     /// Take the presses since the last call. Held buttons and sticks remain.
     pub fn frame(&mut self) -> PadFrame {
-        let aims = self.pads.iter().filter_map(|p| p.1.aim());
+        let furthest = |stick: fn(&Pad) -> Option<Push>| {
+            let aims = self.pads.iter().filter_map(|p| stick(&p.1));
+            aims.max_by(|a, b| a.1.total_cmp(&b.1)).map(|a| a.0)
+        };
         PadFrame {
             held: self.pads.iter().fold(0, |bits, p| bits | p.1.held()),
             pressed: std::mem::take(&mut self.pressed),
             pause: std::mem::take(&mut self.pause),
             restart: std::mem::take(&mut self.restart),
-            aim: aims.max_by(|a, b| a.1.total_cmp(&b.1)).map(|a| a.0),
+            stand: std::mem::take(&mut self.stand),
+            aim: furthest(Pad::aim).or_else(|| furthest(Pad::aim_up)),
         }
     }
 }
@@ -303,7 +379,7 @@ mod tests {
     use super::*;
     use game::{CELL, Game, HEIGHT, WIDTH};
 
-    const FIRE: u16 = Input::FIRE;
+    const FIRE: u16 = Input::ATTACK;
     const RIGHT: u16 = Input::RIGHT;
 
     /// Runs ticks through the real game, which decides what a new press is.
@@ -471,12 +547,13 @@ mod tests {
             (A, Input::JUMP),
             (LeftTrigger, Input::JUMP),
             (RightTrigger, FIRE),
-            (RightBumper, Input::BLADE),
-            (X, Input::BLADE),
-            (LeftBumper, Input::KICK),
+            (X, FIRE),
+            (RightBumper, Input::SECOND),
+            (LeftBumper, 0),
             (B, Input::KICK),
-            (Y, Input::NEXT_GUN),
-            (Up, Input::NEXT_OUTFIT),
+            (Y, Input::SWAP),
+            (Up, Input::TORCH),
+            (LeftStick, STAY_LOW),
             (Left, Input::LEFT),
             (Right, RIGHT),
             (Down, Input::DOWN),
@@ -490,7 +567,7 @@ mod tests {
                 pressed: bit,
                 pause: button == Start,
                 restart: button == Back,
-                aim: None,
+                ..PadFrame::default()
             };
             assert_eq!(pads.frame(), expected);
             let held = PadFrame {
@@ -590,10 +667,10 @@ mod tests {
         pads.event(1, Unplugged);
         assert_eq!(tick(&mut pads), (0, None));
         pads.event(3, Button(X, true));
-        assert_eq!(tick(&mut pads), (Input::BLADE, None));
+        assert_eq!(tick(&mut pads), (FIRE, None));
         // An unplug event for a pad that never did anything.
         pads.event(9, Unplugged);
-        assert_eq!(tick(&mut pads), (Input::BLADE, None));
+        assert_eq!(tick(&mut pads), (FIRE, None));
     }
 
     #[test]
@@ -631,6 +708,175 @@ mod tests {
         rig.controls.frame(RIGHT, RIGHT, true);
         rig.controls.frame(RIGHT, RIGHT, false);
         assert_eq!(rig.tick(), (0, 0));
-        assert_eq!(rig.game.characters()[0].input.aim, (-100, 0));
+        // Level from the shoulder, four rows above the centre.
+        assert_eq!(rig.game.characters()[0].input.aim, (-100, -4));
+        assert_eq!(rig.game.characters()[0].aim(), (-100, 0));
+    }
+
+    const DOWN: u16 = Input::DOWN;
+    const JUMP: u16 = Input::JUMP;
+
+    #[test]
+    fn staying_low_holds_down_until_the_next_press_or_a_jump() {
+        let mut rig = Rig::new();
+        for _ in 0..5 {
+            rig.tick();
+        }
+        // One frame gives several ticks and several frames one tick.
+        rig.controls.frame(STAY_LOW, STAY_LOW, true);
+        assert_eq!(rig.tick(), (DOWN, DOWN));
+        assert_eq!(rig.tick(), (DOWN, 0));
+        rig.controls.frame(RIGHT, RIGHT, true);
+        rig.controls.frame(RIGHT, 0, true);
+        assert_eq!(rig.tick(), (RIGHT | DOWN, RIGHT));
+        assert!(rig.controls.staying_low());
+        assert!(rig.game.characters()[0].movement.low);
+        // A tap that is already up again.
+        rig.controls.frame(0, STAY_LOW, true);
+        assert_eq!(rig.tick(), (0, 0));
+        // Down held besides stays held.
+        rig.controls.frame(DOWN, DOWN | STAY_LOW, true);
+        rig.tick();
+        rig.controls.frame(DOWN, STAY_LOW, true);
+        assert_eq!(rig.tick(), (DOWN, 0));
+        assert!(!rig.controls.staying_low());
+
+        rig.controls.frame(0, STAY_LOW, true);
+        assert_eq!(rig.tick(), (DOWN, 0));
+        rig.controls.frame(JUMP, JUMP, true);
+        assert_eq!(rig.tick(), (JUMP, JUMP));
+        rig.controls.frame(0, 0, true);
+        assert_eq!(rig.tick(), (0, 0), "not again after the jump");
+        // Both at once: the jump wins.
+        rig.controls.frame(0, JUMP | STAY_LOW, true);
+        assert_eq!(rig.tick(), (JUMP, JUMP));
+        assert!(!rig.controls.staying_low());
+    }
+
+    #[test]
+    fn liquid_death_and_lost_focus_end_staying_low() {
+        let game = Game::arena(42);
+        let view = Viewport::fit(game.world(), 320.0, 180.0);
+        for end in ["liquid", "death", "focus", "stand"] {
+            let mut player = game.characters()[0];
+            let mut controls = Controls::default();
+            controls.frame(0, STAY_LOW, true);
+            let held = |controls: &mut Controls, player: &Character| {
+                let input = controls.tick(view, (0.0, 0.0), game.world(), player);
+                input.held
+            };
+            assert_eq!(held(&mut controls, &player), DOWN);
+            match end {
+                "liquid" => player.movement.submerged = true,
+                "death" => player.health = 0,
+                "focus" => controls.frame(0, 0, false),
+                _ => {
+                    controls.stay_low_from(0, STAY_LOW);
+                    controls.stand();
+                }
+            }
+            assert_eq!(held(&mut controls, &player), 0, "{end}");
+            // It does not come back, and a press there does nothing.
+            if ["liquid", "death"].contains(&end) {
+                controls.frame(0, STAY_LOW, true);
+                assert_eq!(held(&mut controls, &player), 0, "{end}");
+            }
+            assert_eq!(held(&mut controls, &game.characters()[0]), 0, "{end}");
+        }
+    }
+
+    #[test]
+    fn only_a_controller_that_stayed_low_ends_it_when_unplugged() {
+        for (button, stand) in [(LeftStick, true), (Y, false)] {
+            let mut pads = Pads::default();
+            pads.event(0, Button(button, true));
+            pads.event(0, Button(button, false));
+            assert!(!pads.frame().stand);
+            pads.event(0, Unplugged);
+            assert_eq!(pads.frame().stand, stand);
+            assert_eq!(pads.frame(), PadFrame::default());
+        }
+    }
+
+    /// Pressed and unplugged before any tick ran, as on a fast display.
+    #[test]
+    fn an_unplugged_controller_takes_a_waiting_stay_low_along() {
+        let game = Game::arena(42);
+        let view = Viewport::fit(game.world(), 320.0, 180.0);
+        let mut player = game.characters()[0];
+        let (mut pads, mut controls) = (Pads::default(), Controls::default());
+        let mut frame = |event| {
+            pads.event(0, event);
+            let pad = pads.frame();
+            controls.stay_low_from(0, pad.pressed);
+            controls.frame(pad.held, pad.pressed, true);
+            if pad.stand {
+                controls.stand();
+            }
+        };
+        frame(PadEvent::Button(PadButton::LeftStick, true));
+        frame(PadEvent::Unplugged);
+        for _ in 0..3 {
+            player.input = controls.tick(view, (0.0, 0.0), game.world(), &player);
+            assert_eq!(player.input.held, 0);
+        }
+    }
+
+    #[test]
+    fn the_left_stick_aims_up_but_never_down() {
+        let sticks = |x, y, right: (f32, f32)| {
+            after(&[
+                Axis(LeftX, x),
+                Axis(LeftY, y),
+                Axis(RightX, right.0),
+                Axis(RightY, right.1),
+            ])
+        };
+        let rest = (0.0, 0.0);
+        let f = sticks(0.0, 1.0, rest);
+        assert_eq!((f.held, f.aim), (0, Some((0, -100))));
+        assert_eq!(sticks(0.3, 0.9, rest).aim, Some((32, -95)));
+        assert_eq!(sticks(0.0, 0.4, rest).aim, None, "not far enough");
+        assert_eq!(sticks(0.8, 0.6, rest).aim, None, "not steep enough");
+        let f = sticks(0.0, -1.0, rest);
+        assert_eq!((f.held, f.aim), (DOWN, None));
+        let f = sticks(0.7, -0.7, rest);
+        assert_eq!((f.held, f.aim), (RIGHT | DOWN, None));
+        assert_eq!(sticks(0.9, -0.4, rest).held, RIGHT, "a run, not a crouch");
+        // The right stick goes first, also when it is pushed less.
+        assert_eq!(sticks(0.0, 1.0, (-0.5, 0.0)).aim, Some((-100, 0)));
+    }
+
+    #[test]
+    fn a_level_stick_shoots_level_from_both_poses() {
+        for low in [false, true] {
+            for side in [100, -100] {
+                let mut rig = Rig::new();
+                rig.controls.stick = Some((side, 0));
+                let down = if low { DOWN } else { 0 };
+                rig.controls.frame(down, down, true);
+                for _ in 0..10 {
+                    rig.tick();
+                }
+                rig.controls.frame(down | FIRE, FIRE, true);
+                rig.tick();
+                let bolt = rig.game.bolts()[0].unwrap();
+                assert_eq!(rig.game.characters()[0].movement.low, low);
+                assert_eq!(bolt.velocity.1, 0, "low {low}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_second_button_stays_held_and_never_swaps() {
+        let mut rig = Rig::new();
+        let second = Input::SECOND;
+        rig.controls.frame(second, second, true);
+        assert_eq!(rig.tick(), (second, second));
+        for _ in 0..40 {
+            rig.controls.frame(second, 0, true);
+            assert_eq!(rig.tick(), (second, 0));
+            assert_eq!(rig.game.characters()[0].hand, game::Hand::Gun);
+        }
     }
 }

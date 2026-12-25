@@ -114,9 +114,7 @@ impl Game {
             &mut self.guards,
         );
         for c in &mut self.characters {
-            if c.pressed & Input::NEXT_GUN != 0 {
-                c.loadout.ranged = ((c.loadout.ranged as usize + 1) % items::GUNS.len()) as u8;
-            }
+            hands(c);
             if c.pressed & Input::NEXT_OUTFIT != 0 {
                 c.loadout.outfit = ((c.loadout.outfit as usize + 1) % items::OUTFITS.len()) as u8;
                 c.energy = c
@@ -144,6 +142,48 @@ impl Game {
             health::step(&self.world, c);
         }
         self.light.step(&self.world, &self.characters, fired);
+    }
+}
+
+/// Remember a new press for an attack or a swap, then swap if nothing is in the
+/// way. The newest press replaces an older one. `melee` and `ranged` use up
+/// the others.
+fn hands(c: &mut Character) {
+    if c.health == 0 {
+        (c.early, c.early_ticks) = (0, 0);
+        return;
+    }
+    c.swap_ticks = c.swap_ticks.saturating_sub(1);
+    c.early_ticks = c.early_ticks.saturating_sub(1);
+    if c.early_ticks == 0 {
+        c.early = 0;
+    }
+    // Of several presses in one tick the last of these counts, as it does when
+    // nothing has to wait.
+    let order = match c.hand {
+        Hand::Gun => [Input::ATTACK, Input::SECOND, Input::KICK, Input::SWAP],
+        Hand::Sword => [Input::SECOND, Input::KICK, Input::ATTACK, Input::SWAP],
+    };
+    for bit in order {
+        let kept = match bit {
+            // A late parry would be no parry.
+            Input::SECOND => c.hand == Hand::Gun,
+            // Otherwise a turn of the wheel would swap back again.
+            Input::SWAP => c.swap_ticks == 0,
+            _ => true,
+        };
+        if kept && c.pressed & bit != 0 {
+            (c.early, c.early_ticks) = (bit, items::EARLY_TICKS);
+        }
+    }
+    // Also in the tick that ends a swing, or an attack would come first.
+    if c.early == Input::SWAP && c.swap_ticks == 0 && melee::over(c) {
+        c.acted();
+        c.hand = match c.hand {
+            Hand::Gun => Hand::Sword,
+            Hand::Sword => Hand::Gun,
+        };
+        c.swap_ticks = items::SWAP_TICKS;
     }
 }
 

@@ -7,7 +7,7 @@ mod gpu;
 
 use cli::{Options, Tape};
 use game::{
-    Character, Game, Input, items,
+    Character, Game, Hand, Input, items,
     record::{Recording, Scene},
 };
 use gpu::{Figures, Gpu, Look};
@@ -19,15 +19,15 @@ use sim::{Material, scene};
 use std::time::{Duration, Instant};
 use viewer::brush::paint;
 use viewer::frame::{Viewport, rgba};
-use viewer::input::{Aimer, Controls, PadAxis, PadButton, PadEvent, PadFrame, Pads};
+use viewer::input::{Aimer, Controls, PadAxis, PadButton, PadEvent, PadFrame, Pads, STAY_LOW};
 use viewer::session::{Control, Session};
-use viewer::sprite::{Effects, LOW_HEALTH, battery_empty, gun_colour};
+use viewer::sprite::{Effects, LOW_HEALTH, battery_empty, weapon_colour};
 
 fn main() {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
         println!(
-            "viewer [--seed N] [--scene arena|chamber|stress] [--record FILE | --replay FILE] [--frames N] [--plain]\nA/D run, Space/W jump or hold for jet, S sink, Q gun, T outfit.\nMouse aim, left button shoot, right button or E blade, F kick.\nController: left stick or D-pad run, right stick aim, A or LT jump and jet, RT shoot, RB or X blade, LB or B kick, Y gun, D-pad up outfit, Start pause, Back reset.\nP pause, . step, R reset, N next seed, Esc quit. B paint, 0-6 material, wheel radius, left drag.\n--plain draws flat colours instead of materials and light. The chamber and stress scenes always do."
+            "viewer [--seed N] [--scene arena|chamber|stress] [--record FILE | --replay FILE] [--frames N] [--plain]\nA/D run, Space/W jump or hold for jet, S crouch or sink, X stay low, C torch.\nMouse aim, left button attack, right button or E scatter shot, Q or wheel swap sword and gun, F kick. T outfit.\nController: left stick or D-pad run and crouch, right stick aim, A or LT jump and jet, RT or X attack, RB scatter shot, Y swap, B kick, D-pad up torch, press left stick to stay low, Start pause, Back reset.\nP pause, . step, R reset, N next seed, Esc quit. B paint, 0-6 material, wheel radius, left drag.\n--plain draws flat colours instead of materials and light. The chamber and stress scenes always do."
         );
         return;
     }
@@ -63,6 +63,8 @@ struct Focus {
     lost: bool,
     unknown: bool,
     taps: Vec<KeyCode>,
+    /// Wheel movement that is not yet a whole notch.
+    wheel: std::cell::Cell<f32>,
 }
 impl EventHandler for Focus {
     fn update(&mut self) {}
@@ -91,8 +93,13 @@ impl EventHandler for Focus {
             'n' => KeyCode::N,
             'e' => KeyCode::E,
             'f' => KeyCode::F,
+            'x' => KeyCode::X,
+            'c' => KeyCode::C,
             _ => return,
         });
+    }
+    fn mouse_wheel_event(&mut self, _: f32, y: f32) {
+        *self.wheel.get_mut() += y;
     }
     fn window_minimized_event(&mut self) {
         self.away = true;
@@ -106,6 +113,16 @@ impl Focus {
     fn active(&mut self) -> bool {
         !std::mem::take(&mut self.lost) && !self.away
     }
+
+    /// Has the wheel turned by a notch, either way? Several in one frame are one
+    /// turn. While it does not count, nothing adds up.
+    fn turned(&self, units: f32, counts: bool) -> bool {
+        let turned = self.wheel.get().abs() >= units;
+        if turned || !counts {
+            self.wheel.set(0.0);
+        }
+        turned && counts
+    }
 }
 
 fn keys(down: impl Fn(KeyCode) -> bool, mouse: impl Fn(MouseButton) -> bool) -> u16 {
@@ -117,20 +134,22 @@ fn keys(down: impl Fn(KeyCode) -> bool, mouse: impl Fn(MouseButton) -> bool) -> 
         (W, Input::JUMP),
         (Space, Input::JUMP),
         (S, Input::DOWN),
-        (E, Input::BLADE),
+        (E, Input::SECOND),
         (F, Input::KICK),
-        (Q, Input::NEXT_GUN),
+        (Q, Input::SWAP),
         (T, Input::NEXT_OUTFIT),
+        (C, Input::TORCH),
+        (X, STAY_LOW),
     ] {
         if down(key) {
             bits |= bit;
         }
     }
     if mouse(MouseButton::Left) {
-        bits |= Input::FIRE;
+        bits |= Input::ATTACK;
     }
     if mouse(MouseButton::Right) {
-        bits |= Input::BLADE;
+        bits |= Input::SECOND;
     }
     bits
 }
@@ -188,6 +207,7 @@ fn pad_event(event: gilrs::EventType) -> Option<PadEvent> {
             Button::DPadRight => PadButton::Right,
             Button::Start => PadButton::Start,
             Button::Select => PadButton::Back,
+            Button::LeftThumb => PadButton::LeftStick,
             _ => return None,
         })
     };
@@ -243,7 +263,7 @@ fn attack_route() -> Vec<Input> {
     recording.runs.into_iter().flat_map(run).collect()
 }
 
-const ATTACKS: u16 = Input::FIRE | Input::BLADE | Input::KICK;
+const ATTACKS: u16 = Input::ATTACK | Input::SECOND | Input::KICK;
 
 impl Play {
     fn mouse_attacks(&mut self, brush: &mut Brush, toggle: bool) -> bool {
@@ -286,6 +306,11 @@ impl Play {
             frame.pressed | frame.pad.pressed,
             frame.focused && !reset,
         );
+        self.controls
+            .stay_low_from(frame.pressed, frame.pad.pressed);
+        if frame.pad.stand {
+            self.controls.stand();
+        }
         if let (true, Some(player)) = (frame.focused, session.game().characters().first()) {
             self.controls.stick = self.aimer.aim(
                 &frame.pad,
@@ -559,7 +584,7 @@ impl EventHandler for Painter<'_> {
     }
 }
 
-/// Health, jet, gun and outfit, with warnings in red.
+/// Health, jet, weapon in hand and outfit, with warnings in red.
 fn equipment(p: &Character) -> Vec<(String, Color)> {
     let warn = |on, text: String, note| {
         if on {
@@ -569,8 +594,15 @@ fn equipment(p: &Character) -> Vec<(String, Color)> {
         }
     };
     let outfit = items::OUTFITS.get(usize::from(p.loadout.outfit));
-    let gun = items::GUNS.get(usize::from(p.loadout.ranged));
-    let [r, g, b] = gun_colour(p.loadout.ranged);
+    let weapon = match p.hand {
+        Hand::Gun => items::GUNS
+            .get(usize::from(p.loadout.ranged))
+            .map_or("Unknown gun", |g| g.name),
+        Hand::Sword => items::BLADES
+            .get(usize::from(p.loadout.melee))
+            .map_or("Unknown blade", |b| b.name),
+    };
+    let [r, g, b] = weapon_colour(p);
     let health = format!("   HP {}", p.health.div_ceil(60));
     let jet = format!(
         "   Jet {}/{}",
@@ -584,10 +616,7 @@ fn equipment(p: &Character) -> Vec<(String, Color)> {
             warn(p.health <= LOW_HEALTH, health, " LOW")
         },
         warn(p.health != 0 && battery_empty(p), jet, " EMPTY"),
-        (
-            format!("   {}", gun.map_or("Unknown gun", |g| g.name)),
-            Color::from_rgba(r, g, b, 255),
-        ),
+        (format!("   {weapon}"), Color::from_rgba(r, g, b, 255)),
         (
             format!("   {}", outfit.map_or("Unknown outfit", |o| o.name)),
             WHITE,
@@ -645,6 +674,12 @@ fn draw(session: &Session, layers: &[&Texture2D], view: Viewport, brush: &Brush,
         parts.extend(equipment(p));
     }
     let mut status = String::new();
+    if play.controls.staying_low() {
+        status += "   Low";
+    }
+    if session.game().characters().first().is_some_and(|p| p.torch) {
+        status += "   Torch";
+    }
     if play.painting {
         status += &format!(
             "   {}   Radius {}",
@@ -897,12 +932,17 @@ async fn run(options: Options, tape: Tape) {
         };
         let toggle = interactive && pressed(KeyCode::B);
         let mouse = interactive && play.mouse_attacks(&mut brush, toggle);
+        let swap = if focus.turned(units, mouse && focused) {
+            Input::SWAP
+        } else {
+            0
+        };
         let frame_input = Frame {
             view,
             pointer: mouse_position(),
             focused,
             held: keys(is_key_down, |b| mouse && is_mouse_button_down(b)),
-            pressed: keys(pressed, |b| mouse && is_mouse_button_pressed(b)),
+            pressed: keys(pressed, |b| mouse && is_mouse_button_pressed(b)) | swap,
             pad,
         };
         let discarded = play.update(&mut session, elapsed.as_secs_f64(), pressed, frame_input);
@@ -1280,7 +1320,7 @@ mod tests {
         let mut play = Play::default();
         for (key, held, pressed) in [
             (Some(KeyCode::P), 0, 0),
-            (None, 0, Input::NEXT_GUN),
+            (None, 0, Input::SWAP),
             (Some(KeyCode::Period), 0, 0),
             (None, Input::RIGHT, Input::RIGHT | Input::NEXT_OUTFIT),
             (Some(KeyCode::P), Input::RIGHT, 0),
@@ -1292,8 +1332,8 @@ mod tests {
         assert_eq!(s.world().tick(), 2);
         let p = s.game().characters()[0];
         assert_eq!(
-            (p.loadout.ranged, p.loadout.outfit, p.input.held),
-            (1, 0, Input::RIGHT)
+            (p.hand, p.loadout.outfit, p.input.held),
+            (Hand::Sword, 0, Input::RIGHT)
         );
     }
 
@@ -1342,7 +1382,7 @@ mod tests {
         let mut play = Play::default();
         let mut brush = Brush::default();
         let buttons = keys(|_| false, |_| true);
-        assert_eq!(buttons, Input::FIRE | Input::BLADE);
+        assert_eq!(buttons, Input::ATTACK | Input::SECOND);
         play.controls.frame(buttons, buttons, true);
         assert!(!play.mouse_attacks(&mut brush, true));
         assert!(!play.mouse_attacks(&mut brush, false));
@@ -1363,7 +1403,6 @@ mod tests {
         let attacks = [
             PadButton::RightTrigger,
             PadButton::RightBumper,
-            PadButton::LeftBumper,
             PadButton::X,
             PadButton::B,
         ];
@@ -1387,6 +1426,196 @@ mod tests {
             f.pad = pads.frame();
             play.update(&mut s, 1. / 60., |_| false, f);
             assert_eq!(s.game().characters()[0].input.held, held);
+        }
+    }
+
+    /// The controls table of docs/epic-4.md, through the whole viewer. What the
+    /// mouse and the controller cannot do while painting is marked.
+    #[test]
+    fn every_row_of_the_controls_table_works_on_both_devices() {
+        use KeyCode as K;
+        use PadButton as P;
+        let low = Input::DOWN;
+        type Row = (
+            &'static [K],
+            &'static [MouseButton],
+            &'static [P],
+            u16,
+            bool,
+        );
+        let rows: [Row; 12] = [
+            (&[K::A], &[], &[P::Left], Input::LEFT, false),
+            (&[K::D], &[], &[P::Right], Input::RIGHT, false),
+            (
+                &[K::W, K::Space],
+                &[],
+                &[P::A, P::LeftTrigger],
+                Input::JUMP,
+                false,
+            ),
+            (&[K::S], &[], &[P::Down], low, false),
+            (&[K::X], &[], &[P::LeftStick], low, false),
+            (
+                &[],
+                &[MouseButton::Left],
+                &[P::RightTrigger, P::X],
+                Input::ATTACK,
+                true,
+            ),
+            (
+                &[K::E],
+                &[MouseButton::Right],
+                &[P::RightBumper],
+                Input::SECOND,
+                true,
+            ),
+            (&[K::Q], &[], &[P::Y], Input::SWAP, false),
+            (&[K::F], &[], &[P::B], Input::KICK, true),
+            (&[K::C], &[], &[P::Up], Input::TORCH, false),
+            (&[K::T], &[], &[], Input::NEXT_OUTFIT, false),
+            // Nothing yet: the dodge, gear and picture keys.
+            (
+                &[
+                    K::LeftControl,
+                    K::RightControl,
+                    K::Y,
+                    K::G,
+                    K::U,
+                    K::M,
+                    K::H,
+                    K::K,
+                    K::V,
+                    K::L,
+                ],
+                &[],
+                &[P::LeftBumper],
+                0,
+                false,
+            ),
+        ];
+        // Presses and holds one thing for a tick and returns what the game got.
+        let play = |painting: bool, down: &dyn Fn(&mut Frame, bool)| {
+            let mut s = Session::arena(42);
+            let mut play = Play {
+                painting,
+                ..Play::default()
+            };
+            let mut f = frame(&s, 0, 0);
+            down(&mut f, play.mouse_attacks(&mut Brush::default(), false));
+            play.update(&mut s, 1. / 60., |_| false, f);
+            let c = s.game().characters()[0];
+            assert_eq!(c.input.held, c.pressed);
+            c.input.held
+        };
+        for (on_keys, on_mouse, on_pad, bit, attack) in rows {
+            for painting in [false, true] {
+                for key in on_keys {
+                    let got = play(painting, &|f, _| {
+                        f.held = keys(|k| k == *key, |_| false);
+                        f.pressed = f.held;
+                    });
+                    assert_eq!(got, bit, "{key:?}, painting {painting}");
+                }
+                let bit = if painting && attack { 0 } else { bit };
+                for button in on_mouse {
+                    let got = play(painting, &|f, mouse| {
+                        f.held = keys(|_| false, |b| mouse && b == *button);
+                        f.pressed = f.held;
+                    });
+                    assert_eq!(got, bit, "{button:?}, painting {painting}");
+                }
+                for &button in on_pad {
+                    let got = play(painting, &|f, _| {
+                        let mut pads = Pads::default();
+                        pads.event(0, PadEvent::Button(button, true));
+                        f.pad = pads.frame();
+                    });
+                    assert_eq!(got, bit, "{button:?}, painting {painting}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_notch_of_the_wheel_swaps_once_and_only_while_not_painting() {
+        for units in [1.0, 10.0, 120.0] {
+            let mut focus = Focus::default();
+            let mut turn = |by: f32, counts| {
+                focus.mouse_wheel_event(0.0, by * units);
+                focus.turned(units, counts)
+            };
+            assert!(turn(1.0, true) && !turn(0.0, true));
+            assert!(turn(-1.0, true));
+            assert!(turn(5.0, true) && !turn(0.0, true), "one frame, one swap");
+            // A fine wheel or a touchpad.
+            assert!(!turn(0.5, true) && turn(0.5, true));
+            assert!(!turn(3.0, false) && !turn(0.0, true), "sized the brush");
+            assert!(!turn(0.9, false) && !turn(0.9, true));
+        }
+    }
+
+    #[test]
+    fn unplugging_ends_staying_low_only_when_the_controller_asked_for_it() {
+        for by_key in [false, true] {
+            let (mut s, mut play) = (Session::arena(42), Play::default());
+            let mut pads = Pads::default();
+            // No tick runs in a frame without time.
+            let mut tick = |pads: &mut Pads, key, seconds| {
+                let mut f = frame(&s, 0, 0);
+                (f.pad, f.pressed) = (pads.frame(), key);
+                play.update(&mut s, seconds, |_| false, f);
+                s.game().characters()[0].input.held
+            };
+            let press = |pads: &mut Pads| {
+                pads.event(0, PadEvent::Button(PadButton::LeftStick, true));
+                pads.event(0, PadEvent::Button(PadButton::LeftStick, false));
+            };
+            if by_key {
+                // The controller stays low and stands up, then the key.
+                for _ in 0..2 {
+                    press(&mut pads);
+                    tick(&mut pads, 0, 1. / 60.);
+                }
+                assert_eq!(tick(&mut pads, STAY_LOW, 1. / 60.), Input::DOWN);
+            } else {
+                press(&mut pads);
+                assert_eq!(tick(&mut pads, 0, 0.), 0);
+            }
+            pads.event(0, PadEvent::Unplugged);
+            let expected = if by_key { Input::DOWN } else { 0 };
+            for _ in 0..3 {
+                assert_eq!(tick(&mut pads, 0, 1. / 60.), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn unplugging_and_lost_focus_release_everything() {
+        for lost_focus in [false, true] {
+            let (mut s, mut play) = (Session::arena(42), Play::default());
+            let mut pads = Pads::default();
+            let buttons = [
+                PadButton::LeftStick,
+                PadButton::Right,
+                PadButton::RightTrigger,
+                PadButton::RightBumper,
+            ];
+            for button in buttons {
+                pads.event(0, PadEvent::Button(button, true));
+            }
+            let mut tick = |pads: &mut Pads, focused| {
+                let mut f = frame(&s, 0, 0);
+                (f.pad, f.focused) = (pads.frame(), focused);
+                play.update(&mut s, 1. / 60., |_| false, f);
+                s.game().characters()[0].input.held
+            };
+            let all = Input::DOWN | Input::RIGHT | Input::ATTACK | Input::SECOND;
+            assert_eq!(tick(&mut pads, true), all);
+            if !lost_focus {
+                pads.event(0, PadEvent::Unplugged);
+            }
+            assert_eq!(tick(&mut pads, !lost_focus), 0);
+            assert_eq!(tick(&mut pads, true), 0, "nothing comes back");
         }
     }
 
@@ -1459,7 +1688,9 @@ mod tests {
         };
         check(&game);
         let route = attack_route();
-        let (mut shots, mut outfits, mut swings) = ([0; 2], [0; 2], [0; 2]);
+        // Standing and crouched.
+        let (mut pistol, mut scatter, mut blade, mut kick) = ([0; 2], [0; 2], [0; 2], [0; 2]);
+        let (mut outfits, mut swaps) = ([0; 2], [0; 2]);
         let (mut cut, mut turned, mut wall_kicks, mut deaths) = (0, 0, 0, 0);
         for input in route {
             let old = game.characters().to_vec();
@@ -1467,12 +1698,16 @@ mod tests {
             game.step(input);
             check(&game);
             let (was, now) = (old[0], game.characters()[0]);
-            shots[usize::from(now.loadout.ranged)] +=
-                usize::from(now.gun_cooldown > was.gun_cooldown);
+            let low = usize::from(now.movement.low);
+            if now.gun_cooldown > was.gun_cooldown {
+                let first = now.gun_cooldown == items::GUNS[0].interval;
+                (if first { &mut pistol } else { &mut scatter })[low] += 1;
+            }
+            swaps[now.hand as usize] += usize::from(now.hand != was.hand);
             outfits[usize::from(now.loadout.outfit)] += 1;
             if now.swing.age == 0 {
-                swings[0] += usize::from(now.swing.action == Blade);
-                swings[1] += usize::from(now.swing.action == Kick);
+                blade[low] += usize::from(now.swing.action == Blade);
+                kick[low] += usize::from(now.swing.action == Kick);
             }
             cut += usize::from(now.swing.cut.saturating_sub(was.swing.cut));
             wall_kicks += usize::from(now.swing.wall_kicked && !was.swing.wall_kicked);
@@ -1493,17 +1728,23 @@ mod tests {
                 .filter(|(was, now)| was.health != 0 && now.health == 0)
                 .count();
         }
-        assert_eq!((game.world().tick(), expected.next()), (1218, None));
+        assert_eq!((game.world().tick(), expected.next()), (902, None));
         // The player walked through the wall it cut, 6 cells wide and 12 high.
         let wall = (130..154).filter(|&y| game.world().get(148, y).unwrap().material == Alloy);
         assert!(wall.count() <= 12, "the wall still stands");
         for (what, count) in [
-            ("pistol", shots[0]),
-            ("scatter gun", shots[1]),
+            ("pistol", pistol[0]),
+            ("low pistol", pistol[1]),
+            ("scatter shot", scatter[0]),
+            ("low scatter shot", scatter[1]),
+            ("swap to the gun", swaps[0]),
+            ("swap to the sword", swaps[1]),
             ("Runner", outfits[0]),
             ("Lift rig", outfits[1]),
-            ("blade", swings[0]),
-            ("kick", swings[1]),
+            ("blade", blade[0]),
+            ("low blade", blade[1]),
+            ("kick", kick[0]),
+            ("low kick", kick[1]),
             ("metal cut", cut),
             ("turned cell", turned),
             ("wall kick", wall_kicks),
@@ -1523,18 +1764,27 @@ mod tests {
         let axis = |a, v| EventType::AxisChanged(a, v, code);
         let mut script: Vec<(u64, EventType)> = vec![
             (1, axis(Axis::LeftStickX, 1.0)),
+            (2, down(Button::LeftThumb)),
+            (2, up(Button::LeftThumb)),
+            (5, down(Button::LeftThumb)),
+            (5, up(Button::LeftThumb)),
             (5, axis(Axis::RightStickX, -0.8)),
             (5, axis(Axis::RightStickY, 0.6)),
             (8, down(Button::RightTrigger2)),
-            (9, down(Button::RightTrigger)),
-            (9, up(Button::RightTrigger)),
             (12, up(Button::RightTrigger2)),
-            (30, down(Button::LeftTrigger)),
-            (31, up(Button::LeftTrigger)),
-            (50, down(Button::North)),
-            (50, up(Button::North)),
-            (51, down(Button::DPadUp)),
-            (51, up(Button::DPadUp)),
+            (22, down(Button::RightTrigger)),
+            (23, up(Button::RightTrigger)),
+            (24, down(Button::North)),
+            (24, up(Button::North)),
+            // During the swap, so the game keeps it.
+            (26, down(Button::West)),
+            (26, up(Button::West)),
+            (51, down(Button::LeftTrigger)),
+            (51, up(Button::LeftTrigger)),
+            (52, down(Button::East)),
+            (52, up(Button::East)),
+            (53, down(Button::DPadUp)),
+            (53, up(Button::DPadUp)),
             (55, axis(Axis::RightStickX, 0.1)),
             (55, axis(Axis::RightStickY, 0.0)),
             (60, down(Button::LeftTrigger2)),
@@ -1544,7 +1794,7 @@ mod tests {
         let (mut s, mut play) = (Session::arena(42), Play::default());
         let mut pads = Pads::default();
         let mut inputs = vec![];
-        let (mut swings, mut shots) = (vec![], 0);
+        let (mut swings, mut shots, mut cooldown) = (vec![], vec![], 0);
         for tick in 1..=100 {
             while script.last().is_some_and(|e| e.0 == tick) {
                 pads.event(0, pad_event(script.pop().unwrap().1).unwrap());
@@ -1554,20 +1804,25 @@ mod tests {
             play.update(&mut s, 1. / 60., |_| false, f);
             let c = s.game().characters()[0];
             inputs.push(c.input);
-            shots += u32::from(c.gun_cooldown == 12);
+            if c.gun_cooldown > cooldown {
+                shots.push((tick, c.gun_cooldown));
+            }
+            cooldown = c.gun_cooldown;
             if c.swing.action != game::Action::Idle && c.swing.age == 0 {
                 swings.push((c.swing.action, c.swing.aim));
             }
             match tick {
-                4 => assert!(c.facing_right && c.input.aim == (100, 0)),
+                // Staying low, then up again with a second press.
+                4 => assert!(c.movement.low && c.input.held == Input::RIGHT | Input::DOWN),
+                7 => assert!(!c.movement.low && c.input.aim == (-80, -64)),
                 20 => assert!(!c.facing_right && c.velocity.0 > 0, "runs backwards"),
-                58 => assert!(c.facing_right && c.input.aim == (100, 0), "at rest"),
-                80 => assert!(c.movement.jet),
+                59 => assert!(c.torch),
+                80 => assert!(c.movement.jet && c.facing_right && c.aim() == (100, 0)),
                 95 => assert_eq!(c.input.held, 0, "unplugged"),
                 _ => {}
             }
         }
-        assert_eq!(shots, 1);
+        assert_eq!(shots, [(8, 12), (22, 30)]);
         assert_eq!(
             swings,
             [
@@ -1576,7 +1831,7 @@ mod tests {
             ]
         );
         let c = s.game().characters()[0];
-        assert_eq!((c.loadout.ranged, c.loadout.outfit), (1, 1));
+        assert_eq!((c.hand, c.loadout), (Hand::Sword, Default::default()));
         let mut replay = game::Game::arena(42);
         inputs.iter().for_each(|&input| replay.step(input));
         assert_eq!(replay.digest(), s.game().digest());
@@ -1591,10 +1846,10 @@ mod tests {
         pads.event(0, PadEvent::Button(PadButton::RightTrigger, true));
         for (focused, pointer, aim, held) in [
             (false, (200., 100.), (175, -48), 0),
-            (true, (200., 100.), (-100, 0), 0),
-            (true, (201., 100.), (-100, 0), 0),
+            (true, (200., 100.), (-100, -4), 0),
+            (true, (201., 100.), (-100, -4), 0),
             (true, (210., 100.), (185, -48), 0),
-            (true, (210., 100.), (-100, 0), 0),
+            (true, (210., 100.), (-100, -4), 0),
         ] {
             let mut f = frame(&s, 0, 0);
             f.pad = pads.frame();
@@ -1618,6 +1873,11 @@ mod tests {
             text(&player),
             "   HP 100   Jet 100/100   Pulse pistol   Runner"
         );
+        player.hand = Hand::Sword;
+        assert!(text(&player).contains("   Arc blade   Runner"));
+        player.loadout.melee = 200;
+        assert!(text(&player).contains("   Unknown blade   Runner"));
+        player.hand = Hand::Gun;
         player.health = LOW_HEALTH;
         player.energy = 0;
         player.loadout.ranged = 200;

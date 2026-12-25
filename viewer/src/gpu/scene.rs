@@ -499,7 +499,7 @@ mod tests {
     fn flashes_and_bolts_shine() {
         let mut game = game(1);
         assert!(shone(&mut game, 0).is_empty());
-        let dots = shone(&mut game, Input::FIRE);
+        let dots = shone(&mut game, Input::ATTACK);
         let bolt = game.bolts().iter().flatten().next().unwrap();
         let glows = of(&dots, Kind::Glow);
         assert_eq!(glows.len(), 2, "the bolt and the flash");
@@ -520,7 +520,7 @@ mod tests {
         shone(&mut game, Input::TORCH);
         let mut most = 0;
         for tick in 0..60 {
-            let held = Input::JUMP | if tick > 30 { Input::FIRE } else { 0 };
+            let held = Input::JUMP | if tick > 30 { Input::ATTACK } else { 0 };
             let mut dots = of(&shone(&mut game, held), Kind::Light);
             // The bolts come first, and are not in the rules.
             dots.drain(..game.bolts().iter().flatten().count());
