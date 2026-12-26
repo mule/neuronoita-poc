@@ -1,3 +1,9 @@
 [workspace]
 members = ["sim", "game", "viewer"]
 resolver = "3"
+
+# The tests play whole levels. Overflow and debug checks stay on.
+[profile.dev.package.sim]
+opt-level = 2
+[profile.dev.package.game]
+opt-level = 2

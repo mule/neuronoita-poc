@@ -36,6 +36,7 @@ fn play(mut game: Game, plan: &[Do], limit: usize) -> Run {
     let mut bot = Bot::new(plan);
     let mut sights = MODES.map(Sight::new);
     let mut known = [[0; 2]; 2];
+    let mut cooldown = [0; 2];
     let mut run = Run {
         inputs: vec![],
         alarms: 0,
@@ -54,13 +55,12 @@ fn play(mut game: Game, plan: &[Do], limit: usize) -> Run {
         game.step(input);
         let tick = run.inputs.len();
         for i in 0..game.guards().len() {
-            let fresh = |b: &&game::Bolt| {
-                usize::from(b.owner) == i + 1 && b.fired_at + 1 == game.world().tick()
-            };
-            let fired = game.bolts().iter().flatten().filter(fresh).count();
+            // A bolt that hits at once never shows, so look at the gun.
+            let now = game.characters()[i + 1].gun_cooldown;
+            let fired = now > std::mem::replace(&mut cooldown[i], now);
             let warned = known.iter().all(|k| k[i] >= 18);
-            assert!(fired == 0 || warned, "guard {i}, tick {tick}, {known:?}");
-            run.shots += fired as u32;
+            assert!(!fired || warned, "guard {i}, tick {tick}, {known:?}");
+            run.shots += u32::from(fired);
         }
         sights.iter_mut().for_each(|s| s.look(&game));
         for (i, g) in game.guards().iter().enumerate() {
@@ -86,6 +86,9 @@ fn leads_out_unseen(plan: &[Do], seed: u64) -> Run {
     println!("seed {seed}: {ticks} ticks, suspicion {:?}", run.most);
     assert!(run.out);
     assert_eq!((run.alarms, run.shots, run.deaths), (0, 0, 0));
+    // No guard even came to look.
+    let calm = run.most.iter().all(|m| *m < game::guard::CURIOUS);
+    assert!(calm, "suspicion {:?}", run.most);
     run
 }
 
@@ -152,9 +155,7 @@ fn log(inputs: &[Input]) -> String {
 fn check_recording(run: Run, rec: &str, digests: &str) {
     let same = Recording::decode(rec).unwrap() == recording(&run.inputs);
     assert!(same, "the script no longer plays what was recorded");
-    for (new, old) in log(&run.inputs).lines().zip(digests.lines()) {
-        assert_eq!(new, old);
-    }
+    assert_eq!(log(&run.inputs), digests.replace("\r\n", "\n"));
     let last = format!("digest={:016x}", run.game.digest());
     assert!(digests.trim_end().ends_with(&last));
 }
@@ -200,7 +201,7 @@ fn every_peeking_place_shows_a_guard_who_is_not_sure() {
         ("slit", (506, 352), 1, vec![Low(true), Aim(530, 320)]),
         (
             "panel",
-            (358, 240),
+            (356, 240),
             1,
             vec![
                 Low(true),
