@@ -29,6 +29,7 @@ void main(){ uv=tex; c=colour; k=kind;
 pub const HEAD: &str = r#"#version 330
 out vec4 o;"#;
 pub const COMMON: &str = r#"
+const float UNSEEN=0.004;       // less than this of a view is none
 const vec2 ART=vec2(640,360);   // art pixels, two for each cell
 const vec2 LIT=vec2(640,384);   // light is also worked out a little below
 const float TAU=6.2831853;
@@ -56,7 +57,8 @@ void main(){
 /// Alpha is absorption per pixel travelled.
 pub const EMIT: &str = r#"
 uniform sampler2D cells, field, art, chars, smoke, lights;
-// u0: time, figure pixels per art pixel    then for each figure: tile x, y, shown, hurt
+// u0: time, figure pixels per art pixel
+// then for each figure: tile x, y, how much of it shows, and what `SCENE` says
 // then CUT: areas of the lamps with sharp shadows, then how sharp they are
 // These shine: signs, tubes and lamps, the open sky, acid, coolant, plasma, the
 // small lamps on figures, and `lights`, which holds the game's moving lights
@@ -85,7 +87,7 @@ void main(){
   a+=texture(smoke,at).a*0.035;
   if(id!=1) e+=texture(lights,at).rgb;
   int S=int(u[0].y), side=64*S;
-  for(int i=0;i<SLOTS;i++) if(u[1+i].z>0.5){
+  for(int i=0;i<SLOTS;i++) if(u[1+i].z>0.0){
     ivec2 c=q*S-ivec2(floor(u[1+i].xy*u[0].y));
     if(all(greaterThanEqual(c,ivec2(0)))&&all(lessThan(c,ivec2(side)))){
       // Average the finer figure pixels, so small lamps do not blink.
@@ -93,7 +95,7 @@ void main(){
       for(int y=0;y<S;y++) for(int x=0;x<S;x++){
         ivec2 k=min(c+ivec2(x,y),ivec2(side-1))+ivec2(i*side,0); vec4 col=texelFetch(chars,k,0);
         if(col.a>0.5){ body+=1.0; lamp+=col.rgb*col.rgb*texelFetch(chars,k+ivec2(0,side),0).b; } }
-      float n=1.0/float(S*S); a+=0.11*body*n; e+=lamp*n*0.20; } }
+      float n=u[1+i].z/float(S*S); a+=0.11*body*n; e+=lamp*n*0.20; } }
   o=vec4(e,a); }"#;
 
 /// Light in open space around each point, for surfaces that face the viewer.
@@ -124,9 +126,12 @@ void main(){
 /// The picture itself.
 pub const SCENE: &str = r#"
 in vec2 uv;
-uniform sampler2D cells, field, light, art, artn, chars, add, smoke, prev, fill, fill2;
+uniform sampler2D cells, field, light, art, artn, chars, add, smoke, prev, fill, fill2, sight;
 // u0: time, figure pixels per art pixel, 1 for haze and rain, base light
-// then for each figure: tile x, y, shown, hurt
+// then for each figure: tile x, y, how much of it shows, and how well it is made
+// out, plus 2 if it is hurt
+// Red in `sight` is what the player sees. Alpha of the result is the part that
+// figures cover, which the veil never cuts.
 #define TIME u[0].x
 #define HAZE (u[0].z>0.5)
 #define BASE u[0].w
@@ -232,7 +237,11 @@ vec3 backdrop(vec2 p){
   return c; }
 
 void main(){
-  vec2 wp=uv*ART; vec2 pq=floor(wp)+0.5; ivec2 q=ivec2(floor(wp)); float t=TIME;
+  vec2 wp=uv*ART; float seen=texture(sight,uv).r;
+  if(seen<UNSEEN){ // Nothing to draw, unless a figure reaches in.
+    bool near=false; for(int i=0;i<SLOTS;i++) near=near||u[1+i].z>0.0&&all(greaterThanEqual(wp,u[1+i].xy))&&all(lessThan(wp,u[1+i].xy+64.0));
+    if(!near){ o=vec4(0); return; } }
+  float keep=0.0; vec2 pq=floor(wp)+0.5; ivec2 q=ivec2(floor(wp)); float t=TIME;
   int id=solid(q); vec3 sp; vec3 col; float calm=1.0; // 0 behind somebody
   ivec2 cq=q/2; vec4 raw=texelFetch(cells,cq,0); int rid=int(raw.r*255.0+0.5);
 
@@ -293,30 +302,32 @@ void main(){
     if(u[1].z>0.5) col*=mix(0.50,1.0,smoothstep(9.0,40.0,length(wp-u[1].xy-vec2(32,40))));
     // A lit sign right behind somebody would swallow a white jacket, so the
     // tubes dim there and the haze thins.
-    float gap=99.0; for(int i=0;i<SLOTS;i++) if(u[1+i].z>0.5) gap=min(gap,length(wp-u[1+i].xy-vec2(32,40)));
-    calm=smoothstep(16.0,42.0,gap); col=mix(min(col,vec3(0.05)+col*0.03),col,calm);
+    for(int i=0;i<SLOTS;i++) if(u[1+i].z>0.0) calm=min(calm,1.0-u[1+i].z*(1.0-smoothstep(16.0,42.0,length(wp-u[1+i].xy-vec2(32,40)))));
+    col=mix(min(col,vec3(0.05)+col*0.03),col,calm);
     // The player has the first slot and stands in front.
-    for(int i=SLOTS-1;i>=0;i--) if(u[1+i].z>0.5){
+    for(int i=SLOTS-1;i>=0;i--) if(u[1+i].z>0.0){
+      vec3 was=col; float on=u[1+i].z, there=0.0;
       float S=u[0].y; vec2 cp=(liquid?mix(wp,bp,0.25):wp)*S-floor(u[1+i].xy*S); ivec2 c=ivec2(floor(cp));
       if(all(greaterThanEqual(c,ivec2(1)))&&all(lessThan(c,ivec2(64.0*S)-1))){
-        vec4 n; vec4 a=who(cp,i,n); float edge=0.0; vec3 behind=col; bool hurt=u[1+i].w>0.5;
+        vec4 n; vec4 a=who(cp,i,n); float edge=0.0; vec3 behind=col; bool hurt=u[1+i].w>1.5; float clear=hurt?u[1+i].w-2.0:u[1+i].w;
         for(int j=0;j<4;j++) edge=max(edge,bodyAt(c+ivec2(j==0?1:j==1?-1:0,j==2?1:j==3?-1:0),i));
-        if(edge>0.5||a.a>0.5){ behind=hurt?vec3(1.4,0.05,0.08):min(col*0.22,vec3(0.02)); if(a.a<=0.5){ col=behind; figure=vec3(0.004); body=0.75; } }
+        if(edge>0.5||a.a>0.5){ behind=hurt?vec3(1.4,0.05,0.08):min(col*0.22,vec3(0.02)); if(a.a<=0.5){ col=behind; figure=vec3(0.004); body=0.75*on; there=1.0; } }
         if(a.a>0.02){
           vec3 al=a.rgb; vec2 nn=n.xy*2.0-1.0;
           // Strong coloured light may tint the figure. The floor keeps it
           // readable in the dark.
           lit(wp,nn,0.6,sp); sp=min(sp,vec3(0.6))*0.4;
           vec3 lamp=on_body(wp,nn); lamp=mix(vec3(max(lamp.r,max(lamp.g,lamp.b))),lamp,0.85);
-          col=al*(max(lamp,vec3(0.24))+0.05*max(0.0,-nn.y))+sp*0.08+al*n.b*0.95;
+          col=al*(max(lamp,vec3(0.24*mix(0.12,1.0,clear)))+0.05*max(0.0,-nn.y))+sp*0.08+al*n.b*0.95;
           // Rim light on the side that faces the brightest direction.
           for(int j=0;j<4;j++){ ivec2 s=ivec2(sign(DIR[j]));
             float em=max(1.0-bodyAt(c+ivec2(s.x,0),i),1.0-bodyAt(c+ivec2(0,s.y),i)); col+=em*from(wp,j)*0.055; }
           if(n.b<0.5){ // A steady rim from above and behind, whatever the lamps do.
             float top=1.0-bodyAt(c-ivec2(0,1),i), side=1.0-bodyAt(c-ivec2(1,0),i);
-            col+=max(vec3(0.30,0.38,0.55)*top,vec3(0.26,0.15,0.36)*side)*(0.22+0.9*al); }
-          col=mix(behind,col,a.a); if(a.a>0.5){ figure=col; body=0.74; }
+            col+=max(vec3(0.30,0.38,0.55)*top,vec3(0.26,0.15,0.36)*side)*(0.22+0.9*al)*mix(0.20,1.0,clear); }
+          col=mix(behind,col,a.a); if(a.a>0.5){ figure=col; body=0.74*on; }
         }
+        col=mix(was,col,on); keep=max(keep,max(there,a.a)*on);
       } }
     vec3 L=mean(wp);
     if(liquid){
@@ -359,8 +370,9 @@ void main(){
     col=mix(col,vec3(0.75,0.82,0.95)*(L*1.5+0.015),st*0.72);
     float pl=g.a*(0.45+1.15*vnoise(vec2(pq.x*0.22,pq.y*0.10+t*8.0)));
     if(pl>0.015) col+=fire(pl*2.1)*1.9;
-    vec4 s=texture(smoke,pq/ART);
-    col=col*(1.0-s.a)+s.rgb*(L*1.8+0.012)+texture(add,pq/ART).rgb;
+    // Sparks and smoke only where the player sees, also in front of a figure.
+    vec4 s=texture(smoke,pq/ART)*seen;
+    col=col*(1.0-s.a)+s.rgb*(L*1.8+0.012)+texture(add,pq/ART).rgb*seen;
   }
   // Light scatters in drifting mist, so beams show in the air. The mist lies
   // between the figures and the wall, so shadows show in it too.
@@ -370,7 +382,7 @@ void main(){
     col+=min(mean(wp),vec3(1.5))*(0.025+0.085*m*(0.6+low))*k*(0.25+0.75*calm);
     col=mix(col,vec3(0.030,0.018,0.046)*(0.6+m),0.10*m*k);
   }
-  o=vec4(max(col,vec3(0)),1); }"#;
+  o=vec4(max(col,vec3(0)),keep); }"#;
 
 pub const BLUR_UP: &str = r#"
 in vec2 uv; uniform sampler2D src; // u0: a source texel, strength
@@ -381,7 +393,7 @@ void main(){ vec2 d=u[0].xy; vec3 c=texture(src,uv).rgb*4.0;
 
 /// Adds the glow and turns light into screen colours, like film does.
 pub const GRADE: &str = r#"
-in vec2 uv; uniform sampler2D hdr, bloom; // u0: time, -, 1 for an old lens and film
+in vec2 uv; uniform sampler2D hdr, bloom; // u0: time, 1 if alpha says what is known, 1 for an old lens and film
 void main(){
   vec2 c=uv-0.5; vec3 x=texture(hdr,uv).rgb; bool lens=u[0].z>0.5;
   if(lens){ vec2 s=c*dot(c,c)*0.006; x.r=texture(hdr,uv+s).r; x.b=texture(hdr,uv-s).b; }
@@ -392,6 +404,68 @@ void main(){
   col+=mix(vec3(-0.004,0.004,0.016),vec3(0.016,0.002,-0.012),smoothstep(0.05,0.7,l));
   col=mix(vec3(l),col,1.14); col=mix(col,col*col*(3.0-2.0*col),0.35);
   col=pow(max(col,vec3(0)),vec3(1.0/2.2));
+  // The colours above turn black into night blue. The unknown stays black.
+  if(u[0].y>0.5) col*=0.10+0.90*texture(hdr,uv).a;
   if(lens){ col*=1.0-dot(c,c)*0.62; col+=(hash(gl_FragCoord.xy+fract(u[0].x)*311.0)-0.5)*0.022; }
   // Noise below one step hides bands in the dark.
   o=vec4(col+(hash(gl_FragCoord.xy)-0.5)/255.0,1); }"#;
+
+/// Steadies the player's sight and gives it soft edges, at one texel per art
+/// pixel. It opens fast and closes slowly. In: red is the view, green a guess of
+/// what lies in a small gap, alpha is 1 for metal and dust.
+pub const SEE: &str = r#"
+uniform sampler2D sight, old; // u0: share of the new value when opening and when closing
+void main(){
+  ivec2 q=ivec2(gl_FragCoord.xy), c=q/2, end=ivec2(319,179); vec2 p=(vec2(q)+0.5)*0.5; vec4 own=texelFetch(sight,c,0); vec2 v=vec2(0);
+  if(own.a>0.5){
+    // The faces of walls and heaps, a few cells deep.
+    v=own.rg;
+    for(int y=-6;y<=6;y++) for(int x=-6;x<=6;x++){ ivec2 k=c+ivec2(x,y);
+      float near=(7.0-length(vec2(k)+0.5-p))*0.45; if(near<=0.0||any(lessThan(k,ivec2(0)))||any(greaterThan(k,end))) continue;
+      vec4 s=texelFetch(sight,k,0); if(s.a<0.5) v=max(v,s.rg*min(near,1.0)); }
+  } else {
+    float n=0.0;
+    for(int y=-1;y<=1;y++) for(int x=-1;x<=1;x++){ vec4 s=texelFetch(sight,clamp(c+ivec2(x,y),ivec2(0),end),0); if(s.a>0.5) continue;
+      vec2 d=max(vec2(0),1.3-abs(vec2(c+ivec2(x,y))+0.5-p)); float w=d.x*d.y; v+=s.rg*w; n+=w; }
+    v/=max(n,0.001);
+  }
+  v=smoothstep(vec2(0.05),vec2(0.60),v); vec2 b=texelFetch(old,q,0).rg;
+  o=vec4(mix(b,v,mix(vec2(u[0].y),vec2(u[0].x),step(b,v))),0,1); }"#;
+
+/// Lays the still over the memory where the player sees well.
+pub const KEEP: &str = r#"
+in vec2 uv; uniform sampler2D still, sight;
+void main(){ float m=smoothstep(0.60,0.85,texture(sight,uv).r); o=vec4(texture(still,uv).rgb*m,m); }"#;
+
+/// The same for small gaps that the player has not seen into. It is drawn under
+/// what is there, so the first look at a gap stays.
+pub const GUESS: &str = r#"
+in vec2 uv; uniform sampler2D still, sight;
+void main(){ float m=smoothstep(0.50,0.80,texture(sight,uv).g); o=vec4(texture(still,uv).rgb*m,m); }"#;
+
+/// Puts the memory where the player does not see, and marks who is not seen.
+pub const VEIL: &str = r#"
+in vec2 uv; uniform sampler2D scene, sight, mem, guess, chars;
+// u0: time, figure pixels per art pixel
+// then for each figure: tile x, y, how strong its mark of the last place is, and
+// how strong the warning that it could notice the player
+float body(ivec2 k,int i){ int n=int(64.0*u[0].y); return any(lessThan(k,ivec2(0)))||any(greaterThanEqual(k,ivec2(n)))?0.0:step(0.5,texelFetch(chars,k+ivec2(i*n,0),0).a); }
+void main(){
+  vec4 s=texture(scene,uv); vec2 wp=uv*ART; float t=u[0].x, S=u[0].y, v=max(texture(sight,uv).r,s.a); if(v<UNSEEN) v=0.0;
+  ivec2 q=ivec2(clamp(wp,vec2(0),ART-1.0)); vec4 m=texelFetch(mem,q,0), g=texelFetch(guess,q,0); float rest=(1.0-m.a)*g.a;
+  // Flat and blue, so nobody takes it for a dark room in sight.
+  vec3 c=m.rgb+g.rgb*(1.0-m.a); float l=dot(c,vec3(0.3,0.5,0.2)); l=l/(l+0.09);
+  vec3 hid=vec3(0.015,0.026,0.049)*(0.16+l)*(m.a+rest*0.85);
+  // What is in sight is never darker than the memory of it.
+  vec3 col=mix(hid,s.rgb+hid*0.8,v); float known=max(m.a+rest,v);
+  for(int i=1;i<SLOTS;i++){ vec4 f=u[1+i]; if(f.z+f.w<=UNSEEN) continue;
+    ivec2 k=ivec2(floor((wp-f.xy)*S)); if(any(lessThan(k,ivec2(-1)))||any(greaterThan(k,ivec2(64.0*S)))) continue;
+    float a=body(k,i), edge=max(max(body(k+ivec2(1,0),i),body(k-ivec2(1,0),i)),max(body(k+ivec2(0,1),i),body(k-ivec2(0,1),i)))*(1.0-a);
+    // The two differ in more than colour: this one is a still, broken line, and
+    // the warning a whole one with stripes that climb and a pulse.
+    float gaps=step(0.5,fract((wp.x*0.6+wp.y)*0.125));
+    col=mix(col,vec3(0.022,0.055,0.088),a*0.75*f.z)+vec3(0.075,0.25,0.40)*edge*gaps*f.z;
+    float stripe=0.55+0.45*step(0.5,fract(wp.y*0.25+t*2.0));
+    col=mix(col,vec3(0.30,0.055,0.016)*stripe,a*0.85*f.w)+vec3(1.3,0.28,0.06)*edge*f.w*(0.75+0.25*sin(t*9.0));
+    known=max(known,max(a,edge)*max(f.z,f.w)); }
+  o=vec4(col,known); }"#;

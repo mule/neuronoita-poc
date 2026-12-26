@@ -361,6 +361,40 @@ pub fn quiet_and_busy() -> [Moment; 2] {
     })
 }
 
+/// The same room twice. A guard stands behind a wall at two places, hurt and
+/// next to a lamp. Its shadow would fall where the player sees over the wall.
+/// With player sight on, the two must look the same.
+pub fn hidden_guards() -> [Moment; 2] {
+    [200, 232].map(|x| {
+        let mut world = World::new(CELLS.0, CELLS.1, 42).unwrap();
+        for (left, top, right, bottom) in [(0, 154, 320, 180), (150, 110, 153, 154)] {
+            for (x, y) in (top..bottom).flat_map(|y| (left..right).map(move |x| (x, y))) {
+                world.set(x, y, Cell::new(Material::Alloy)).unwrap();
+            }
+        }
+        let body = |x: i32, loadout| {
+            let place = (x * CELL, (154 - game::HEIGHT) * CELL);
+            Character::new(place, loadout)
+        };
+        let mut scene = scene::Description::new(world);
+        scene.lamps = vec![Lamp {
+            area: [424, 300, 430, 304],
+            ..scene::arena(42).lamps[7]
+        }];
+        let guard = Character {
+            health: game::FULL_HEALTH / 3,
+            ..body(x, game::items::GUARD)
+        };
+        scene.characters = vec![body(60, Loadout::default()), guard];
+        // It looks the other way, or it could notice the player.
+        let mut guard = game::Guard::new(1, (x, x), (x, x));
+        guard.looks_right = true;
+        scene.guards = vec![guard];
+        let inputs = vec![Input::default(); 40];
+        (format!("guard at {x}"), inputs, Game::from_scene(scene))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

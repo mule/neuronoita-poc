@@ -21,6 +21,7 @@ On Ubuntu, install the runtime libraries with `sudo apt-get install libgl1 libgl
 | F | Kick, to the side you aim at. In the air next to metal it also pushes you off |
 | C | Torch on or off |
 | M | Contrast of the shadows: Clear, Dramatic, Soft. Only the picture changes. The header names it unless it is Clear |
+| K | Player sight: Round, Aim, Off. The header names it unless it is Round |
 | T | Switch outfit |
 | B | Toggle painting. The mouse, number keys and wheel control the brush while enabled |
 | P | Pause or resume without catching up |
@@ -45,6 +46,21 @@ The arena has textured metal, dust, liquids and gas, with glow and soft light. T
 
 `--plain` always draws flat colours. The chamber and the stress scene have no new look. If a shader fails to build, the viewer names it, shows the card's message and exits with code 1. Start it with `--plain` until that is fixed.
 
+### Player sight
+
+You see only what the runner could see. Places you have seen stay dim, blue and frozen as they were. Places you have not seen are dark. A guard shows only in sight. [The contract](epic-4.md) has the rules. They live in `game/src/sight.rs`, read the game and change nothing in it.
+
+- **Round** looks to all sides. **Aim** sees a cone towards the mouse and a small circle around you. **Off** shows everything. K steps through them, and `--sight round`, `--sight aim` or `--sight off` starts with one.
+- **Orange outline** with moving stripes and a view cone: a guard you cannot see who could notice you. It is always shown.
+- **Blue outline**, still and broken: the place where you last saw a guard. It fades.
+- **Rings** are steps you hear. **? and !** are voices.
+- **Small gaps** between places you have seen are filled in from the still, so there are no black patches behind and inside crates. A gap is at most 14 cells in the open and 24 through metal and dust. The fill holds no characters. Rooms behind walls and deep ground stay dark.
+- Everything shows while you paint. A restart or a new seed forgets what you saw.
+- Light still falls through gaps from a place you cannot see. A hidden guard's body, shadow, torch, gun flash and dimmed sign do not show.
+- `--plain`, the chamber, the stress scene and all checks of light run without it.
+
+The arena has no guards yet. There it hides practice dummies behind walls.
+
 ### Light and shadow
 
 Neon bounces off walls and floors. Up to eight small lamps at a time throw sharp shadows, also those of figures. Signs, tubes and acid are large, so their shadows are soft. A torch has a beam with the same width and strength as in the rules.
@@ -52,7 +68,7 @@ Neon bounces off walls and floors. Up to eight small lamps at a time throw sharp
 - **All lamps come from the game**, through `Game::lamps` and `Game::lights`. If there are more than eight small ones, the strongest near the player are sharp. A lamp changes between sharp and soft over 12 ticks, and only for one that is at least 1.4 times as strong, so equal lamps do not take turns. Each newcomer costs at most one lamp its place. A torch is always sharp and takes a place at once. A gun flash takes only a free one, because it is over before a lamp has faded.
 - **Contrast** (M) is a matter of taste. Clear is the default.
 - **Quality** is `low`, `mid` (default) or `high` in the environment variable `VIEWER_QUALITY`. Low works out bounced light at every second pixel. High follows it in finer steps. They use 2, 4 and 8 rays for the edge of a sharp shadow.
-- **The still** without characters has its own bounces and its own choice of lamps, and is always worked out in Low. A figure with `shown` off leaves nothing in the picture either: no shadow and no dimmed sign behind it.
+- **The still** without characters has its own bounces and its own choice of lamps, and is always worked out in Low. It takes nine steps, one for each frame, because a whole one in a single frame costs too much. A figure with `shown` off leaves nothing in the picture either: no shadow and no dimmed sign behind it.
 
 #### Does the picture agree with the rules?
 
@@ -62,7 +78,7 @@ Hiding depends on the rules' light, and the player judges by the picture. So no 
 VIEWER_CHECK_LIGHT=1 cargo run --release -p viewer --locked
 ```
 
-This plays 13 staged moments, 15 samples of attacks.rec and 480 poses with a torch, each in all three contrasts, prints the numbers and ends. It takes one to three minutes on a graphics card. **Run it in all three qualities before merging a change to light.** The 13 moments must have `0 wrong` and `0 bodies`, or it exits with code 1. The samples and poses are counted separately. With `VIEWER_CHECK_IMAGE` set, as in CI, the viewer stops with an error if one of them fails in Clear and Mid, or if a still shows any trace of a character. Software drawing gives the same numbers but needs about a second for each picture.
+This plays 13 staged moments, 15 samples of attacks.rec and 480 poses with a torch, each in all three contrasts, prints the numbers and ends. It takes one to three minutes on a graphics card. **Run it in all three qualities before merging a change to light.** The 13 moments must have `0 wrong` and `0 bodies`, or it exits with code 1. The samples and poses are counted separately. With `VIEWER_CHECK_IMAGE` set, as in CI, the viewer stops with an error if one of them fails in Clear and Mid, if a still shows any trace of a character, or if player sight lets a hidden guard change the picture by more than 1 of 255 levels. Software drawing gives the same numbers but needs about a second for each picture.
 
 Results on 2026-12-26, RTX 3070:
 
@@ -149,7 +165,7 @@ cargo run --release -p viewer --locked -- --replay trial.rec
 cargo run --release --locked -p game --example game-replay -- trial.rec.digest trial.rec
 ```
 
-The header reports recording, save or failure. On quit, check the terminal. The viewer creates the input file and then a separate `.digest` file with the last tick and checksum. It never replaces either file. If one of the two already exists, the viewer says so and does not start. The same goes for a folder that is missing or cannot be written to. A write failure can leave a partial pair. Replay takes its scene and seed from the file and accepts only P, period, M and quit. At the end it freezes and compares the final checksum to the last line of the sidecar. Without that file it reports an unchecked end. A mismatch or failed save exits with status 1.
+The header reports recording, save or failure. On quit, check the terminal. The viewer creates the input file and then a separate `.digest` file with the last tick and checksum. It never replaces either file. If one of the two already exists, the viewer says so and does not start. The same goes for a folder that is missing or cannot be written to. A write failure can leave a partial pair. Replay takes its scene and seed from the file and accepts only P, period, M, K and quit. At the end it freezes and compares the final checksum to the last line of the sidecar. Without that file it reports an unchecked end. A mismatch or failed save exits with status 1.
 
 CI replays two recordings on both systems. The test `attack_recording_uses_every_attack_and_matches_its_digests` plays [attacks.rec](../game/tests/fixtures/attacks.rec). In 902 ticks it uses the sword, both shots, the kick and the swap, standing and crouched, with both outfits. It asks for a kick during a swing, turns flying dust with the blade, cuts and shoots through the wall, kicks off it, kills a dummy with sword and gun and kicks another. [Its log](../game/tests/fixtures/attacks.rec.digest) has a digest for every tick, so a failure names the first tick that differs. Watch it with
 
@@ -173,7 +189,7 @@ cargo run --release -p viewer --locked -- --scene stress --frames 720
 
 `--frames` disables the brush, takes a positive frame count and exits after reporting timings. Runs longer than 120 frames skip the first 120 samples. Shorter runs and the 120-frame smoke test report all samples. In a bounded stress run the viewer rebuilds the scene every 120 ticks with the same seed. A frame crossing that boundary replays the excess ticks on the fresh scene.
 
-In a bounded arena run the viewer plays attacks.rec and repeats its input if the run is longer. CPU timing covers controls, ticks, any rebuild, sprites and RGBA conversion. It stops before texture upload. In the new look it covers sprites and the calls that draw the picture instead of RGBA conversion. The report then also has the drawing alone and the time the graphics card spent, read a few frames later. Frame intervals include upload, drawing and the wait for the next frame. All p95 values use nearest rank. After the arena run, the viewer separately times paired game steps from that recording and isolated world steps from the same seed, one pair per requested frame with the same warm-up count. It reports p95 of the differences floored at zero. This estimates game overhead and includes timing noise. Once gameplay modifies the grid, the baseline world may also diverge.
+In a bounded arena run the viewer plays attacks.rec and repeats its input if the run is longer. CPU timing covers controls, ticks, any rebuild, sprites and RGBA conversion. It stops before texture upload. In the new look it covers sprites and the calls that draw the picture instead of RGBA conversion. The report then also has the drawing alone, player sight, its memory and marks, and the time the graphics card spent, read a few frames later. “Both” is the picture and the step of the still in the same frame. Frame intervals include upload, drawing and the wait for the next frame. All p95 values use nearest rank. After the arena run, the viewer separately times paired game steps from that recording and isolated world steps from the same seed, one pair per requested frame with the same warm-up count. It reports p95 of the differences floored at zero. This estimates game overhead and includes timing noise. Once gameplay modifies the grid, the baseline world may also diverge.
 
 ### Runner build timings, 2026-12-25
 
@@ -199,6 +215,20 @@ That build put every figure together and sent all of them to the graphics card i
 
 The eight figures are the arena with four more dummies, from temporary code. In both cases 50 frames from a replay were the same pixel for pixel before and after, apart from the header.
 
+### Player sight timings, 2026-12-26
+
+RTX 3070, seed 42, Mid, picture of 1920×1080, 600 frames after 120 warm-up frames. Round and Off took turns, two runs each and four in the worst case, on an invisible desktop. **The PC was not quiet:** other programs kept the processor 44–88% busy. The rooms are a small level with three guards. The worst case is the one of the light build below. Both come from temporary code.
+
+| Graphics card, whole frame, median (p95) | Round | Off |
+| --- | ---: | ---: |
+| Arena | 4.05 (5.79), 4.00 (5.50) ms | 4.14 (5.81), 3.98 (5.55) ms |
+| Rooms with guards | 3.92 (5.34), 4.08 (6.00) ms | 4.16 (5.77), 3.92 (4.90) ms |
+| Worst case | 6.16–6.90 (8.01–8.76) ms | 5.50–5.76 (7.26–7.46) ms |
+
+The arena and the rooms stay well below 8 ms, because the card skips places that are out of sight. **The worst case does not:** it is 0.01–0.76 ms over. In it Off was also about 0.7 ms slower than when the light build was measured.
+
+A step of the still took at most 0.59 ms (p95) in the arena and 1.17 ms in the worst case. `Sight::look` took at most 1.07 ms in the arena and 1.51 ms in the worst case, where the target is 1.5 ms. Memory and marks took at most 0.65 ms, and all drawing 1.08 ms. The frame interval was at most 17.23 ms, with at most 1 of 600 frames over 25 ms. High was not measured with player sight.
+
 ### Light build timings, 2026-12-26
 
 RTX 3070, seed 42, picture of 1920×1080, 600 frames after 120 warm-up frames, two runs each. They ran on an invisible desktop to leave the owner's alone. Other programs kept the processor 65–76% busy, and the card changed its clock speed between runs. The worst case is the arena with nine more small lamps and eight figures that all have their torch on, from temporary code.
@@ -215,7 +245,7 @@ RTX 3070, seed 42, picture of 1920×1080, 600 frames after 120 warm-up frames, t
 
 Mid stays below 8 ms with 0.5 ms to spare for player sight. High does not in the worst case. Drawing on the processor took at most 1.038 ms (p95), and frame intervals at most 17.225 ms (p95).
 
-The still takes 1.5–2.4 ms more (median, p95 1.5–3.2 ms) in a frame that draws it. Together with a picture in Mid that is about 6.3 ms, and close to 8 ms at p95.
+In that build the whole still took 1.5–2.4 ms more (median, p95 1.5–3.2 ms) in a frame that drew it. Together with a picture in Mid that was about 6.3 ms, and close to 8 ms at p95. That is why it now takes nine steps.
 
 ### Attack build timings, 2026-12-22
 
