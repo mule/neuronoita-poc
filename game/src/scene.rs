@@ -74,15 +74,23 @@ pub struct DoorState {
 pub const CHARGED: u8 = 60;
 
 impl Door {
+    /// In cells.
+    fn area(&self) -> [i32; 4] {
+        self.area.map(|v| i32::from(v).div_euclid(2))
+    }
+    /// `DoorState::open` counts no further than 255, so the top of a higher door
+    /// stays shut.
     fn rows(&self) -> i32 {
-        i32::from(self.area[3] - self.area[1]) / 2
+        let [_, top, _, bottom] = self.area();
+        (bottom - top).min(u8::MAX.into())
     }
     pub(crate) fn digest(&self, state: &DoorState, to: &mut impl FnMut(&[u8])) {
         let Self { area, eye, needs } = self;
         let DoorState { charge, open } = state;
         feed!(to; area[0], area[1], area[2], area[3], eye.0, eye.1, needs, charge, open);
     }
-    /// Last in the tick. One row a tick opens, and it never closes.
+    /// Last in the tick. One row a tick opens, and it never closes. Only metal
+    /// goes. What came in through a cut stays.
     pub(crate) fn step(&self, state: &mut DoorState, world: &mut World, light: u32) {
         if state.charge < CHARGED {
             state.charge = if light >= self.needs {
@@ -91,10 +99,13 @@ impl Door {
                 state.charge.saturating_sub(1)
             };
         } else if i32::from(state.open) < self.rows() {
-            let [left, _, right, bottom] = self.area.map(|v| i32::from(v) / 2);
-            let y = bottom - 1 - i32::from(state.open);
-            for x in left..right {
-                world.set(x as u32, y as u32, Cell::default());
+            let [left, _, right, bottom] = self.area();
+            // Outside the world there is no cell, also not at negative places.
+            let y = (bottom - 1 - i32::from(state.open)) as u32;
+            for x in (left..right).map(|x| x as u32) {
+                if world.get(x, y).is_some_and(|c| c.material == Alloy) {
+                    world.set(x, y, Cell::default());
+                }
             }
             state.open += 1;
         }

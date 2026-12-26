@@ -1,4 +1,5 @@
 use super::*;
+use sim::{Cell, Material};
 
 #[test]
 fn legacy_chamber_ignores_controls() {
@@ -832,4 +833,66 @@ fn standing_shots_clear_low_cover_and_crouched_ones_do_not() {
             assert_eq!(hit, passes, "low {low} cover {cover} side {side}");
         }
     }
+}
+
+/// A door of these half cells that is lit from the start, after enough ticks to
+/// open it all.
+fn opened(area: [i16; 4], world: &mut World) -> scene::DoorState {
+    let door = scene::Door {
+        area,
+        eye: (0, 0),
+        needs: 1,
+    };
+    let mut state = scene::DoorState::default();
+    for _ in 0..usize::from(scene::CHARGED) + 300 {
+        door.step(&mut state, world, 1);
+    }
+    state
+}
+
+#[test]
+fn a_door_may_have_any_size_and_place() {
+    let full = || {
+        let mut world = World::new(20, 300, 1).unwrap();
+        for (x, y) in (0..300).flat_map(|y| (0..20).map(move |x| (x, y))) {
+            world.set(x, y, Cell::new(Material::Alloy)).unwrap();
+        }
+        world
+    };
+    let (low, high) = (i16::MIN, i16::MAX);
+    // The rows that open, and how many cells of the world do.
+    for (area, open, gone) in [
+        ([4, 4, 10, 12], 4, 3 * 4),
+        ([0, 0, 40, 20], 10, 20 * 10),
+        ([-6, -6, 4, 6], 6, 2 * 3),
+        ([-7, -7, 3, 5], 6, 2),
+        ([36, 590, 50, 620], 15, 2 * 5),
+        ([0, 0, 10, 600], 255, 5 * 255),
+        ([low, low, high, high], 255, 0),
+        ([0, low, 10, 20], 255, 5 * 10),
+        ([10, 20, 4, 10], 0, 0),
+    ] {
+        let mut world = full();
+        let state = opened(area, &mut world);
+        let empty = |c: &&Cell| c.material == Material::Empty;
+        let holes = world.cells().iter().filter(empty).count();
+        assert_eq!((state.open, holes), (open, gone), "{area:?}");
+    }
+}
+
+#[test]
+fn a_door_keeps_what_came_in_through_a_cut() {
+    use sim::Material::{Alloy, Coolant, Regolith};
+    let mut world = World::new(20, 20, 1).unwrap();
+    for (x, y) in (4..12).flat_map(|y| (4..7).map(move |x| (x, y))) {
+        let material = match y {
+            6 => Regolith,
+            8 => Coolant,
+            _ => Alloy,
+        };
+        world.set(x, y, Cell::new(material)).unwrap();
+    }
+    assert_eq!(opened([8, 8, 14, 24], &mut world).open, 8);
+    let count = |m| world.cells().iter().filter(|c| c.material == m).count();
+    assert_eq!([Alloy, Regolith, Coolant].map(count), [0, 3, 3]);
 }
