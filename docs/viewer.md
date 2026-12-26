@@ -56,7 +56,9 @@ You see only what the runner could see. Places you have seen stay dim, blue and 
 - **Rings** are steps you hear. **? and !** are voices.
 - **Small gaps** between places you have seen are filled in from the still, so there are no black patches behind and inside crates. A gap is at most 14 cells in the open and 24 through metal and dust. The fill holds no characters. Rooms behind walls and deep ground stay dark.
 - Everything shows while you paint. A restart or a new seed forgets what you saw.
-- Light still falls through gaps from a place you cannot see. A hidden guard's body, shadow, torch, gun flash and dimmed sign do not show.
+- Light still falls through gaps from a place you cannot see, also from a hidden guard's torch, gun flash or jet. It shows only in places you see, because the rules count it on you too. If none of it falls straight on such a place, it is left out, so nothing tells that the guard is there.
+- A hidden guard's body, shadow, health bar, damage numbers and dimmed sign do not show, and neither does the source of its light. Bolts and impacts show only in places you see.
+- After Off or painting, the places you remember are still there, and the memory takes nothing from the time in between.
 - `--plain`, the chamber, the stress scene and all checks of light run without it.
 
 The arena has no guards yet. There it hides practice dummies behind walls.
@@ -78,7 +80,7 @@ Hiding depends on the rules' light, and the player judges by the picture. So no 
 VIEWER_CHECK_LIGHT=1 cargo run --release -p viewer --locked
 ```
 
-This plays 13 staged moments, 15 samples of attacks.rec and 480 poses with a torch, each in all three contrasts, prints the numbers and ends. It takes one to three minutes on a graphics card. **Run it in all three qualities before merging a change to light.** The 13 moments must have `0 wrong` and `0 bodies`, or it exits with code 1. The samples and poses are counted separately. With `VIEWER_CHECK_IMAGE` set, as in CI, the viewer stops with an error if one of them fails in Clear and Mid, if a still shows any trace of a character, or if player sight lets a hidden guard change the picture by more than 1 of 255 levels. Software drawing gives the same numbers but needs about a second for each picture.
+This plays 13 staged moments, 15 samples of attacks.rec and 480 poses with a torch, each in all three contrasts, prints the numbers and ends. It takes one to three minutes on a graphics card. **Run it in all three qualities before merging a change to light.** The 13 moments must have `0 wrong` and `0 bodies`, or it exits with code 1. The samples and poses are counted separately. With `VIEWER_CHECK_IMAGE` set, as in CI, the viewer stops with an error if one of them fails in Clear and Mid, if a still shows any trace of a character, or if player sight lets a hidden guard, or its torch behind a closed wall, change the picture by more than 1 of 255 levels. It also stops if the torch shows out of sight, or if the picture after a break from player sight has anything from before it but the memory. Software drawing gives the same numbers but needs about a second for each picture.
 
 Results on 2026-12-26, RTX 3070:
 
@@ -217,17 +219,17 @@ The eight figures are the arena with four more dummies, from temporary code. In 
 
 ### Player sight timings, 2026-12-26
 
-RTX 3070, seed 42, Mid, picture of 1920×1080, 600 frames after 120 warm-up frames. Round and Off took turns, two runs each and four in the worst case, on an invisible desktop. **The PC was not quiet:** other programs kept the processor 44–88% busy. The rooms are a small level with three guards. The worst case is the one of the light build below. Both come from temporary code.
+RTX 3070, seed 42, Mid, picture of 1920×1080, 600 frames after 120 warm-up frames. Round and Off took turns, two runs each, on an invisible desktop. **The PC was not quiet:** other programs kept the processor 55–90% busy. The rooms are a small level with three guards. The worst case is the one of the light build below. Both come from temporary code.
 
 | Graphics card, whole frame, median (p95) | Round | Off |
 | --- | ---: | ---: |
-| Arena | 4.05 (5.79), 4.00 (5.50) ms | 4.14 (5.81), 3.98 (5.55) ms |
-| Rooms with guards | 3.92 (5.34), 4.08 (6.00) ms | 4.16 (5.77), 3.92 (4.90) ms |
-| Worst case | 6.16–6.90 (8.01–8.76) ms | 5.50–5.76 (7.26–7.46) ms |
+| Arena | 4.41 (6.44), 4.29 (5.71) ms | 4.19 (5.59), 5.12 (6.47) ms |
+| Rooms with guards | 3.87 (4.93), 4.20 (5.93) ms | 4.03 (4.99), 4.10 (5.68) ms |
+| Worst case | 5.88 (7.54), 5.91 (7.85) ms | 5.57 (7.53), 5.43 (7.17) ms |
 
-The arena and the rooms stay well below 8 ms, because the card skips places that are out of sight. **The worst case does not:** it is 0.01–0.76 ms over. In it Off was also about 0.7 ms slower than when the light build was measured.
+The arena and the rooms stay well below 8 ms, because the card skips places that are out of sight. **The worst case is at the limit.** Four runs an hour earlier, before the last fixes, gave 8.01–8.76 ms (p95) with Round and 7.26–7.46 ms with Off. The target covers the arena and the dark level, so this is accepted.
 
-A step of the still took at most 0.59 ms (p95) in the arena and 1.17 ms in the worst case. `Sight::look` took at most 1.07 ms in the arena and 1.51 ms in the worst case, where the target is 1.5 ms. Memory and marks took at most 0.65 ms, and all drawing 1.08 ms. The frame interval was at most 17.23 ms, with at most 1 of 600 frames over 25 ms. High was not measured with player sight.
+A step of the still took at most 0.59 ms (p95) in the arena and 1.23 ms in the worst case. `Sight::look` took at most 1.17 ms, where the target is 1.5 ms, though one of the earlier runs had 1.51 ms. Memory and marks took at most 0.55 ms, and all drawing 0.92 ms. With Round the frame interval was at most 17.45 ms, with at most 1 of 600 frames over 25 ms. High was not measured with player sight.
 
 ### Light build timings, 2026-12-26
 

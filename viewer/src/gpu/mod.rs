@@ -15,7 +15,7 @@ mod materials;
 mod scene;
 mod shaders;
 
-use lamps::{Choice, LAMPS, ROWS};
+use lamps::{Choice, LAMPS, ROWS, Small};
 use macroquad::miniquad::{self as mq, *};
 use macroquad::prelude::{RenderTarget, Texture2D, get_internal_gl, render_target};
 use scene::{ART, CELLS};
@@ -149,7 +149,11 @@ impl Light {
             emit: halvings(ctx, LIT, 0, 3),
             source: halvings(ctx, (2 * LIT.0, 2 * LIT.1), 0, RINGS),
             rings: [if still { vec![] } else { rings(ctx, 1) }, rings(ctx, 2)],
-            soft: [1, 2].map(|gap| target(ctx, 2 * LIT.0 / gap, 2 * LIT.1 / gap)),
+            soft: [1, 2].map(|gap| match still && gap == 1 {
+                // `STILL_QUALITY` never uses the finer one.
+                true => target(ctx, 1, 1),
+                false => target(ctx, 2 * LIT.0 / gap, 2 * LIT.1 / gap),
+            }),
             seen: target(ctx, 2 * LIT.0, 2 * LIT.1),
             all: target(ctx, 2 * LIT.0, 4 * LIT.1),
             fill: halvings(ctx, LIT, 0, 6),
@@ -563,6 +567,8 @@ pub struct Gpu {
     stills: usize,
     /// Nothing is seen or remembered yet.
     fresh: bool,
+    /// Player sight was on in the last picture.
+    seeing: bool,
     out: RenderTarget,
     timer: Option<Timer>,
     /// What the last picture showed.
@@ -663,6 +669,7 @@ impl Gpu {
             step: 0,
             stills: 0,
             fresh: true,
+            seeing: false,
             out,
             timer: timed.then(Timer::new).flatten(),
             uniforms: [[0.; 4]; 1 + SLOTS],
@@ -968,6 +975,15 @@ impl Gpu {
         self.choice = Default::default();
         self.tick = None;
         self.fresh = true;
+        self.seeing = false;
+    }
+
+    /// The last still is of another time. Nothing of it may get into the memory,
+    /// also not half of it.
+    fn restart_still(&mut self, ctx: Ctx) {
+        self.light[1].forget(ctx);
+        self.still.iter().for_each(|t| t.clear(ctx));
+        (self.step, self.stills) = (0, 0);
     }
 
     /// Bring what the player sees up to date, before the scene is drawn.
@@ -977,9 +993,14 @@ impl Gpu {
         if fresh {
             self.mem.clear(ctx);
             self.guess.clear(ctx);
-            (self.step, self.stills) = (0, 0);
         }
-        let new = |left: f32| match fresh {
+        // After a break the memory of places is still good, but the player may be
+        // elsewhere and the world different.
+        let back = !std::mem::replace(&mut self.seeing, true);
+        if back {
+            self.restart_still(ctx);
+        }
+        let new = |left: f32| match back {
             true => 1.,
             false => 1. - left.powi(seen.ticks.min(60) as i32),
         };
@@ -1034,7 +1055,15 @@ impl Gpu {
         if self.tick.is_some_and(|last| tick < last) {
             self.forget();
         }
-        let small = lamps::small(game);
+        let mut small = lamps::small(game);
+        self.seeing &= seen.is_some();
+        let shown = |i: usize| figures.slots.get(i).map_or(1., |s| s.shown);
+        if let Some(seen) = seen {
+            // Light of somebody hidden still falls through gaps. If none of it gets
+            // to where the player looks, nothing may tell that it is there.
+            let hidden = |l: &Small| l.owner().is_some_and(|i| shown(i) <= 0.);
+            small.retain(|l| !hidden(l) || l.reaches(game.world(), seen.cells));
+        }
         let focus = game.characters().first().map(|c| {
             let (x, y) = c.centre();
             let art = |v: i32| v as f32 * 2. / game::CELL as f32;
@@ -1045,7 +1074,15 @@ impl Gpu {
         let fixed: Vec<_> = small.iter().filter(|l| l.is_fixed()).copied().collect();
         self.choice[1].update(&fixed, None, passed);
         // First, so that they never lack room.
-        scene::action(game, &small, &self.choice[0], &mut self.particles);
+        let view = seen.map(|s| s.cells);
+        scene::action(
+            game,
+            &small,
+            &self.choice[0],
+            shown,
+            view,
+            &mut self.particles,
+        );
         if self.effects {
             self.particles.extend_from_slice(dots);
         }

@@ -9,6 +9,7 @@
 //! state cannot show: shots, impacts, hits and deaths.
 use crate::runner::Runner;
 use game::items::{BLADES, GUNS, KICK, OUTFITS, Strike};
+use game::sight::{Know, Mode, Sight};
 use game::{Action, Bolt, CELL, Character, FULL_HEALTH, Flying, Game, HEIGHT, Hand, Vector, WIDTH};
 
 type Rgb = [u8; 3];
@@ -495,11 +496,12 @@ pub fn draw(game: &Game, effects: &Effects, pixels: &mut [u8]) {
     let mut image = Image {
         pixels: pixels.as_chunks_mut().0,
         width: world.width() as i32,
+        view: None,
     };
     for flying in game.flying().iter().flatten() {
         draw_flying(&mut image, flying);
     }
-    draw_attacks(&mut image, game);
+    draw_attacks(&mut image, game, |_| true);
     for effect in &effects.active {
         if let Kind::Death { character, player } = &effect.kind {
             draw_death(&mut image, character, *player, effect.age);
@@ -509,24 +511,36 @@ pub fn draw(game: &Game, effects: &Effects, pixels: &mut [u8]) {
     for c in game.characters() {
         draw_blade(&mut image, c);
     }
-    draw_front(&mut image, game, effects, None);
+    draw_front(&mut image, game, effects, None, None);
 }
 
 /// What the new look shows over the world and the figures of `runner`: the
 /// reach of attacks, bolts, hits, the aim, bars and numbers. The buffer is as
-/// large as the world and has straight alpha, 0 where there is no mark.
-pub fn draw_marks(game: &Game, effects: &Effects, runner: &Runner, pixels: &mut [u8]) {
+/// large as the world and has straight alpha, 0 where there is no mark. With
+/// `sight`, what belongs to a hidden character is left out, and bolts and impacts
+/// show only in places in view.
+pub fn draw_marks(
+    game: &Game,
+    effects: &Effects,
+    runner: &Runner,
+    sight: Option<&Sight>,
+    pixels: &mut [u8],
+) {
+    let sight = sight.filter(|s| s.mode() != Mode::Off);
     pixels.fill(0);
     let world = game.world();
     let mut image = Image {
         pixels: pixels.as_chunks_mut().0,
         width: world.width() as i32,
+        view: None,
     };
+    let shown = |i: usize| !hidden(sight, i);
     let swinging = |c: &Character| c.swing.action != Action::Idle;
     if game.characters().iter().any(swinging) {
-        draw_attacks(&mut image, game);
+        draw_attacks(&mut image, game, shown);
         // Figures stand in front of these.
-        for (i, c) in game.characters().iter().enumerate() {
+        let everyone = game.characters().iter().enumerate();
+        for (i, c) in everyone.filter(|(i, _)| shown(*i)) {
             runner.cover(i, c, |x, y| {
                 if let Some(pixel) = image.pixel(x, y) {
                     *pixel = [0; 4];
@@ -534,7 +548,7 @@ pub fn draw_marks(game: &Game, effects: &Effects, runner: &Runner, pixels: &mut 
             });
         }
     }
-    draw_front(&mut image, game, effects, Some(runner));
+    draw_front(&mut image, game, effects, Some(runner), sight);
     // The helpers blend as if on black, so colours are dimmed by their alpha.
     for [r, g, b, a] in image.pixels {
         if (1..255).contains(a) {
@@ -546,18 +560,32 @@ pub fn draw_marks(game: &Game, effects: &Effects, runner: &Runner, pixels: &mut 
 }
 
 /// Where attacks reach. Figures cover this.
-fn draw_attacks(image: &mut Image, game: &Game) {
-    for c in game.characters() {
+fn draw_attacks(image: &mut Image, game: &Game, shown: impl Fn(usize) -> bool) {
+    let everyone = game.characters().iter().enumerate();
+    for (_, c) in everyone.filter(|(i, _)| shown(*i)) {
         draw_sweep(image, c);
         draw_kick(image, c);
     }
 }
 
+/// Does the player not know of this character?
+fn hidden(sight: Option<&Sight>, i: usize) -> bool {
+    let mark = sight.and_then(|s| s.marks().get(i));
+    mark.is_some_and(|m| m.know == Know::Hidden)
+}
+
 /// Marks that cover the figures. Without a `runner` the figures are plain.
-fn draw_front(image: &mut Image, game: &Game, effects: &Effects, runner: Option<&Runner>) {
+fn draw_front<'a>(
+    image: &mut Image<'a>,
+    game: &Game,
+    effects: &Effects,
+    runner: Option<&Runner>,
+    sight: Option<&'a Sight>,
+) {
     let characters = game.characters();
     for (i, (seen, c)) in effects.seen.iter().zip(characters).enumerate() {
-        if seen.shot < FLASH_TICKS && c.health != 0 && c.hand == Hand::Gun {
+        let shoots = seen.shot < FLASH_TICKS && c.health != 0 && c.hand == Hand::Gun;
+        if shoots && !hidden(sight, i) {
             let muzzle = match runner {
                 Some(runner) => runner.muzzle(i, c),
                 None => Some(plain_muzzle(c)),
@@ -567,15 +595,21 @@ fn draw_front(image: &mut Image, game: &Game, effects: &Effects, runner: Option<
             }
         }
     }
+    // These belong to a place and not to somebody.
+    image.view = sight.map(Sight::view);
     for bolt in game.bolts().iter().flatten() {
         // The gun covers the way of the first tick.
         let new = bolt.fired_at + 1 == game.world().tick();
         draw_bolt(image, bolt, if new { 0 } else { i32::MAX });
     }
     for effect in &effects.active {
+        image.view = None;
         match effect.kind {
-            Kind::Impact(colour) => draw_burst(image, effect.at, effect.age, colour),
-            Kind::Hit { target, .. } if effect.age < HIT_TICKS => {
+            Kind::Impact(colour) => {
+                image.view = sight.map(Sight::view);
+                draw_burst(image, effect.at, effect.age, colour);
+            }
+            Kind::Hit { target, .. } if effect.age < HIT_TICKS && !hidden(sight, target) => {
                 // Follow the target, since most attacks push it.
                 let (x, y) = characters
                     .get(target)
@@ -587,10 +621,12 @@ fn draw_front(image: &mut Image, game: &Game, effects: &Effects, runner: Option<
             _ => {}
         }
     }
+    image.view = None;
     if let Some(player) = characters.first() {
         draw_aim(image, player);
     }
-    for (i, c) in characters.iter().enumerate().rev() {
+    let everyone = characters.iter().enumerate().rev();
+    for (i, c) in everyone.filter(|(i, _)| !hidden(sight, *i)) {
         draw_bars(image, c, i == 0, game.world().tick());
     }
     for effect in &effects.active {
@@ -599,6 +635,7 @@ fn draw_front(image: &mut Image, game: &Game, effects: &Effects, runner: Option<
             points,
             line,
         } = effect.kind
+            && !hidden(sight, target)
         {
             let (x, y) = characters
                 .get(target)
@@ -1011,15 +1048,25 @@ type Muzzle = ((f32, f32), (f32, f32));
 struct Image<'a> {
     pixels: &'a mut [[u8; 4]],
     width: i32,
+    /// What the player sees of each cell. Only what is in view is drawn.
+    view: Option<&'a [u8]>,
 }
+
+/// The view from which a mark shows, about half way from none to clear.
+const IN_VIEW: u8 = 83;
 
 impl Image<'_> {
     fn pixel(&mut self, x: i32, y: i32) -> Option<&mut [u8; 4]> {
         if !(0..self.width).contains(&x) || y < 0 {
             return None;
         }
-        self.pixels
-            .get_mut(y as usize * self.width as usize + x as usize)
+        let i = y as usize * self.width as usize + x as usize;
+        if let Some(view) = self.view
+            && view.get(i).is_none_or(|v| *v < IN_VIEW)
+        {
+            return None;
+        }
+        self.pixels.get_mut(i)
     }
 
     /// Separates bright art from any material behind it.
@@ -1472,6 +1519,7 @@ mod tests {
         paint(&mut Image {
             pixels: &mut pixels,
             width,
+            view: None,
         });
         pixels
     }
@@ -2305,12 +2353,13 @@ mod tests {
             let mut image = Image {
                 pixels: parts.as_chunks_mut().0,
                 width: 320,
+                view: None,
             };
             for flying in game.flying().iter().flatten() {
                 draw_flying(&mut image, flying);
             }
             draw_characters(&mut image, game.characters(), game.world().tick());
-            draw_marks(game, effects, &runner, &mut marks);
+            draw_marks(game, effects, &runner, None, &mut marks);
             let cells = |p: &[u8]| p.as_chunks::<4>().0.to_vec();
             for (i, ((want, below), mark)) in cells(&whole)
                 .into_iter()
@@ -2343,7 +2392,7 @@ mod tests {
                 return;
             }
             let mut marks = vec![0; game.world().cells().len() * 4];
-            draw_marks(game, effects, &runner, &mut marks);
+            draw_marks(game, effects, &runner, None, &mut marks);
             runner.cover(0, player, |x, y| {
                 all += 1;
                 covered += usize::from(marks[(y * 320 + x) as usize * 4 + 3] != 0);
@@ -2389,5 +2438,76 @@ mod tests {
         let tail = |cells: Vec<(i32, i32)>| cells.iter().map(|c| c.0).min().unwrap();
         let (new, old) = (tail(shown(0)), tail(shown(i32::MAX)));
         assert_eq!(new - old, GUN_LOOKS[0].tail);
+    }
+
+    /// A hurt guard below the floor on which the player stands, and one behind
+    /// cover, with numbers that rise into view.
+    #[test]
+    fn nothing_marks_a_hidden_guard() {
+        use game::scene::Description;
+        use sim::{Cell, Material, World};
+        let mut world = World::new(320, 180, 1).unwrap();
+        for [left, top, right, bottom] in
+            [[0, 100, 320, 102], [0, 120, 320, 180], [130, 80, 134, 100]]
+        {
+            for (x, y) in (top..bottom).flat_map(|y| (left..right).map(move |x| (x, y))) {
+                world.set(x, y, Cell::new(Material::Alloy)).unwrap();
+            }
+        }
+        let body = |x: i32, feet: i32| {
+            let place = (x * CELL, (feet - HEIGHT) * CELL);
+            Character::new(place, game::Loadout::default())
+        };
+        let mut scene = Description::new(world);
+        scene.characters = vec![body(100, 100), body(100, 120), body(140, 100)];
+        for c in &mut scene.characters[1..] {
+            c.health = FULL_HEALTH / 2;
+        }
+        let game = Game::from_scene(scene);
+        let mut sight = Sight::new(Mode::Round);
+        sight.look(&game);
+        let know = |i: usize| sight.marks()[i].know;
+        assert_eq!([know(1), know(2)], [Know::Hidden; 2]);
+        let hit = |target| Effect {
+            kind: Kind::Hit {
+                target,
+                points: 20,
+                line: 1,
+            },
+            at: (0, 0),
+            age: 0,
+        };
+        let shot = |x, y| Effect {
+            kind: Kind::Impact(RED),
+            at: (x, y),
+            age: 0,
+        };
+        let mut effects = Effects {
+            active: vec![hit(1), hit(2), shot(200, 110)],
+            ..Effects::default()
+        };
+        let runner = crate::runner::tests::runner();
+        let marks = |effects: &Effects, sight| {
+            let mut pixels = vec![0; 320 * 180 * 4];
+            draw_marks(&game, effects, &runner, sight, &mut pixels);
+            pixels
+        };
+        let count = |pixels: &[u8]| {
+            let pixels = pixels.as_chunks::<4>().0.iter();
+            pixels.filter(|p| p[3] > 0).count()
+        };
+        let mut pixels = vec![0; 320 * 180 * 4];
+        let mut image = Image {
+            pixels: pixels.as_chunks_mut().0,
+            width: 320,
+            view: None,
+        };
+        draw_aim(&mut image, &game.characters()[0]);
+        let aim = count(&pixels);
+        assert_eq!(count(&marks(&effects, Some(&sight))), aim);
+        assert!(count(&marks(&effects, None)) > aim + 100);
+        // The player's own, and what hits a place in view.
+        effects.active = vec![hit(0), shot(80, 80)];
+        assert!(count(&marks(&effects, Some(&sight))) > aim + 40);
     }
 }

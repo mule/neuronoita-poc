@@ -149,6 +149,8 @@ pub struct Sight {
     pass: Vec<u16>,
     /// The next look has nothing older to go by.
     fresh: bool,
+    /// The setting changed, so the next look may be at the same tick again.
+    again: bool,
     rows: [Vec<u32>; 2],
     /// 65536 divided by the index.
     share: Vec<u32>,
@@ -193,6 +195,7 @@ impl Sight {
             aim: (0, 0),
             pass: vec![],
             fresh: true,
+            again: false,
             rows: [vec![], vec![]],
             share: vec![],
             far: vec![],
@@ -216,9 +219,19 @@ impl Sight {
         self.fresh = true;
     }
 
-    /// The viewer's setting. It shows with the next look.
+    /// The viewer's setting. The next look shows all of it at once, and nothing
+    /// gets older with that look.
     pub fn set(&mut self, mode: Mode) {
+        if mode == self.mode {
+            return;
+        }
+        if self.mode == Mode::Off {
+            // They tell where everybody is.
+            self.marks.clear();
+        }
+        self.marks.iter_mut().for_each(|m| m.hold = 0);
         self.mode = mode;
+        self.again = true;
     }
     pub fn mode(&self) -> Mode {
         self.mode
@@ -239,6 +252,7 @@ impl Sight {
             ..Mark::default()
         };
         let off = self.mode == Mode::Off;
+        let older = u16::from(!std::mem::take(&mut self.again));
         let you = match everyone.first() {
             Some(you) if !off => you,
             _ => {
@@ -258,7 +272,7 @@ impl Sight {
         self.marks[0] = seen(you);
         for (i, c) in everyone.iter().enumerate().skip(1) {
             let guard = game.guards().iter().find(|g| usize::from(g.character) == i);
-            self.judge(i, you, c, guard, game.visibility(i));
+            self.judge(i, you, c, guard, game.visibility(i), older);
         }
         self.hear(game, you);
     }
@@ -290,7 +304,11 @@ impl Sight {
     }
 
     fn stand(&mut self, w: &World, you: &Character) {
-        let eye = eye(you);
+        // The head can be outside, above the world for example. It looks in from
+        // the edge.
+        let (x, y) = eye(you);
+        let inside = |v: i32, size: usize| v.clamp(0, size.max(1) as i32 - 1);
+        let eye = (inside(x, self.size.0), inside(y, self.size.1));
         let side = if self.aim.0 < 0 { -1 } else { 1 };
         let other = |way, steps| Some(lean(w, eye, way, steps)).filter(|&at| at != eye);
         self.eyes = [Some(eye), other((side, 0), LEAN), other((0, -1), STRETCH)];
@@ -398,7 +416,16 @@ impl Sight {
         best
     }
 
-    fn judge(&mut self, i: usize, you: &Character, c: &Character, g: Option<&Guard>, lit: u8) {
+    /// `older` is the ticks since the last look.
+    fn judge(
+        &mut self,
+        i: usize,
+        you: &Character,
+        c: &Character,
+        g: Option<&Guard>,
+        lit: u8,
+        older: u16,
+    ) {
         let seen = self.on_body(c);
         // It is not there any more if the player can see the place.
         let last = self.marks[i].last;
@@ -424,8 +451,12 @@ impl Sight {
             (m.last, m.age, m.empty) = (alive.then_some(*c), 0, 0);
             return;
         }
-        m.age = m.age.saturating_add(1);
-        m.empty = if empty { m.empty.saturating_add(1) } else { 0 };
+        m.age = m.age.saturating_add(older);
+        m.empty = if empty {
+            m.empty.saturating_add(older as u8)
+        } else {
+            0
+        };
         if m.empty > EMPTY || m.age > FADE {
             m.last = None;
         }
@@ -977,5 +1008,60 @@ mod tests {
         assert!(high - low < 30 && low > 60, "{low} to {high}");
         assert!(at(&s, 200, 90) > 230, "{}", at(&s, 200, 90));
         assert_eq!(game.characters[0].health, FULL_HEALTH);
+    }
+
+    /// Above the top of the world, for example.
+    #[test]
+    fn eyes_outside_the_world_look_in_from_its_edge() {
+        for (w, h) in [(40, 30), (1, 1), (7, 50)] {
+            for (x, y) in [(-4, -2), (-60, 3), (w + 9, h + 9), (3, -40), (w - 2, h)] {
+                for (mode, right) in [Mode::Round, Mode::Aimed].map(|m| (m, x < 0)) {
+                    let world = World::new(w as u32, h as u32, 1).unwrap();
+                    let mut scene = scene::Description::new(world);
+                    let you = Character::new((x * CELL, y * CELL), Loadout::default());
+                    scene.characters.push(you);
+                    let mut game = Game::from_scene(scene);
+                    game.characters[0].input.aim = (if right { 60 } else { -60 }, 10);
+                    let mut s = Sight::new(mode);
+                    s.look(&game);
+                    assert!(s.view().contains(&255), "{w} {h} {x} {y} {mode:?}");
+                }
+            }
+        }
+    }
+
+    /// Everybody is known in Off. That is forgotten, and only that.
+    #[test]
+    fn a_new_setting_shows_at_once_and_ages_nothing() {
+        let wall = (Alloy, [150, 0, 152, FLOOR]);
+        let hidden = game(&[GROUND, wall], (100, FLOOR), &[(200, FLOOR, true)]);
+        let mut s = Sight::new(Mode::Off);
+        s.look(&hidden);
+        assert!(s.marks()[1].last.is_some());
+        s.set(Mode::Round);
+        s.look(&hidden);
+        assert!(s.marks()[1].know == Know::Hidden && s.marks()[1].last.is_none());
+
+        // Seen, and then behind a new wall for 30 ticks.
+        let open = game(&[GROUND], (100, FLOOR), &[(200, FLOOR, true)]);
+        let mut s = Sight::new(Mode::Round);
+        s.look(&open);
+        (0..30).for_each(|_| s.look(&hidden));
+        let age = s.marks()[1].age;
+        assert!(age > 15 && s.marks()[1].last.is_some());
+        s.set(Mode::Aimed);
+        s.look(&hidden);
+        assert_eq!(s.marks()[1].age, age);
+        s.look(&hidden);
+        assert_eq!(s.marks()[1].age, age + 1);
+        // Nobody stays for ten ticks when the setting hides them.
+        let mut behind = game(&[GROUND], (100, FLOOR), &[(200, FLOOR, true)]);
+        behind.characters[0].input.aim = (-60, 0);
+        let mut s = Sight::new(Mode::Round);
+        s.look(&behind);
+        assert!(s.marks()[1].know == Know::Seen);
+        s.set(Mode::Aimed);
+        s.look(&behind);
+        assert!(s.marks()[1].know == Know::Hidden);
     }
 }

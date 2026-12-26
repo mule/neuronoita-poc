@@ -16,6 +16,8 @@ const FADE: f32 = 12.0;
 /// A waiting lamp takes a place only if it is this much stronger. Otherwise two
 /// equal ones would take turns.
 const LEAD: f32 = 1.4;
+/// Up to this view the picture shows nothing of a place. See `SEE`.
+pub const UNSEEN: u8 = 12;
 
 /// How strong shadows look. Only the picture knows of it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -137,6 +139,77 @@ impl Small {
     pub fn is_fixed(&self) -> bool {
         matches!(self.key, Key::Lamp(_))
     }
+    /// The character who has it.
+    pub fn owner(&self) -> Option<usize> {
+        match self.key {
+            Key::Lamp(_) => None,
+            Key::Torch(i) | Key::Flash(i) | Key::Jet(i) => Some(i),
+        }
+    }
+
+    /// Does its light fall straight on an open place that the player sees? `view`
+    /// has four bytes for each cell, the first is the view. It walks from cell to
+    /// cell as `WALK` does, on lines to all around, until one gets there.
+    pub fn reaches(&self, world: &sim::World, view: &[u8]) -> bool {
+        let (w, h) = (world.width() as i32, world.height() as i32);
+        let (cells, view) = (world.cells(), view.as_chunks::<4>().0);
+        let from = (self.at.0 / 2.0, self.at.1 / 2.0);
+        let start = (from.0.floor() as i32, from.1.floor() as i32);
+        // The strongest that any contrast makes it.
+        let power = grey(self.light) * 1.2;
+        let edge = game::light::CONE;
+        let edge = (edge.0 as f32 / 1024.0, edge.1 as f32 / 1024.0);
+        let weak = |(x, y): (i32, i32), left: f32| {
+            let v = (
+                2.0 * (x as f32 + 0.5 - from.0),
+                2.0 * (y as f32 + 0.5 - from.1),
+            );
+            let far = v.0.hypot(v.1);
+            let beam = self.way.map_or(1.0, |way| {
+                let along = (v.0 * way.0 + v.1 * way.1) / far.max(0.01);
+                ((along - edge.1) / (edge.0 - edge.1)).clamp(0.0, 1.0) + self.spill
+            });
+            power * left * beam < super::FAINT * (far * far + 16.0).sqrt()
+        };
+        let line = |to: (i32, i32)| {
+            let d = (to.0 as f32 + 0.5 - from.0, to.1 as f32 + 0.5 - from.1);
+            let step = (d.0.signum() as i32, d.1.signum() as i32);
+            let slow = (1.0 / d.0.abs().max(1e-5), 1.0 / d.1.abs().max(1e-5));
+            let part = |v: f32, d: f32| if d > 0.0 { 1.0 - v.fract() } else { v.fract() };
+            let mut next = (part(from.0, d.0) * slow.0, part(from.1, d.1) * slow.1);
+            let (mut at, mut left) = (start, 1.0);
+            while (0..w).contains(&at.0) && (0..h).contains(&at.1) {
+                let i = (at.1 * w + at.0) as usize;
+                match cells[i].material {
+                    Material::Alloy => return false,
+                    Material::Regolith => left *= 0.3,
+                    _ if view[i][0] > UNSEEN && !weak(at, left) => return true,
+                    _ => {}
+                }
+                if left < 0.01 || at == to {
+                    return false;
+                }
+                if next.0 < next.1 {
+                    (at.0, next.0) = (at.0 + step.0, next.0 + slow.0);
+                } else {
+                    (at.1, next.1) = (at.1 + step.1, next.1 + slow.1);
+                }
+            }
+            false
+        };
+        // Lines to every cell of an edge pass through every cell inside it.
+        let far = (power * (1.0 + self.spill) / super::FAINT / 2.0).min(1e4) as i32 + 1;
+        let across = (start.0 - far).max(0)..(start.0 + far + 1).min(w);
+        let down = (start.1 - far).max(0)..(start.1 + far + 1).min(h);
+        let ends = |r: &std::ops::Range<i32>| [r.start, r.end - 1];
+        ends(&down)
+            .into_iter()
+            .any(|y| across.clone().any(|x| line((x, y))))
+            || ends(&across)
+                .into_iter()
+                .any(|x| down.clone().any(|y| line((x, y))))
+    }
+
     /// How bright its own colour is, from 0 to 1.
     pub fn glow(&self) -> f32 {
         self.hue
@@ -816,5 +889,61 @@ mod tests {
         assert_eq!((places[1][1][0], places[1][1][3]), (3.0, -1.0));
         assert_eq!(places[1][3], [1.0, 1.0, 1.0, 0.0]);
         assert!(places[2..].iter().flatten().flatten().all(|v| *v == 0.0));
+    }
+
+    #[test]
+    fn light_reaches_a_view_through_a_gap_and_only_there() {
+        let mut world = sim::World::new(320, 180, 1).unwrap();
+        let wall = |world: &mut sim::World, y: std::ops::Range<u32>, m| {
+            y.for_each(|y| world.set(150, y, Cell::new(m)).map(drop).unwrap());
+        };
+        wall(&mut world, 0..180, Material::Alloy);
+        // The player sees all to the left of the wall.
+        let view: Vec<u8> = (0..320 * 180)
+            .flat_map(|i| [if i % 320 < 150 { 255 } else { 0 }, 0, 0, 0])
+            .collect();
+        let beam = |x: f32, y: f32| Small {
+            at: (400.0, 200.0),
+            way: Some((x, y)),
+            spill: 0.0,
+            light: [3.0; 3],
+            ..torch(1)
+        };
+        let round = Small {
+            way: None,
+            ..beam(0.0, 0.0)
+        };
+        assert!(!round.reaches(&world, &view));
+        // One cell is enough, but only for a beam that goes there.
+        wall(&mut world, 100..101, Material::Empty);
+        assert!(round.reaches(&world, &view));
+        assert!(beam(-1.0, 0.0).reaches(&world, &view));
+        assert!(!beam(1.0, 0.0).reaches(&world, &view));
+        assert!(!beam(-0.7, -0.7).reaches(&world, &view));
+        // Nobody looks there.
+        assert!(!round.reaches(&world, &vec![0; view.len()]));
+        // Too weak to be drawn so far away.
+        let weak = Small {
+            light: [0.05; 3],
+            ..round
+        };
+        assert!(!weak.reaches(&world, &view));
+        // Dust dims it, and a heap blocks it.
+        let dust = |world: &mut sim::World, x: std::ops::Range<u32>| {
+            x.for_each(|x| {
+                world
+                    .set(x, 100, Cell::new(Material::Regolith))
+                    .map(drop)
+                    .unwrap()
+            });
+        };
+        dust(&mut world, 150..151);
+        assert!(round.reaches(&world, &view));
+        dust(&mut world, 150..156);
+        assert!(!round.reaches(&world, &view));
+        // Also from outside the world.
+        for at in [(-9.0, 50.0), (700.0, 400.0)] {
+            assert!(!Small { at, ..round }.reaches(&world, &view));
+        }
     }
 }

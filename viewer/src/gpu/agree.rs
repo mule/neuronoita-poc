@@ -395,6 +395,67 @@ pub fn hidden_guards() -> [Moment; 2] {
     })
 }
 
+/// Rooms on both sides of a wall, with a lamp on the right and eight or one on the
+/// left. The player stands on the left. `metal` is more metal.
+fn two_rooms(lamps: i16, you: i32, metal: &[[u32; 4]], others: &[Character]) -> Game {
+    let mut world = World::new(CELLS.0, CELLS.1, 42).unwrap();
+    let rooms = [[0, 154, 320, 180], [150, 0, 153, 154]];
+    for &[left, top, right, bottom] in rooms.iter().chain(metal) {
+        for (x, y) in (top..bottom).flat_map(|y| (left..right).map(move |x| (x, y))) {
+            world.set(x, y, Cell::new(Material::Alloy)).unwrap();
+        }
+    }
+    let mut scene = scene::Description::new(world);
+    let xs = (0..lamps).map(|i| 24 + 32 * i).chain([500]);
+    scene.lamps = xs
+        .enumerate()
+        .map(|(i, x)| Lamp {
+            id: i as u8,
+            area: [x, 230, x + 6, 234],
+            ..scene::arena(42).lamps[7]
+        })
+        .collect();
+    let place = (you * CELL, (154 - game::HEIGHT) * CELL);
+    scene.characters = vec![Character::new(place, Loadout::default())];
+    scene.characters.extend(others);
+    Game::from_scene(scene)
+}
+
+/// Somebody out of sight without and with a torch: first behind a wall without a
+/// gap, next to eight lamps that the player sees, then below a gap that the beam
+/// goes through. Its place, in cells, is always dark.
+pub const HIDDEN_AT: i32 = 215;
+pub fn hidden_torches() -> [[Moment; 2]; 2] {
+    [false, true].map(|gap| {
+        [false, true].map(|torch| {
+            let place = (HIDDEN_AT * CELL, (154 - game::HEIGHT) * CELL);
+            let mut other = Character::new(place, game::items::GUARD);
+            other.torch = torch;
+            other.facing_right = false;
+            other.input.aim = (-60, -40);
+            let mut game = two_rooms(if gap { 1 } else { 8 }, 60, &[], &[other]);
+            if gap {
+                for (x, y) in (90..112).flat_map(|y| (150..153).map(move |x| (x, y))) {
+                    let empty = Cell::new(Material::Empty);
+                    game.world_mut().set(x, y, empty).unwrap();
+                }
+            }
+            let name = format!("gap: {gap}, torch: {torch}");
+            (name, vec![Input::default(); 20], game)
+        })
+    })
+}
+
+/// The player on the left with a crate in the right room, on the right without
+/// it, and on the left again. In between, player sight is off for a while.
+pub fn away_and_back() -> [Moment; 3] {
+    let with = [[230, 120, 260, 154]];
+    [(60, &with[..]), (190, &[]), (60, &[])].map(|(you, metal)| {
+        let game = two_rooms(1, you, metal, &[]);
+        (format!("player at {you}"), vec![Input::default(); 20], game)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

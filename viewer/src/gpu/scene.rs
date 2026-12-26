@@ -1,6 +1,6 @@
 //! What the renderer needs to know about one moment of the game, without
 //! touching the graphics card.
-use super::lamps::{Choice, Small};
+use super::lamps::{Choice, Small, UNSEEN};
 use game::{CELL, Game, Lamp, MAX_CHARACTERS};
 use sim::Material;
 use viewer::{
@@ -237,8 +237,16 @@ pub fn contacts(lamps: &[Lamp]) -> Vec<[u8; 4]> {
 /// What shines and moves. Jets, gun flashes and torches come from the game's
 /// list, each as strong as in the rules. Here is only the part of their light
 /// that throws no sharp shadows. A bolt's light is not in the rules. It is only
-/// for the picture.
-pub fn action(game: &Game, small: &[Small], choice: &Choice, dots: &mut Vec<Dot>) {
+/// for the picture, so there is none out of sight. `shown` is how much of a
+/// character shows, and `view` has four bytes for each cell, first the view.
+pub fn action(
+    game: &Game,
+    small: &[Small],
+    choice: &Choice,
+    shown: impl Fn(usize) -> f32,
+    view: Option<&[u8]>,
+    dots: &mut Vec<Dot>,
+) {
     let mut add = |kind, at, half, colour: [f32; 3], strength: f32| {
         let [r, g, b] = colour.map(|c| c * strength);
         dots.push(Dot {
@@ -250,7 +258,16 @@ pub fn action(game: &Game, small: &[Small], choice: &Choice, dots: &mut Vec<Dot>
     };
     let square = |colour: [u8; 3]| colour.map(|c| (f32::from(c) / 255.0).powi(2));
     let pixels = |v: i32| v as f32 * 2.0 / CELL as f32;
-    for bolt in game.bolts().iter().flatten() {
+    let in_view = |(x, y): (i32, i32)| {
+        let Some(view) = view else { return true };
+        let world = game.world();
+        let (x, y) = (x.div_euclid(CELL), y.div_euclid(CELL));
+        let inside = (0..world.width() as i32).contains(&x) && y >= 0;
+        let at = 4 * (y * world.width() as i32 + x);
+        inside && view.get(at as usize).is_some_and(|v| *v > UNSEEN)
+    };
+    let bolts = game.bolts().iter().flatten();
+    for bolt in bolts.filter(|b| in_view(b.position)) {
         let at = (pixels(bolt.position.0), pixels(bolt.position.1));
         let colour = square(sprite::gun_colour(bolt.gun));
         add(Kind::Glow, at, 7.0, colour, 1.6);
@@ -267,7 +284,9 @@ pub fn action(game: &Game, small: &[Small], choice: &Choice, dots: &mut Vec<Dot>
             let strength = soft * std::f32::consts::TAU / area;
             add(Kind::Light, light.at, half, colour, strength);
         }
-        // A faint haze around it. The sprites have the flames and flashes.
+        // A faint haze around it. The sprites have the flames and flashes. It is
+        // part of the source, and could reach over a wall.
+        let source = light.owner().map_or(1.0, &shown);
         let power = super::lamps::grey(colour);
         let seen = (power / 12.0).min(1.0);
         let tint = colour.map(|c| c / power.max(1e-6));
@@ -276,7 +295,7 @@ pub fn action(game: &Game, small: &[Small], choice: &Choice, dots: &mut Vec<Dot>
             light.at,
             14.0,
             tint,
-            0.25 * seen.sqrt() * light.glow(),
+            0.25 * seen.sqrt() * light.glow() * source,
         );
     }
 }
@@ -437,7 +456,14 @@ mod tests {
         game.step(Input { held, aim: (30, 0) });
         let mut dots = vec![];
         // Without a choice nothing is sharp, so all of the light is soft.
-        action(game, &small(game), &Choice::default(), &mut dots);
+        action(
+            game,
+            &small(game),
+            &Choice::default(),
+            |_| 1.0,
+            None,
+            &mut dots,
+        );
         dots
     }
 

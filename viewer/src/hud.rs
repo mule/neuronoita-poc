@@ -3,7 +3,7 @@
 //! small gaps of the view. The light bar and the guards' suspicion follow in
 //! E4.11.
 use game::{
-    CELL, Character, Game, HEIGHT, MAX_CHARACTERS, WIDTH,
+    Game, MAX_CHARACTERS,
     sight::{self, FADE, Know, Mark, Sight, Sound},
 };
 use sim::{Material::*, World};
@@ -114,14 +114,24 @@ enum Kind {
 impl Hints {
     /// Call after each `Sight::look`.
     pub fn after(&mut self, sight: &Sight, game: &Game) {
+        self.heard.iter_mut().for_each(|h| h.1 += 1);
+        self.heard.retain(|h| h.1 < HEARD);
+        self.heard.extend(sight.sounds().iter().map(|s| (*s, 0)));
+        self.update(sight, game);
+    }
+
+    /// Call after a look at the same tick with another setting. All of the change
+    /// shows at once, nothing gets older, and nothing is heard twice.
+    pub fn again(&mut self, sight: &Sight, game: &Game) {
+        self.started = false;
+        self.update(sight, game);
+    }
+
+    fn update(&mut self, sight: &Sight, game: &Game) {
         let first = !std::mem::replace(&mut self.started, true);
         for (show, mark) in self.shows.iter_mut().zip(sight.marks()) {
             show.after(mark, first);
         }
-        self.heard.iter_mut().for_each(|h| h.1 += 1);
-        self.heard.retain(|h| h.1 < HEARD);
-        self.heard.extend(sight.sounds().iter().map(|s| (*s, 0)));
-
         let world = game.world();
         let count = world.cells().len();
         self.known.resize(count, false);
@@ -244,68 +254,6 @@ impl Show {
     }
 }
 
-/// Take away the bars, flashes, hits and bolts that the player cannot see. The
-/// picture has one RGBA pixel for each cell. Off leaves all of them.
-pub fn hide(pixels: &mut [u8], game: &Game, sight: &Sight) {
-    if sight.mode() == sight::Mode::Off {
-        return;
-    }
-    let everyone = game.characters();
-    let cell = |c: &Character| (c.position.0.div_euclid(CELL), c.position.1.div_euclid(CELL));
-    let width = game.world().width() as i32;
-    for (i, (pixel, &view)) in pixels
-        .as_chunks_mut::<4>()
-        .0
-        .iter_mut()
-        .zip(sight.view())
-        .enumerate()
-    {
-        if pixel[3] == 0 {
-            continue;
-        }
-        let (x, y) = (i as i32 % width, i as i32 / width);
-        if everyone.first().is_some_and(|c| aims_through(c, (x, y))) {
-            continue;
-        }
-        let living = everyone.iter().zip(sight.marks());
-        let mut living = living.filter(|(c, _)| c.health != 0);
-        // The bar over a head can reach into view when the head does not.
-        let over = |c: &Character| {
-            let (left, top) = cell(c);
-            (left - 3..left + WIDTH + 3).contains(&x) && (top - 7..top).contains(&y)
-        };
-        let bar = |(c, m): (&Character, &Mark)| m.know == Know::Hidden && over(c);
-        // What belongs to somebody shows with them, also over a dark place.
-        let far = |c: &Character| {
-            let (left, top) = cell(c);
-            (left + WIDTH / 2 - x)
-                .abs()
-                .max((top + HEIGHT / 2 - y).abs())
-        };
-        let near = living.clone().min_by_key(|(c, _)| far(c));
-        let keep = if near.is_some_and(|(c, m)| m.know != Know::Hidden && far(c) <= 18) {
-            1.0
-        } else if living.any(bar) {
-            0.0
-        } else {
-            let t = ((f32::from(view) / 255.0 - 0.05) / 0.55).clamp(0.0, 1.0);
-            t * t * (3.0 - 2.0 * t)
-        };
-        pixel[3] = (f32::from(pixel[3]) * keep) as u8;
-    }
-}
-
-/// The mark of the player's aim shows everywhere. See `draw_aim` in sprite.rs.
-fn aims_through(c: &Character, (x, y): (i32, i32)) -> bool {
-    let (from, aim) = (c.shoulder(), c.aim());
-    let length = (aim.0 as f32).hypot(aim.1 as f32);
-    let v =
-        [(x, from.0), (y, from.1)].map(|(at, from)| (at * CELL - from) as f32 / CELL as f32 + 0.5);
-    let along = (v[0] * aim.0 as f32 + v[1] * aim.1 as f32) / length;
-    let aside = (v[0] * aim.1 as f32 - v[1] * aim.0 as f32) / length;
-    (14.0..21.0).contains(&along) && aside.abs() < 2.6
-}
-
 /// The view of a guard, in cells: the eye, then for each ray the points up to
 /// which it is sure to notice the player, may do so, and sees at all.
 pub struct Cone {
@@ -365,7 +313,9 @@ pub fn rings(age: u32) -> [(f32, f32); 2] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use game::{FULL_HEALTH, Guard, Input, Loadout, items, scene::Description, sight::Mode};
+    use game::{
+        CELL, Character, Guard, HEIGHT, Input, Loadout, items, scene::Description, sight::Mode,
+    };
     use sim::{Cell, Material};
 
     const FLOOR: i32 = 100;
@@ -479,35 +429,6 @@ mod tests {
         assert_eq!([next(), next(), next()], [0.34, 0.68, 1.0]);
     }
 
-    /// A pixel over each head, one for a bolt in the dark and one in view.
-    #[test]
-    fn marks_of_hidden_guards_go_and_the_aim_stays() {
-        let mut game = game(&[[150, 60, 152, FLOOR]], 100, &[130, 180]);
-        game.step(Input {
-            held: 0,
-            aim: (60, 0),
-        });
-        let (sight, _) = look(&game, 3);
-        let know = |i: usize| sight.marks()[i].know;
-        assert_eq!((know(1), know(2)), (Know::Seen, Know::Hidden));
-        let head = FLOOR - HEIGHT - 5;
-        // The mark of the aim ends 18 cells from the shoulder.
-        let aim = (103 + 17, FLOOR - HEIGHT + 2);
-        let places = [(130, head), (180, head), (220, 90), (60, 50), aim];
-        let left = |sight: &Sight| {
-            let mut pixels = vec![0; 320 * 180 * 4];
-            let at = |(x, y): (i32, i32)| ((y * 320 + x) * 4) as usize;
-            for p in places {
-                pixels[at(p)..][..4].fill(200);
-            }
-            hide(&mut pixels, &game, sight);
-            places.map(|p| pixels[at(p) + 3])
-        };
-        assert_eq!(left(&sight), [200, 0, 0, 200, 200]);
-        assert_eq!(left(&Sight::new(Mode::Off)), [200; 5]);
-        assert_eq!(game.characters()[2].health, FULL_HEALTH);
-    }
-
     #[test]
     fn a_wall_cuts_the_view_of_a_guard() {
         let game = game(&[[120, 0, 122, FLOOR]], 40, &[200]);
@@ -551,5 +472,24 @@ mod tests {
             assert!(hints.heard().iter().all(|(_, age)| *age < HEARD));
         }
         assert!(most > 0);
+    }
+
+    /// K while the game is paused looks at the same tick again.
+    #[test]
+    fn another_setting_ages_no_sound() {
+        let game = game(&[[120, 0, 122, FLOOR]], 100, &[140]);
+        let (mut sight, mut hints) = look(&game, 3);
+        let step = Sound {
+            at: (140, FLOOR),
+            reach: 60,
+            voice: None,
+        };
+        hints.heard = vec![(step, 40)];
+        for mode in [Mode::Aimed, Mode::Round].repeat(20) {
+            sight.set(mode);
+            sight.look(&game);
+            hints.again(&sight, &game);
+        }
+        assert_eq!(hints.heard(), [(step, 40)]);
     }
 }

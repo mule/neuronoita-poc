@@ -328,20 +328,26 @@ impl Play {
             Mode::Round => self.sight.set(Mode::Aimed),
             Mode::Aimed => self.sight.set(Mode::Off),
             Mode::Off => {
-                // Marks from before would be of places long left.
-                self.sight = Sight::new(Mode::Round);
+                self.sight.set(Mode::Round);
                 self.hints.resume();
             }
         }
-        // A pause must show all of the change. Usually it takes some ticks.
-        let looks = if session.paused() { 20 } else { 1 };
-        (0..looks).for_each(|_| self.look(session.game()));
+        if !self.hides() {
+            return;
+        }
+        // The same tick again, so what was heard and seen does not get older.
+        self.sight.look(session.game());
+        self.hints.again(&self.sight, session.game());
+        if session.paused() {
+            // No ticks follow in which the view could open and close.
+            self.ticks += 60;
+        }
     }
 
     /// Does the picture hide what the player does not see? Not while painting,
     /// because paint may go anywhere.
     fn hides(&self) -> bool {
-        self.sight.mode() != Mode::Off && !self.painting
+        self.runner.is_some() && self.sight.mode() != Mode::Off && !self.painting
     }
 
     fn mouse_attacks(&mut self, brush: &mut Brush, toggle: bool) -> bool {
@@ -1068,32 +1074,119 @@ impl Scenery {
             self.stage(runner, &mut game, &inputs);
             self.draw(&game, runner, &[], view, None);
             let open = self.gpu.picture().get_texture_data().bytes;
-            self.gpu.forget();
-            let (mut sight, mut hints) = (Sight::new(Mode::Round), Hints::default());
-            for i in 0..24 {
-                sight.look(&game);
-                hints.after(&sight, &game);
-                self.draw(&game, runner, &[], view, Some((&hints, 1)));
-                // Gaps are filled in after some stills, and they may not tell either.
-                if i == 0 {
-                    (0..SETTLE).for_each(|_| self.gpu.draw_still());
-                }
-            }
-            assert!(sight.marks()[1].know == Know::Hidden, "the guard is known");
+            let (mut seen, sight, _) = self.sighted(runner, &game, view);
             let mut marks = vec![0; 320 * 180 * 4];
-            viewer::sprite::draw_marks(&game, &Effects::default(), runner, &mut marks);
-            hud::hide(&mut marks, &game, &sight);
-            // Clear pixels have no colour.
-            marks.as_chunks_mut::<4>().0.iter_mut().for_each(|p| {
-                if p[3] == 0 {
-                    *p = [0; 4];
-                }
-            });
-            let mut seen = self.gpu.picture().get_texture_data().bytes;
+            let effects = Effects::default();
+            viewer::sprite::draw_marks(&game, &effects, runner, Some(&sight), &mut marks);
             seen.extend(marks);
             (seen, open)
         });
         [apart(&a.0, &b.0), apart(&a.1, &b.1)]
+    }
+
+    /// A picture with player sight, once light and memory have settled.
+    fn sighted(&mut self, runner: &Runner, game: &Game, view: Viewport) -> (Vec<u8>, Sight, Hints) {
+        self.gpu.forget();
+        let (mut sight, mut hints) = (Sight::new(Mode::Round), Hints::default());
+        for i in 0..12 {
+            sight.look(game);
+            hints.after(&sight, game);
+            self.draw(game, runner, &[], view, Some((&hints, 4)));
+            // Gaps are filled in after some stills, and they may not tell either.
+            if i == 0 {
+                (0..SETTLE).for_each(|_| self.gpu.draw_still());
+            }
+        }
+        let others = &sight.marks()[1..];
+        assert!(others.iter().all(|m| m.know == Know::Hidden), "seen");
+        (self.gpu.picture().get_texture_data().bytes, sight, hints)
+    }
+
+    /// What the torch of somebody hidden changes in the picture: behind a closed
+    /// wall, then where it shines through a gap: in places out of sight, and in
+    /// places in view.
+    fn beams(&mut self, runner: &mut Runner) -> [u8; 3] {
+        let view = Viewport::fit(&sim::World::new(320, 180, 0).unwrap(), 640.0, 360.0);
+        let [closed, gap] = agree::hidden_torches().map(|pair| {
+            let [off, on] = pair.map(|(_, inputs, mut game)| {
+                self.stage(runner, &mut game, &inputs);
+                assert!(game.lights().len() < 3);
+                self.sighted(runner, &game, view)
+            });
+            (off.0, on.0, on.2)
+        });
+        let width = self.gpu.picture().width() as usize;
+        let cells = gap.2.cells().as_chunks::<4>().0;
+        // The glow of a bright place reaches a little beyond it.
+        let near = |i: usize| {
+            let (x, y) = (i / 4 % width * 320 / width, i / 4 / width * 320 / width);
+            let across = x.saturating_sub(12)..(x + 13).min(320);
+            let mut down = y.saturating_sub(12)..(y + 13).min(180);
+            down.any(|y| across.clone().any(|x| cells[y * 320 + x][0] > 0))
+        };
+        let mut most = [apart(&closed.0, &closed.1), 0, 0];
+        for (i, (a, b)) in gap.0.iter().zip(&gap.1).enumerate() {
+            if a != b {
+                let part = &mut most[1 + usize::from(near(i))];
+                *part = (*part).max(a.abs_diff(*b));
+            }
+        }
+        most
+    }
+
+    /// Player sight comes back after a break in which the player went to another
+    /// room and a crate there vanished. How far is the picture from one of a
+    /// player who only knows that room, in it and after leaving it again? And how
+    /// far is the old room at once from the memory of it?
+    fn returns(&mut self, runner: &mut Runner) -> [u8; 3] {
+        let view = Viewport::fit(&sim::World::new(320, 180, 0).unwrap(), 640.0, 360.0);
+        let moments = agree::away_and_back().map(|(_, inputs, mut game)| {
+            inputs.iter().for_each(|&input| game.step(input));
+            game
+        });
+        let [first, away, back] = &moments;
+        let mut run = |old: bool| {
+            let (mut sight, mut hints) = (Sight::new(Mode::Round), Hints::default());
+            let mut show = |to: &mut Self, game: &Game, times: usize| {
+                runner.restart();
+                runner.tick(game);
+                runner.compose(game, |_| true);
+                for _ in 0..times {
+                    sight.look(game);
+                    hints.after(&sight, game);
+                    to.draw(game, runner, &[], view, Some((&hints, 1)));
+                }
+                to.gpu.picture().get_texture_data().bytes
+            };
+            let mut still = Runner::new(baked());
+            still.tick(away);
+            still.compose(away, |_| true);
+            self.gpu.forget();
+            if old {
+                show(self, first, 1);
+                (0..SETTLE).for_each(|_| self.gpu.draw_still());
+                // Leaves a still half done.
+                show(self, first, 4);
+            }
+            // The break. The view is of the old room when it ends.
+            (0..SETTLE).for_each(|_| self.draw(away, &still, &[], view, None));
+            [(away, 1), (away, 4), (back, 20)].map(|(game, times)| show(self, game, times))
+        };
+        let (new, old) = (run(false), run(true));
+        let width = self.gpu.picture().width() as usize * 4;
+        let half = |bytes: &[u8], right: bool| -> Vec<u8> {
+            // Away from the wall between them, where each glows into the other.
+            let part = if right { 0.7..1.0 } else { 0.0..0.4 };
+            let part = (width as f32 * part.start) as usize..(width as f32 * part.end) as usize;
+            let rows = bytes.chunks_exact(width);
+            rows.flat_map(|row| row[part.clone()].to_vec()).collect()
+        };
+        let right = |i: usize| apart(&half(&new[i], true), &half(&old[i], true));
+        [
+            right(0),
+            right(2),
+            apart(&half(&old[0], false), &half(&old[1], false)),
+        ]
     }
 
     /// The largest difference between the stills of two moments that differ
@@ -1388,12 +1481,11 @@ async fn run(options: Options, tape: Tape) {
             if let Some(runner) = &mut play.runner {
                 let game = session.game();
                 runner.compose(game, |i| is_dummy(game, i));
-                viewer::sprite::draw_marks(game, &play.effects, runner, &mut image.bytes);
+                let sight = hides.then_some(&play.sight);
+                let marks = &mut image.bytes;
+                viewer::sprite::draw_marks(game, &play.effects, runner, sight, marks);
                 let ticks = std::mem::take(&mut play.ticks);
                 let sight = hides.then_some((&play.hints, ticks));
-                if hides {
-                    hud::hide(&mut image.bytes, game, &play.sight);
-                }
                 if std::mem::take(&mut play.restarted) {
                     scenery.gpu.forget();
                 }
@@ -1438,6 +1530,12 @@ async fn run(options: Options, tape: Tape) {
                     let secrets = scenery.secrets(runner);
                     println!("Traces of a hidden guard, and of one in view: {secrets:?}");
                     assert!(secrets[0] <= 1 && secrets[1] > 40, "{secrets:?}");
+                    let beams = scenery.beams(runner);
+                    println!("Traces of a hidden torch: closed, out of sight, in view: {beams:?}");
+                    assert!(beams[0] <= 1 && beams[1] <= 1 && beams[2] > 20, "{beams:?}");
+                    let returns = scenery.returns(runner);
+                    println!("Traces of the time before a break: {returns:?}");
+                    assert!(returns.iter().all(|r| *r <= 2), "{returns:?}");
                 }
             } else {
                 assert!(
