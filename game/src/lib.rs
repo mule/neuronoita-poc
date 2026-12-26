@@ -13,6 +13,7 @@ pub mod melee;
 pub mod ranged;
 pub mod record;
 pub mod scene;
+pub mod sight;
 mod state;
 
 pub use guard::{Guard, Mood, Noise, NoiseKind};
