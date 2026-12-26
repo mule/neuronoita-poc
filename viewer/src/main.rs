@@ -836,6 +836,7 @@ fn draw(session: &Session, layers: &[&Texture2D], view: Viewport, brush: &Brush,
     }
 }
 
+const WARNING: Color = Color::new(1.0, 0.42, 0.12, 1.0);
 const PALE: Color = Color::new(1.0, 0.97, 0.70, 1.0);
 
 /// The views of guards who could notice the player unseen, and sounds. The
@@ -860,7 +861,7 @@ fn draw_hints(game: &Game, play: &Play, view: Viewport) {
         let eye = at(cone.eye);
         let corner = |p: Vec2, strong: f32| {
             let weak = 1.0 - 0.75 * (p.distance(eye) / view.width * 1.6).min(1.0);
-            let c = fade(ORANGE, strong * weak * show.felt);
+            let c = fade(WARNING, strong * weak * show.felt);
             macroquad::models::Vertex::new(p.x, p.y, 0.0, 0.0, 0.0, c)
         };
         for (zone, strong) in [0.15, 0.06, 0.03].into_iter().enumerate() {
@@ -875,7 +876,7 @@ fn draw_hints(game: &Game, play: &Play, view: Viewport) {
         }
         for ray in [&cone.rays[0], &cone.rays[cone.rays.len() - 1]] {
             let (a, b) = (at(cone.eye), at(ray[1]));
-            draw_line(a.x, a.y, b.x, b.y, 1.5, fade(ORANGE, 0.30 * show.felt));
+            draw_line(a.x, a.y, b.x, b.y, 1.5, fade(WARNING, 0.35 * show.felt));
         }
     }
     for (sound, age) in play.hints.heard() {
@@ -1069,11 +1070,14 @@ impl Scenery {
             let open = self.gpu.picture().get_texture_data().bytes;
             self.gpu.forget();
             let (mut sight, mut hints) = (Sight::new(Mode::Round), Hints::default());
-            // Four stills, each a step for a picture.
-            for _ in 0..24 {
+            for i in 0..24 {
                 sight.look(&game);
                 hints.after(&sight, &game);
                 self.draw(&game, runner, &[], view, Some((&hints, 1)));
+                // Gaps are filled in after some stills, and they may not tell either.
+                if i == 0 {
+                    (0..SETTLE).for_each(|_| self.gpu.draw_still());
+                }
             }
             assert!(sight.marks()[1].know == Know::Hidden, "the guard is known");
             let mut marks = vec![0; 320 * 180 * 4];

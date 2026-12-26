@@ -132,11 +132,13 @@ impl Hints {
         self.fill(world);
         self.cells.resize(4 * count, 0);
         let cells = self.cells.as_chunks_mut::<4>().0.iter_mut();
-        let cells = cells.zip(world.cells()).zip(sight.view()).zip(&self.guess);
-        for (((to, cell), &view), &guess) in cells {
+        let cells = cells.zip(world.cells()).zip(sight.view());
+        let cells = cells.zip(self.known.iter().zip(&self.guess));
+        for (((to, cell), &view), (&known, &guess)) in cells {
             let solid = matches!(cell.material, Alloy | Regolith);
             let flag = |on| if on { 255 } else { 0 };
-            *to = [view, flag(guess), 0, flag(solid)];
+            // A glimpse is too short for the picture's memory, which fades in.
+            *to = [view, flag(known || guess), 0, flag(solid)];
         }
     }
 
@@ -209,8 +211,8 @@ impl Hints {
     pub fn heard(&self) -> &[(Sound, u32)] {
         &self.heard
     }
-    /// Four bytes for each cell, for the graphics card: the view, 255 for a gap
-    /// that is filled in, 0, and 255 for metal and dust.
+    /// Four bytes for each cell, for the graphics card: the view, 255 for a
+    /// place that was seen or is filled in, 0, and 255 for metal and dust.
     pub fn cells(&self) -> &[u8] {
         &self.cells
     }
@@ -411,12 +413,12 @@ mod tests {
         };
         assert_eq!(of(150, 97), (0, 255), "behind the crate");
         assert_eq!(of(130, 94), (0, 255), "inside it");
-        assert_eq!(of(100, 90), (255, 0), "in view");
+        assert_eq!(of(100, 90), (255, 255), "in view, so also seen");
         for (x, y) in (40..99).flat_map(|y| (222..320).map(move |x| (x, y))) {
             assert_eq!(of(x, y).1, 0, "{x} {y}");
         }
         assert_eq!(of(100, 150).1, 0, "deep in the ground");
-        // The four bytes: view, gap, nothing, solid.
+        // The four bytes: view, seen or filled in, nothing, solid.
         assert_eq!(hints.cells()[4 * (94 * 320 + 130)..][..4], [0, 255, 0, 255]);
     }
 
@@ -508,7 +510,7 @@ mod tests {
 
     #[test]
     fn a_wall_cuts_the_view_of_a_guard() {
-        let game = game(&[[120, 60, 122, FLOOR]], 40, &[200]);
+        let game = game(&[[120, 0, 122, FLOOR]], 40, &[200]);
         assert!(cone(&game, 0).is_none(), "the player is no guard");
         let cone = cone(&game, 1).unwrap();
         assert_eq!(cone.eye, (203.5, 90.5));

@@ -133,8 +133,10 @@ struct Light {
     fill: Vec<Target>,
 }
 
-/// The steps in which light is worked out. The still takes one each frame.
-const STEPS: usize = 6;
+/// The steps in which light is worked out. The still takes one each frame. Many
+/// lamps make the shadows slow, so those take four.
+const STEPS: usize = 9;
+const QUARTERS: std::ops::Range<usize> = 3..7;
 
 impl Light {
     fn new(ctx: Ctx, still: bool) -> Self {
@@ -710,6 +712,28 @@ impl Gpu {
         uniforms: &[[f32; 4]],
     ) {
         ctx.begin_pass(Some(to), PassAction::Nothing);
+        self.fill_pass(ctx, pipe, images, uniforms);
+    }
+
+    /// Fills all of a target, or one of its quarters.
+    fn run_part(
+        &self,
+        ctx: Ctx,
+        (pipe, to): (&Pipeline, &Target),
+        images: &[TextureId],
+        uniforms: &[[f32; 4]],
+        quarter: Option<i32>,
+    ) {
+        let (w, h) = (to.size.0 as i32 / 2, to.size.1 as i32 / 2);
+        ctx.begin_pass(Some(to.pass), PassAction::Nothing);
+        // The next pass starts with its whole target again.
+        if let Some(i) = quarter {
+            ctx.apply_scissor_rect(i % 2 * w, i / 2 * h, w, h);
+        }
+        self.fill_pass(ctx, pipe, images, uniforms);
+    }
+
+    fn fill_pass(&self, ctx: Ctx, pipe: &Pipeline, images: &[TextureId], uniforms: &[[f32; 4]]) {
         ctx.apply_pipeline(pipe);
         ctx.apply_bindings_from_slice(&[self.quad], self.quad_index, images);
         if !uniforms.is_empty() {
@@ -775,11 +799,14 @@ impl Gpu {
     /// around and once with sharp shadows. `light` still holds the picture
     /// before.
     fn light(&self, ctx: Ctx, moment: &Moment, light: &Light) {
-        (0..STEPS).for_each(|step| self.light_step(ctx, moment, light, step));
+        let shadows = QUARTERS.start;
+        (0..=shadows)
+            .chain(QUARTERS.end..STEPS)
+            .for_each(|step| self.light_step(ctx, moment, light, step, true));
     }
 
     /// One of the `STEPS`, which build on each other.
-    fn light_step(&self, ctx: Ctx, moment: &Moment, light: &Light, step: usize) {
+    fn light_step(&self, ctx: Ctx, moment: &Moment, light: &Light, step: usize, whole: bool) {
         let pipes = &self.pipes;
         let balance = self.contrast.balance();
         let coarse = moment.quality.coarse();
@@ -819,12 +846,14 @@ impl Gpu {
                 .rev()
                 .for_each(|i| self.ring(ctx, light, moment.quality, i)),
             2 => self.ring(ctx, light, moment.quality, 0),
-            3 => {
+            3..=6 => {
                 let images = [self.cells, self.chars, self.artn];
-                let to = (&pipes.shadow, light.seen.pass);
-                self.run(ctx, to, &images, moment.sharp);
+                // Each quarter of the target holds two lamps.
+                let to = (&pipes.shadow, &light.seen);
+                let quarter = (!whole).then_some((step - QUARTERS.start) as i32);
+                self.run_part(ctx, to, &images, moment.sharp, quarter);
             }
-            4 => {
+            7 => {
                 let images = [
                     soft.tex,
                     light.emit[0].tex,
@@ -1154,7 +1183,7 @@ impl Gpu {
             lights: &self.nothing,
             quality: STILL_QUALITY,
         };
-        self.light_step(ctx, &moment, &self.light[1], self.step);
+        self.light_step(ctx, &moment, &self.light[1], self.step, false);
         self.step += 1;
         if self.step == STEPS {
             self.still.swap(0, 1);
