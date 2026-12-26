@@ -9,6 +9,7 @@ use cli::{Options, Tape};
 use game::{
     Character, Game, Hand, Input, items,
     record::{Recording, Scene},
+    sight::{Know, Mode, Sight},
 };
 use gpu::{Agreement, Contrast, Figures, Gpu, Look, Quality, SLOTS, Slot, agree};
 use macroquad::input::utils::{register_input_subscriber, repeat_all_miniquad_input};
@@ -21,6 +22,7 @@ use viewer::atlas::{self, Atlas};
 use viewer::brush::paint;
 use viewer::effects::Dot;
 use viewer::frame::{Viewport, rgba};
+use viewer::hud::{self, Hints};
 use viewer::input::{Aimer, Controls, PadAxis, PadButton, PadEvent, PadFrame, Pads, STAY_LOW};
 use viewer::runner::{self, Runner};
 use viewer::session::{Control, Session};
@@ -30,14 +32,14 @@ fn main() {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
         println!(
-            "viewer [--seed N] [--scene arena|chamber|stress] [--record FILE | --replay FILE] [--frames N] [--plain]\nA/D run, Space/W jump or hold for jet, S crouch or sink, X stay low, C torch, M contrast.\nMouse aim, left button attack, right button or E scatter shot, Q or wheel swap sword and gun, F kick. T outfit.\nController: left stick or D-pad run and crouch, right stick aim, A or LT jump and jet, RT or X attack, RB scatter shot, Y swap, B kick, D-pad up torch, press left stick to stay low, Start pause, Back reset.\nP pause, . step, R reset, N next seed, Esc quit. B paint, 0-6 material, wheel radius, left drag.\n--plain draws flat colours instead of materials and light. The chamber and stress scenes always do."
+            "viewer [--seed N] [--scene arena|chamber|stress] [--record FILE | --replay FILE] [--frames N] [--sight round|aim|off] [--plain]\nA/D run, Space/W jump or hold for jet, S crouch or sink, X stay low, C torch, M contrast, K sight.\nMouse aim, left button attack, right button or E scatter shot, Q or wheel swap sword and gun, F kick. T outfit.\nController: left stick or D-pad run and crouch, right stick aim, A or LT jump and jet, RT or X attack, RB scatter shot, Y swap, B kick, D-pad up torch, press left stick to stay low, Start pause, Back reset.\nP pause, . step, R reset, N next seed, Esc quit. B paint, 0-6 material, wheel radius, left drag.\n--plain draws flat colours instead of materials and light. The chamber and stress scenes always do."
         );
         return;
     }
     let Some(mut options) = Options::parse(args.iter().map(|arg| arg.to_str().unwrap_or_default()))
     else {
         eprintln!(
-            "Usage: viewer [--seed <u64>] [--scene arena|chamber|stress] [--record FILE | --replay FILE] [--frames <positive integer>] [--plain]"
+            "Usage: viewer [--seed <u64>] [--scene arena|chamber|stress] [--record FILE | --replay FILE] [--frames <positive integer>] [--sight round|aim|off] [--plain]"
         );
         std::process::exit(2);
     };
@@ -99,6 +101,7 @@ impl EventHandler for Focus {
             'x' => KeyCode::X,
             'c' => KeyCode::C,
             'm' => KeyCode::M,
+            'k' => KeyCode::K,
             _ => return,
         });
     }
@@ -243,7 +246,6 @@ struct Frame {
     focused: bool,
 }
 
-#[derive(Default)]
 struct Play {
     controls: Controls,
     aimer: Aimer,
@@ -259,8 +261,40 @@ struct Play {
     cycle_stress: bool,
     /// Of the picture, for the header.
     contrast: Contrast,
+    /// What the player sees, and what of it lasts. Only the full look uses it.
+    sight: Sight,
+    hints: Hints,
+    /// Ticks since the last picture, and the time each look took.
+    ticks: u64,
+    looks: [Vec<Duration>; 2],
+    /// The next picture is of another game.
+    restarted: bool,
     /// Why the picture is not the usual one, for the header.
     note: &'static str,
+}
+
+impl Default for Play {
+    fn default() -> Self {
+        Self {
+            controls: Default::default(),
+            aimer: Default::default(),
+            tape: Default::default(),
+            painting: false,
+            benchmark: false,
+            route: vec![],
+            effects: Default::default(),
+            particles: Default::default(),
+            runner: None,
+            cycle_stress: false,
+            contrast: Default::default(),
+            sight: Sight::new(Mode::Off),
+            hints: Default::default(),
+            ticks: 0,
+            looks: Default::default(),
+            restarted: false,
+            note: "",
+        }
+    }
 }
 
 /// The fixed recording with every attack, one input per tick.
@@ -274,9 +308,46 @@ fn attack_route() -> Vec<Input> {
 const ATTACKS: u16 = Input::ATTACK | Input::SECOND | Input::KICK;
 
 impl Play {
+    /// Bring what the player sees up to date.
+    fn look(&mut self, game: &Game) {
+        self.ticks += 1;
+        if self.runner.is_none() || self.sight.mode() == Mode::Off {
+            return;
+        }
+        let start = Instant::now();
+        self.sight.look(game);
+        let seen = start.elapsed();
+        self.hints.after(&self.sight, game);
+        self.looks[0].push(seen);
+        self.looks[1].push(start.elapsed() - seen);
+    }
+
+    /// What K does.
+    fn next_sight(&mut self, session: &Session) {
+        match self.sight.mode() {
+            Mode::Round => self.sight.set(Mode::Aimed),
+            Mode::Aimed => self.sight.set(Mode::Off),
+            Mode::Off => {
+                // Marks from before would be of places long left.
+                self.sight = Sight::new(Mode::Round);
+                self.hints.resume();
+            }
+        }
+        // A pause must show all of the change. Usually it takes some ticks.
+        let looks = if session.paused() { 20 } else { 1 };
+        (0..looks).for_each(|_| self.look(session.game()));
+    }
+
+    /// Does the picture hide what the player does not see? Not while painting,
+    /// because paint may go anywhere.
+    fn hides(&self) -> bool {
+        self.sight.mode() != Mode::Off && !self.painting
+    }
+
     fn mouse_attacks(&mut self, brush: &mut Brush, toggle: bool) -> bool {
         if toggle {
             self.painting = !self.painting;
+            self.ticks += 1;
             brush.stop();
             self.controls.pending &= !ATTACKS;
             self.controls.held &= !ATTACKS;
@@ -305,11 +376,15 @@ impl Play {
             if let Some(runner) = &mut self.runner {
                 runner.restart();
             }
+            self.sight = Sight::new(self.sight.mode());
+            self.hints = Hints::default();
+            self.restarted = true;
             session.control(if pressed(KeyCode::N) {
                 Control::NextSeed
             } else {
                 Control::Reset
             });
+            self.look(session.game());
         }
         let held = frame.held | frame.pad.held;
         self.controls.frame(
@@ -365,6 +440,7 @@ impl Play {
             if self.cycle_stress && session.world().tick() == 120 {
                 *session.world_mut() = scene::stress(session.world().seed());
             }
+            self.look(session.game());
         }
         ticks.discarded
     }
@@ -375,8 +451,11 @@ struct Timings {
     intervals: Vec<Duration>,
     /// Preparing the new look and handing it over, part of `cpu`.
     drawing: Vec<Duration>,
-    /// Graphics card time of pictures and of stills, in milliseconds.
-    card: [Vec<f64>; 2],
+    /// What the player sees and remembers, also part of `cpu`.
+    looks: [Vec<Duration>; 2],
+    /// Graphics card time of pictures, of stills and of both in one frame, in
+    /// milliseconds.
+    card: [Vec<f64>; 3],
     discarded: u64,
 }
 
@@ -417,7 +496,7 @@ impl Timings {
             .count();
         let p95 = |samples: &mut [Duration]| {
             samples.sort_unstable();
-            samples[(95 * n).div_ceil(100) - 1].as_secs_f64() * 1000.0
+            samples[(95 * samples.len()).div_ceil(100) - 1].as_secs_f64() * 1000.0
         };
         println!("Frames: {frames} ({n} measured)");
         if self.drawing.is_empty() {
@@ -426,10 +505,16 @@ impl Timings {
             println!("Ticks + drawing p95: {:.3} ms", p95(&mut self.cpu));
             println!("Drawing p95: {:.3} ms", p95(&mut self.drawing));
         }
-        for (name, mut ms) in ["Graphics card", "Scene without characters"]
+        for (name, looks) in ["Player sight", "Its memory and marks"]
             .into_iter()
-            .zip(self.card)
+            .zip(&mut self.looks)
         {
+            if !looks.is_empty() {
+                println!("{name} p95: {:.3} ms", p95(looks));
+            }
+        }
+        let names = ["Graphics card", "Scene without characters", "Both"];
+        for (name, mut ms) in names.into_iter().zip(self.card) {
             if !ms.is_empty() {
                 ms.sort_unstable_by(f64::total_cmp);
                 let at = |percent: usize| ms[(percent * ms.len()).div_ceil(100) - 1];
@@ -656,6 +741,9 @@ fn draw(session: &Session, layers: &[&Texture2D], view: Viewport, brush: &Brush,
             },
         );
     }
+    if play.hides() {
+        draw_hints(session.game(), play, view);
+    }
     let (mx, my) = mouse_position();
     if play.painting
         && let Some((x, y)) = view.cell(world, mx, my)
@@ -703,6 +791,14 @@ fn draw(session: &Session, layers: &[&Texture2D], view: Viewport, brush: &Brush,
     if play.contrast != Contrast::default() {
         status += &format!("   {:?} shadows", play.contrast);
     }
+    if play.runner.is_some() {
+        status += match play.sight.mode() {
+            _ if play.painting => "",
+            Mode::Round => "",
+            Mode::Aimed => "   Sight: aim",
+            Mode::Off => "   Sight: off",
+        };
+    }
     if play.painting {
         status += &format!(
             "   {}   Radius {}",
@@ -737,6 +833,80 @@ fn draw(session: &Session, layers: &[&Texture2D], view: Viewport, brush: &Brush,
             );
             x += width * scale;
         }
+    }
+}
+
+const PALE: Color = Color::new(1.0, 0.97, 0.70, 1.0);
+
+/// The views of guards who could notice the player unseen, and sounds. The
+/// outlines are part of the picture.
+fn draw_hints(game: &Game, play: &Play, view: Viewport) {
+    let scale = view.width / game.world().width() as f32;
+    let at = |(x, y): (f32, f32)| vec2(view.x + x * scale, view.y + y * scale);
+    let fade = |c: Color, a: f32| Color::new(c.r, c.g, c.b, a);
+    for (i, show) in play.hints.shows().iter().enumerate() {
+        if play
+            .sight
+            .marks()
+            .get(i)
+            .is_none_or(|m| m.know != Know::Felt)
+        {
+            continue;
+        }
+        let Some(cone) = hud::cone(game, i) else {
+            continue;
+        };
+        // Weaker with distance, so that the end is no wall of its own.
+        let eye = at(cone.eye);
+        let corner = |p: Vec2, strong: f32| {
+            let weak = 1.0 - 0.75 * (p.distance(eye) / view.width * 1.6).min(1.0);
+            let c = fade(ORANGE, strong * weak * show.felt);
+            macroquad::models::Vertex::new(p.x, p.y, 0.0, 0.0, 0.0, c)
+        };
+        for (zone, strong) in [0.15, 0.06, 0.03].into_iter().enumerate() {
+            let ends = cone.rays.iter().map(|ray| corner(at(ray[zone]), strong));
+            let vertices: Vec<_> = std::iter::once(corner(eye, strong)).chain(ends).collect();
+            let sides = 1..cone.rays.len() as u16;
+            draw_mesh(&Mesh {
+                vertices,
+                indices: sides.flat_map(|i| [0, i, i + 1]).collect(),
+                texture: None,
+            });
+        }
+        for ray in [&cone.rays[0], &cone.rays[cone.rays.len() - 1]] {
+            let (a, b) = (at(cone.eye), at(ray[1]));
+            draw_line(a.x, a.y, b.x, b.y, 1.5, fade(ORANGE, 0.30 * show.felt));
+        }
+    }
+    for (sound, age) in play.hints.heard() {
+        let p = at((sound.at.0 as f32 + 0.5, sound.at.1 as f32 + 0.5));
+        let Some(mood) = sound.voice else {
+            for (wide, strong) in hud::rings(*age) {
+                let (wide, c) = (wide * scale, fade(PALE, strong));
+                draw_ellipse_lines(p.x, p.y, wide, wide * 0.42, 0.0, 0.5 * scale, c);
+            }
+            continue;
+        };
+        let t = *age as f32 / hud::HEARD as f32;
+        let (mark, c) = match mood {
+            game::Mood::Alert => ("!", Color::new(1.0, 0.22, 0.25, 1.0 - t * t)),
+            _ => ("?", Color::new(1.0, 0.68, 0.20, 1.0 - t * t)),
+        };
+        // Whole on the screen, also at its edge.
+        let round = 4.0 * scale;
+        let p = p.clamp(
+            vec2(view.x + round, view.y + round),
+            vec2(view.x + view.width - round, view.y + view.height - round),
+        );
+        draw_circle(p.x, p.y, round, Color::new(0.0, 0.0, 0.0, 0.6 * (1.0 - t)));
+        draw_circle_lines(p.x, p.y, round, 0.4 * scale, c);
+        let params = TextParams {
+            font_size: 48,
+            font_scale: 7.3 * scale / 48.0,
+            color: c,
+            ..Default::default()
+        };
+        draw_text_ex(mark, p.x - 1.4 * scale, p.y + 2.2 * scale, params);
     }
 }
 
@@ -778,21 +948,52 @@ impl Scenery {
         }
     }
 
-    fn draw(&mut self, game: &Game, runner: &Runner, dots: &[Dot], view: Viewport) {
+    /// Without `sight` everything is shown. With it, its number is the ticks
+    /// since the last picture.
+    fn draw(
+        &mut self,
+        game: &Game,
+        runner: &Runner,
+        dots: &[Dot],
+        view: Viewport,
+        sight: Option<(&Hints, u64)>,
+    ) {
+        let before = self.figures.slots;
         self.figures.clear();
         for (i, c) in game.characters().iter().enumerate().take(SLOTS) {
-            let slot = Slot {
-                at: runner.corner(i, c),
-                shown: true,
-                hurt: c.health != 0 && hurt(c),
-            };
+            let mut slot = Slot::whole(runner.corner(i, c), c.health != 0 && hurt(c));
+            if let Some((hints, _)) = sight {
+                let show = hints.shows()[i];
+                slot = Slot {
+                    shown: show.shown,
+                    clear: show.clear,
+                    ghost: show.ghost,
+                    felt: show.felt,
+                    ..slot
+                };
+                if !show.live {
+                    // It fades, and is remembered, where and as it was drawn
+                    // last. Nothing tells what it does now.
+                    self.figures.slots[i] = Slot {
+                        at: before[i].at,
+                        hurt: before[i].hurt,
+                        ..slot
+                    };
+                    continue;
+                }
+            }
             let (tile, version) = runner.tile(i);
             let (colour, surface) = (tile.colour.as_flattened(), tile.normal.as_flattened());
             self.figures.set(i, slot, version, colour, surface);
         }
         let dpi = macroquad::miniquad::window::dpi_scale();
         let size = gpu::picture_size(view.width * dpi, view.height * dpi, u32::MAX);
-        self.gpu.draw(game, &mut self.figures, dots, size);
+        let seen = sight.map(|(hints, ticks)| gpu::Seen {
+            cells: hints.cells(),
+            ticks,
+        });
+        self.gpu
+            .draw(game, &mut self.figures, dots, size, seen.as_ref());
     }
 
     /// Stops if the picture lacks its materials, light or figures, or if the
@@ -825,7 +1026,7 @@ impl Scenery {
     /// Draw until the bounces have settled. Each picture adds one.
     fn settle(&mut self, game: &Game, runner: &Runner) {
         let view = Viewport::fit(game.world(), 320.0, 180.0);
-        (0..SETTLE).for_each(|_| self.draw(game, runner, &[], view));
+        (0..SETTLE).for_each(|_| self.draw(game, runner, &[], view, None));
     }
 
     /// Compare the picture's light with the rules' and print the numbers. Player
@@ -858,6 +1059,39 @@ impl Scenery {
         wrong
     }
 
+    /// The largest difference between two pictures in which only a guard whom the
+    /// player cannot see stands somewhere else, with player sight and without.
+    fn secrets(&mut self, runner: &mut Runner) -> [u8; 2] {
+        let view = Viewport::fit(&sim::World::new(320, 180, 0).unwrap(), 640.0, 360.0);
+        let [a, b] = agree::hidden_guards().map(|(_, inputs, mut game)| {
+            self.stage(runner, &mut game, &inputs);
+            self.draw(&game, runner, &[], view, None);
+            let open = self.gpu.picture().get_texture_data().bytes;
+            self.gpu.forget();
+            let (mut sight, mut hints) = (Sight::new(Mode::Round), Hints::default());
+            // Four stills, each a step for a picture.
+            for _ in 0..24 {
+                sight.look(&game);
+                hints.after(&sight, &game);
+                self.draw(&game, runner, &[], view, Some((&hints, 1)));
+            }
+            assert!(sight.marks()[1].know == Know::Hidden, "the guard is known");
+            let mut marks = vec![0; 320 * 180 * 4];
+            viewer::sprite::draw_marks(&game, &Effects::default(), runner, &mut marks);
+            hud::hide(&mut marks, &game, &sight);
+            // Clear pixels have no colour.
+            marks.as_chunks_mut::<4>().0.iter_mut().for_each(|p| {
+                if p[3] == 0 {
+                    *p = [0; 4];
+                }
+            });
+            let mut seen = self.gpu.picture().get_texture_data().bytes;
+            seen.extend(marks);
+            (seen, open)
+        });
+        [apart(&a.0, &b.0), apart(&a.1, &b.1)]
+    }
+
     /// The largest difference between the stills of two moments that differ
     /// only in their characters, as light and as a picture.
     fn traces(&mut self, runner: &mut Runner) -> [f32; 2] {
@@ -874,6 +1108,12 @@ impl Scenery {
             apart.fold(0.0, f32::max)
         })
     }
+}
+
+/// The largest difference between two pictures, from 0 to 255.
+fn apart(a: &[u8], b: &[u8]) -> u8 {
+    assert_eq!(a.len(), b.len());
+    a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max().unwrap()
 }
 
 /// A picture of the whole world in linear light, top row first.
@@ -994,6 +1234,10 @@ async fn run(options: Options, tape: Tape) {
     }
     let mut scenery = (look == Look::Full).then(|| Scenery::new(world, options.frames.is_some()));
     play.runner = scenery.is_some().then(|| Runner::new(baked()));
+    let checking = std::env::var_os("VIEWER_CHECK_IMAGE").is_some();
+    // The checks compare pictures of everything.
+    play.sight = Sight::new(if checking { Mode::Off } else { options.sight });
+    play.look(session.game());
     if let Some(scenery) = &mut scenery
         && let Ok(name) = std::env::var("VIEWER_QUALITY")
     {
@@ -1025,7 +1269,6 @@ async fn run(options: Options, tape: Tape) {
         }
         return;
     }
-    let checking = std::env::var_os("VIEWER_CHECK_IMAGE").is_some();
     let mut image = Image::gen_image_color(world.width() as u16, world.height() as u16, BLACK);
     let texture = Texture2D::from_image(&image);
     texture.set_filter(FilterMode::Nearest);
@@ -1079,6 +1322,9 @@ async fn run(options: Options, tape: Tape) {
             scenery.gpu.contrast = scenery.gpu.contrast.next();
             play.contrast = scenery.gpu.contrast;
         }
+        if scenery.is_some() && pressed(KeyCode::K) {
+            play.next_sight(&session);
+        }
         let toggle = interactive && pressed(KeyCode::B);
         let mouse = interactive && play.mouse_attacks(&mut brush, toggle);
         let swap = if focus.turned(units, mouse && focused) {
@@ -1122,19 +1368,34 @@ async fn run(options: Options, tape: Tape) {
             .is_some_and(|limit| limit <= 120 || frame > 120);
         let drawing = Instant::now();
         if let Some(scenery) = &mut scenery {
-            let times = scenery.gpu.times();
+            let [picture, still] = scenery.gpu.times();
+            let both = picture.map(|ms| ms + still.unwrap_or(0.0));
+            let times = [picture, still, both];
+            let looks = std::mem::take(&mut play.looks);
             if measured {
+                for (all, new) in timings.looks.iter_mut().zip(looks) {
+                    all.extend(new);
+                }
                 for (all, ms) in timings.card.iter_mut().zip(times) {
                     all.extend(ms);
                 }
             }
+            let hides = play.hides();
             if let Some(runner) = &mut play.runner {
                 let game = session.game();
                 runner.compose(game, |i| is_dummy(game, i));
                 viewer::sprite::draw_marks(game, &play.effects, runner, &mut image.bytes);
-                scenery.draw(game, runner, play.particles.dots(), view);
+                let ticks = std::mem::take(&mut play.ticks);
+                let sight = hides.then_some((&play.hints, ticks));
+                if hides {
+                    hud::hide(&mut image.bytes, game, &play.sight);
+                }
+                if std::mem::take(&mut play.restarted) {
+                    scenery.gpu.forget();
+                }
+                scenery.draw(game, runner, play.particles.dots(), view, sight);
             }
-            // As often as player sight will need it.
+            // As the memory of player sight, but all of it at once.
             if checking && (frame % 2 == 0 || options.frames == Some(frame)) {
                 scenery.gpu.draw_still();
             }
@@ -1170,6 +1431,9 @@ async fn run(options: Options, tape: Tape) {
                     let traces = scenery.traces(runner);
                     println!("Traces of characters in the still: {traces:?}");
                     assert!(traces.iter().all(|t| *t < 0.001), "{traces:?}");
+                    let secrets = scenery.secrets(runner);
+                    println!("Traces of a hidden guard, and of one in view: {secrets:?}");
+                    assert!(secrets[0] <= 1 && secrets[1] > 40, "{secrets:?}");
                 }
             } else {
                 assert!(
@@ -1472,6 +1736,48 @@ mod tests {
         update(&mut session, 1.0 / 60.0, |_| false, false);
         assert_eq!(session.world().tick(), 2);
     }
+    /// K goes round and keeps the memory. A restart forgets it, but not the
+    /// setting. None of it changes the game.
+    #[test]
+    fn sight_has_three_settings_and_a_restart_forgets_the_memory() {
+        let mut session = Session::arena(42);
+        let mut play = Play {
+            runner: Some(Runner::new(baked())),
+            sight: Sight::new(Mode::Round),
+            ..Play::default()
+        };
+        let known = |play: &Play| {
+            let cells = play.hints.cells().as_chunks::<4>().0;
+            cells.iter().filter(|c| c[0] > 0).count()
+        };
+        play.look(session.game());
+        let digest = session.game().digest();
+        assert!(play.hides() && known(&play) > 1000);
+        let mut seen = vec![];
+        for _ in 0..3 {
+            play.next_sight(&session);
+            seen.push((play.sight.mode(), play.hides()));
+        }
+        assert_eq!(
+            seen,
+            [(Mode::Aimed, true), (Mode::Off, false), (Mode::Round, true)]
+        );
+        assert_eq!(session.game().digest(), digest);
+        play.next_sight(&session);
+        for key in [KeyCode::R, KeyCode::N] {
+            play.restarted = false;
+            let f = frame(&session, 0, 0);
+            play.update(&mut session, 0.0, |k| k == key, f);
+            assert!(play.restarted && play.sight.mode() == Mode::Aimed);
+            assert!(play.hints.shows()[1..].iter().all(|s| s.ghost == 0.0));
+        }
+        // Paint may go anywhere, so everything shows.
+        play.mouse_attacks(&mut Brush::default(), true);
+        assert!(!play.hides());
+        play.mouse_attacks(&mut Brush::default(), true);
+        assert!(play.hides());
+    }
+
     fn frame(session: &Session, held: u16, pressed: u16) -> Frame {
         Frame {
             view: Viewport::fit(session.world(), 320., 180.),
@@ -1657,8 +1963,8 @@ mod tests {
             (&[K::F], &[], &[P::B], Input::KICK, true),
             (&[K::C], &[], &[P::Up], Input::TORCH, false),
             (&[K::T], &[], &[], Input::NEXT_OUTFIT, false),
-            // Nothing in the game: the dodge, gear and picture keys. M is the
-            // viewer's own.
+            // Nothing in the game: the dodge, gear and picture keys. M and K are
+            // the viewer's own.
             (
                 &[
                     K::LeftControl,

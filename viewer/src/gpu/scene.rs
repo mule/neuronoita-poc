@@ -52,8 +52,29 @@ pub fn picture_size(width: f32, height: f32, largest: u32) -> (u32, u32) {
 pub struct Slot {
     /// Top left corner of the tile in art pixels.
     pub at: (f32, f32),
-    pub shown: bool,
+    /// How much of it shows, from 0 to 1. What does not show has no light and no
+    /// shadow either.
+    pub shown: f32,
+    /// How well it is made out, from an outline at 0 to 1.
+    pub clear: f32,
     pub hurt: bool,
+    /// How strong the mark of where it was last seen is.
+    pub ghost: f32,
+    /// How strong the warning is that it could notice the player.
+    pub felt: f32,
+}
+
+impl Slot {
+    /// All of a figure, as without player sight.
+    pub fn whole(at: (f32, f32), hurt: bool) -> Self {
+        Self {
+            at,
+            shown: 1.0,
+            clear: 1.0,
+            hurt,
+            ..Self::default()
+        }
+    }
 }
 
 /// One tile for each character: colours side by side, and their surfaces in a
@@ -342,11 +363,7 @@ mod tests {
     fn a_finer_figure_fills_its_own_slot_only() {
         let mut figures = Figures::new(2);
         let tile = vec![9; TILE * TILE * 4 * 4];
-        let slot = Slot {
-            at: (1.5, 2.0),
-            shown: true,
-            hurt: true,
-        };
+        let slot = Slot::whole((1.5, 2.0), true);
         let light = vec![5; tile.len()];
         let changes = |figures: &mut Figures, all| {
             let mut seen = vec![];
@@ -368,9 +385,9 @@ mod tests {
         let all = changes(&mut figures, true);
         assert!(all[..7].iter().all(|(_, p)| p.iter().all(|v| *v == 0)));
         assert_eq!(all[7], (7, both));
-        figures.slots[7].shown = true;
+        figures.slots[7].shown = 1.0;
         figures.clear();
-        assert!(figures.slots.iter().all(|s| !s.shown));
+        assert!(figures.slots.iter().all(|s| s.shown == 0.0));
     }
 
     #[test]
@@ -383,11 +400,7 @@ mod tests {
         }
         assert_eq!(covered(&tile, side), [20, 30, 42, 100]);
         let mut figures = Figures::new(2);
-        let slot = Slot {
-            at: (100.0, 200.0),
-            shown: true,
-            hurt: false,
-        };
+        let slot = Slot::whole((100.0, 200.0), false);
         figures.set(1, slot, 1, &tile, &tile);
         // One art pixel more on each side, for the soft edge.
         let (_, area) = figures.shades().nth(1).unwrap();

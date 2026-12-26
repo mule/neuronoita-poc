@@ -1,6 +1,7 @@
 use game::{
     Game, Input,
     record::{MAX_TICKS, Recording, Scene},
+    sight::Mode,
 };
 use std::{
     fs::File,
@@ -15,6 +16,8 @@ pub struct Options {
     pub frames: Option<usize>,
     /// Flat colours, as before the new look.
     pub plain: bool,
+    /// What the player sees. Only the picture knows of it.
+    pub sight: Mode,
 }
 
 impl Options {
@@ -26,6 +29,7 @@ impl Options {
             replay: None,
             frames: None,
             plain: false,
+            sight: Mode::default(),
         };
         let mut explicit = false;
         let mut args = args.into_iter();
@@ -48,6 +52,14 @@ impl Options {
                         "arena" => Scene::Arena,
                         "chamber" => Scene::Chamber,
                         "stress" => Scene::Stress,
+                        _ => return None,
+                    }
+                }
+                "--sight" => {
+                    options.sight = match value {
+                        "round" => Mode::Round,
+                        "aim" => Mode::Aimed,
+                        "off" => Mode::Off,
                         _ => return None,
                     }
                 }
@@ -279,6 +291,17 @@ mod tests {
             Scene::Chamber
         );
         assert!(!defaults.plain);
+        assert_eq!(defaults.sight, Mode::Round);
+        for (name, sight) in [
+            ("round", Mode::Round),
+            ("aim", Mode::Aimed),
+            ("off", Mode::Off),
+        ] {
+            let args = ["--sight", name, "--frames", "3"];
+            assert_eq!(Options::parse(args).unwrap().sight, sight);
+            let args = ["--replay", "a.rec", "--sight", name];
+            assert_eq!(Options::parse(args).unwrap().sight, sight);
+        }
         for args in [
             &["--plain"][..],
             &["--plain", "--seed", "3"],
@@ -301,6 +324,8 @@ mod tests {
             &["--seed", "3", "--replay", "b"],
             &["--record", ""],
             &["--plain", "yes"],
+            &["--sight"],
+            &["--sight", "all"],
             &["--seed", "--plain"],
             &["--bad", "42"],
         ] {

@@ -165,8 +165,8 @@ fn unit((x, y): (i32, i32)) -> (i32, i32) {
 fn distance(a: (i32, i32), b: (i32, i32)) -> i32 {
     ((a.0 - b.0).pow(2) + (a.1 - b.1).pow(2)).isqrt()
 }
-/// The eyes are at the shoulder, as for the guards.
-fn eye(c: &Character) -> (i32, i32) {
+/// The cell that somebody looks from. It is at the shoulder, for guards too.
+pub fn eye(c: &Character) -> (i32, i32) {
     guard::points(c)[0]
 }
 /// The last cell before metal or dust, at most this many steps of `way` from `at`.
