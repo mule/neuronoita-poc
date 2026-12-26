@@ -472,6 +472,34 @@ pub fn plated(c: &Character, way: i32) -> bool {
     front && armour.is_some_and(|a| a.stops_front)
 }
 
+/// Does a bolt of `owner` fly through this character? Through its own shooter,
+/// and guards do not hit each other.
+pub fn passes(game: &Game, owner: usize, id: usize) -> bool {
+    let guard = |id| game.guards().iter().any(|g| usize::from(g.character) == id);
+    id == owner || guard(owner) && guard(id)
+}
+
+/// Where sparks fly from a chest plate that stopped a bolt flying `way`: back
+/// at the shooter, or to the front if it came straight from above or below.
+pub fn off_plate(c: &Character, way: i32) -> i32 {
+    match way.signum() {
+        0 if c.facing_right => 1,
+        0 => -1,
+        way => -way,
+    }
+}
+
+/// A chest plate that stopped the shot which `shooter` fired in this tick and
+/// that never showed as a bolt: the cell before it, and where sparks fly.
+pub fn plate_at_muzzle(game: &Game, shooter: &Character) -> Option<((i32, i32), i32)> {
+    let Stop { at, from, kind } = point_blank(game, shooter)?;
+    let Kind::Plate(way) = kind else {
+        return None;
+    };
+    let c = game.characters().iter().find(|c| in_body(c, at))?;
+    Some((from, off_plate(c, way)))
+}
+
 pub fn in_body(c: &Character, (x, y): (i32, i32)) -> bool {
     let (left, top) = cell(c.position);
     (left..left + WIDTH).contains(&x) && (top..top + c.height()).contains(&y)
@@ -505,11 +533,10 @@ fn stop(game: &Game, bolt: &Bolt) -> Option<Stop> {
         let (x, y) = (u32::try_from(at.0).ok()?, u32::try_from(at.1).ok()?);
         use sim::Material::{Empty, Plasma, Steam};
         let blocked = !matches!(world.get(x, y)?.material, Empty | Plasma | Steam);
-        let body = game
-            .characters()
-            .iter()
-            .enumerate()
-            .find(|(i, c)| *i != usize::from(bolt.owner) && c.health != 0 && in_body(c, at));
+        let body =
+            game.characters().iter().enumerate().find(|(i, c)| {
+                !passes(game, bolt.owner.into(), *i) && c.health != 0 && in_body(c, at)
+            });
         if blocked {
             break;
         }
