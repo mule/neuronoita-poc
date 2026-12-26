@@ -32,14 +32,14 @@ fn main() {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
         println!(
-            "viewer [--scene arena|hall|chamber|stress] [--seed N] [--record FILE | --replay FILE] [--frames N] [--sight round|aim|off] [--plain]\nThe arena starts by itself. --scene hall is the dark level.\nA/D run, Space/W jump or hold for jet, S crouch or sink, X stay low, C torch, M contrast, K sight, V guards' view, L light as the guards see it.\nMouse aim, left button attack, right button or E scatter shot, Q or wheel swap sword and gun, F kick. T outfit.\nController: left stick or D-pad run and crouch, right stick aim, A or LT jump and jet, RT or X attack, RB scatter shot, Y swap, B kick, D-pad up torch, press left stick to stay low, Start pause, Back reset.\nP pause, . step, R reset, N next seed, Esc quit. B paint, 0-6 material, wheel radius, left drag.\n--plain draws flat colours instead of materials and light. The chamber and stress scenes always do."
+            "viewer [--scene arena|hall|chamber|stress] [--seed N] [--record FILE | --replay FILE] [--frames N] [--sight aim|round|off] [--plain]\nThe arena starts by itself. --scene hall is the dark level.\nA/D run, Space/W jump or hold for jet, S crouch or sink, X stay low, C torch, M contrast, K sight (towards the aim, all around, off), V guards' view, L light as the guards see it.\nMouse aim, left button attack, right button or E scatter shot, Q or wheel swap sword and gun, F kick. T outfit.\nController: left stick or D-pad run and crouch, right stick aim, A or LT jump and jet, RT or X attack, RB scatter shot, Y swap, B kick, D-pad up torch, press left stick to stay low, Start pause, Back reset.\nP pause, . step, R reset, N next seed, Esc quit. B paint, 0-6 material, wheel radius, left drag.\n--plain draws flat colours instead of materials and light. The chamber and stress scenes always do."
         );
         return;
     }
     let Some(mut options) = Options::parse(args.iter().map(|arg| arg.to_str().unwrap_or_default()))
     else {
         eprintln!(
-            "Usage: viewer [--scene arena|hall|chamber|stress] [--seed <u64>] [--record FILE | --replay FILE] [--frames <positive integer>] [--sight round|aim|off] [--plain]"
+            "Usage: viewer [--scene arena|hall|chamber|stress] [--seed <u64>] [--record FILE | --replay FILE] [--frames <positive integer>] [--sight aim|round|off] [--plain]"
         );
         std::process::exit(2);
     };
@@ -335,10 +335,10 @@ impl Play {
     /// What K does.
     fn next_sight(&mut self, session: &Session) {
         match self.sight.mode() {
-            Mode::Round => self.sight.set(Mode::Aimed),
-            Mode::Aimed => self.sight.set(Mode::Off),
+            Mode::Aimed => self.sight.set(Mode::Round),
+            Mode::Round => self.sight.set(Mode::Off),
             Mode::Off => {
-                self.sight.set(Mode::Round);
+                self.sight.set(Mode::Aimed);
                 self.hints.resume();
             }
         }
@@ -831,8 +831,8 @@ fn draw(session: &Session, layers: &[&Texture2D], view: Viewport, brush: &Brush,
     if play.runner.is_some() {
         status += match play.sight.mode() {
             _ if play.painting => "",
-            Mode::Round => "",
-            Mode::Aimed => "   Sight: aim",
+            Mode::Aimed => "",
+            Mode::Round => "   Sight: round",
             Mode::Off => "   Sight: off",
         };
     }
@@ -2062,7 +2062,7 @@ mod tests {
         let mut session = Session::arena(42);
         let mut play = Play {
             runner: Some(Runner::new(baked())),
-            sight: Sight::new(Mode::Round),
+            sight: Sight::new(Mode::Aimed),
             ..Play::default()
         };
         let known = |play: &Play| {
@@ -2079,7 +2079,7 @@ mod tests {
         }
         assert_eq!(
             seen,
-            [(Mode::Aimed, true), (Mode::Off, false), (Mode::Round, true)]
+            [(Mode::Round, true), (Mode::Off, false), (Mode::Aimed, true)]
         );
         assert_eq!(session.game().digest(), digest);
         play.next_sight(&session);
@@ -2087,7 +2087,7 @@ mod tests {
             play.restarted = false;
             let f = frame(&session, 0, 0);
             play.update(&mut session, 0.0, |k| k == key, f);
-            assert!(play.restarted && play.sight.mode() == Mode::Aimed);
+            assert!(play.restarted && play.sight.mode() == Mode::Round);
             assert!(play.hints.shows()[1..].iter().all(|s| s.ghost == 0.0));
         }
         // Paint may go anywhere, so everything shows.

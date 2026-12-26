@@ -43,9 +43,10 @@ const VOICE: i32 = 110;
 pub enum Mode {
     /// The player sees everything, and nothing is worked out.
     Off,
-    #[default]
+    /// The same to every side.
     Round,
-    /// Favours the aim.
+    /// Favours the aim. The owner chose it in Trial 4.
+    #[default]
     Aimed,
 }
 

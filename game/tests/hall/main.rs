@@ -26,13 +26,16 @@ fn out(game: &Game) -> bool {
     place(game, 0).0 >= 614
 }
 
+const MODES: [Mode; 2] = [Mode::Aimed, Mode::Round];
+
 /// Play until the player is out or the plan ends. On the way every guard who
 /// could notice the player must be shown, and nobody may shoot whom the player
-/// has not known of for 18 ticks.
+/// has not known of for 18 ticks. Both hold with sight all around and with sight
+/// that favours the aim.
 fn play(mut game: Game, plan: &[Do], limit: usize) -> Run {
     let mut bot = Bot::new(plan);
-    let mut sight = Sight::new(Mode::Round);
-    let mut known = [0; 2];
+    let mut sights = MODES.map(Sight::new);
+    let mut known = [[0; 2]; 2];
     let mut run = Run {
         inputs: vec![],
         alarms: 0,
@@ -42,7 +45,7 @@ fn play(mut game: Game, plan: &[Do], limit: usize) -> Run {
         out: false,
         game: Game::without_player(sim::World::new(1, 1, 0).unwrap()),
     };
-    sight.look(&game);
+    sights.iter_mut().for_each(|s| s.look(&game));
     while !out(&game) && !bot.done() && run.inputs.len() < limit {
         let was: Vec<_> = game.guards().iter().map(|g| g.mood).collect();
         let alive = game.characters()[0].health > 0;
@@ -50,19 +53,23 @@ fn play(mut game: Game, plan: &[Do], limit: usize) -> Run {
         run.inputs.push(input);
         game.step(input);
         let tick = run.inputs.len();
-        for (i, &known) in known.iter().enumerate() {
+        for i in 0..game.guards().len() {
             let fresh = |b: &&game::Bolt| {
                 usize::from(b.owner) == i + 1 && b.fired_at + 1 == game.world().tick()
             };
             let fired = game.bolts().iter().flatten().filter(fresh).count();
-            assert!(fired == 0 || known >= 18, "guard {i}, tick {tick}");
+            let warned = known.iter().all(|k| k[i] >= 18);
+            assert!(fired == 0 || warned, "guard {i}, tick {tick}, {known:?}");
             run.shots += fired as u32;
         }
-        sight.look(&game);
+        sights.iter_mut().for_each(|s| s.look(&game));
         for (i, g) in game.guards().iter().enumerate() {
-            let hidden = sight.marks()[i + 1].know == Know::Hidden;
-            assert!(!(g.watching && hidden), "guard {i}, tick {tick}");
-            known[i] = if hidden { 0 } else { known[i] + 1 };
+            for (sight, known) in sights.iter().zip(&mut known) {
+                let hidden = sight.marks()[i + 1].know == Know::Hidden;
+                let mode = sight.mode();
+                assert!(!(g.watching && hidden), "guard {i}, tick {tick}, {mode:?}");
+                known[i] = if hidden { 0 } else { known[i] + 1 };
+            }
             run.alarms += u32::from(g.mood == Mood::Alert && was[i] != Mood::Alert);
             run.most[i] = run.most[i].max(g.suspicion);
         }
@@ -183,7 +190,7 @@ fn the_lamp_decides_who_gets_seen() {
 }
 
 /// From each of these the player learns where a guard is, for three seconds and
-/// without making it certain.
+/// without making it certain, in both modes of sight.
 #[test]
 fn every_peeking_place_shows_a_guard_who_is_not_sure() {
     use Do::*;
@@ -215,17 +222,19 @@ fn every_peeking_place_shows_a_guard_who_is_not_sure() {
         let mut plan = plan;
         plan.push(Wait(200));
         let mut bot = Bot::new(&plan);
-        let mut sight = Sight::new(Mode::Round);
-        let (mut most, mut seen) = (0, 0);
+        let mut sights = MODES.map(Sight::new);
+        let (mut most, mut seen) = (0, [0; 2]);
         while !bot.done() {
             let input = bot.next(&game);
             game.step(input);
-            sight.look(&game);
             most = most.max(game.guards()[guard].suspicion);
-            seen += u32::from(sight.marks()[guard + 1].know == Know::Seen);
+            for (sight, seen) in sights.iter_mut().zip(&mut seen) {
+                sight.look(&game);
+                *seen += u32::from(sight.marks()[guard + 1].know == Know::Seen);
+            }
         }
-        println!("{name}: seen {seen} ticks, suspicion {most}");
-        assert!(seen >= 180, "{name}: seen for {seen} ticks");
+        println!("{name}: seen {seen:?} ticks, suspicion {most}");
+        assert!(seen.iter().all(|s| *s >= 180), "{name}: seen for {seen:?}");
         assert!(most < 1000, "{name}: suspicion {most}");
     }
 }

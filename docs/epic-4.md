@@ -153,7 +153,7 @@ The player sees what the character could see. The owner played four versions and
 
 ```rust
 // game/src/sight.rs. The viewer owns one Sight. Game does not contain it.
-pub enum Mode { Off, Round, Aimed }     // Round is the default
+pub enum Mode { Off, Round, Aimed }     // Aimed is the default
 pub enum Know { Hidden, Seen, Felt }    // Felt: not seen, but it could notice you
 pub struct Mark {                       // one for each character
     pub know: Know,
@@ -178,7 +178,7 @@ All numbers are **start** values from the test.
 
 | Value | Setting |
 | --- | --- |
-| Shape | All around. Favouring the aim is an option: full to about 63° on each side, gone at 84°, and always full within 28 cells |
+| Shape | Favouring the aim, **chosen by the owner** in Trial 4: full to about 63° on each side, gone at 84°, and always full within 28 cells. All around is an option |
 | Past corners | You also look from 6 cells to the side you aim at and from 4 cells higher, unless a wall is in the way |
 | Metal | Blocks. A hole opens the view at once |
 | Dust | Each grain lets about 55% through, so one grain dims and a heap blocks. Averaged over about 16 ticks |

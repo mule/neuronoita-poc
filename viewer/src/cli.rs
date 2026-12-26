@@ -296,7 +296,7 @@ mod tests {
             Scene::Hall
         );
         assert!(!defaults.plain);
-        assert_eq!(defaults.sight, Mode::Round);
+        assert_eq!(defaults.sight, Mode::Aimed);
         for (name, sight) in [
             ("round", Mode::Round),
             ("aim", Mode::Aimed),

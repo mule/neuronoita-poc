@@ -24,7 +24,7 @@ On Ubuntu, install the runtime libraries with `sudo apt-get install libgl1 libgl
 | F | Kick, to the side you aim at. In the air next to metal it also pushes you off |
 | C | Torch on or off |
 | M | Contrast of the shadows: Clear, Dramatic, Soft. Only the picture changes. The header names it unless it is Clear |
-| K | Player sight: Round, Aim, Off. The header names it unless it is Round |
+| K | Player sight: Aim, Round, Off. The header names it unless it is Aim |
 | V | What the guards see: the view of each guard you see or are warned of. A help for testing |
 | L | The light that the rules see: blue is hidden, orange is dim, pale yellow is lit. A help for testing |
 | T | Switch outfit |
@@ -55,7 +55,7 @@ The arena has textured metal, dust, liquids and gas, with glow and soft light. T
 
 You see only what the runner could see. Places you have seen stay dim, blue and frozen as they were. Places you have not seen are dark. A guard shows only in sight. [The contract](epic-4.md) has the rules. They live in `game/src/sight.rs`, read the game and change nothing in it.
 
-- **Round** looks to all sides. **Aim** sees a cone towards the mouse and a small circle around you. **Off** shows everything. K steps through them, and `--sight round`, `--sight aim` or `--sight off` starts with one.
+- **Aim**, the default, sees a cone towards the mouse and a small circle around you. **Round** looks to all sides. **Off** shows everything. K steps through them in this order, and `--sight aim`, `--sight round` or `--sight off` starts with one.
 - **Orange outline** with moving stripes and a view cone: a guard you cannot see who could notice you. It is always shown.
 - **Blue outline**, still and broken: the place where you last saw a guard. It fades.
 - **Rings** are steps you hear. **? and !** are voices.
@@ -91,7 +91,7 @@ Known and left as it is: a guard that lost you gives up and goes back, and one a
 
 In all three recordings the player kills the guard in the hall from behind. The shot at the tray is loud enough for that guard to hear, so leaving it alive makes the door harder. No recording shows a way out without a kill.
 
-The tests play three recordings, one for each way, with the seeds 42, 1 and 7. In all nine runs the player gets out with no alarm, no shot and no death, and suspicion stays at most 106 of 1,000. Every guard who could notice the player is shown on the way. CI compares the digests of the recordings on both systems. Watch one with
+The tests play three recordings, one for each way, with the seeds 42, 1 and 7. In all nine runs the player gets out with no alarm, no shot and no death, and suspicion stays at most 106 of 1,000. Every guard who could notice the player is shown on the way, with sight towards the aim and all around. CI compares the digests of the recordings on both systems. Watch one with
 
 ```sh
 cargo run --release -p viewer --locked -- --replay game/tests/fixtures/hall-dark.rec
@@ -279,6 +279,8 @@ Mid, the default, met every target in these runs. The graphics card in the other
 High is over the target in one arena run. Everything else met its target in Low and High too.
 
 The three recorded ways were also played in Mid, 960 frames each, the gallery three times. The slowest results were 1.107 ms for `Sight::look`, 5.038 ms for the graphics card and 17.992 ms between frames (all p95), with 0.63% of the frames over 25 ms. **One gallery run lost 4 ticks**, which misses that target. Two repeats lost none.
+
+**With sight that favours the aim**, now the default, the dark level ran once for a minute in Mid: 3,480 frames, processor 47% busy on average with peaks of 100%. The p95 were 0.630 ms for the step, 1.011 ms for `Sight::look`, 0.616 ms for drawing, 4.632 ms for the graphics card and 16.893 ms between frames. 3 frames took over 25 ms (0.09%). **2 ticks were lost**, which misses that target.
 
 ### Player sight timings, 2026-12-26
 
@@ -487,4 +489,10 @@ Things to try: each of the three ways, burying the lamp, a hole in the panel to 
 
 ### Owner verdict
 
-Open. The owner has not played it yet.
+The owner played the build on 2026-12-26. Player sight started all around then.
+
+- **Confirmed:** sneaking works (question 1).
+- **Chosen:** sight that favours the aim (question 8). It is now the default.
+- **Wanted later:** better reactions of the guards. That is not part of this build.
+- **Not needed:** a way out without a kill.
+- **Not commented on, so not approved either:** the other questions above.
