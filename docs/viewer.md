@@ -19,7 +19,8 @@ On Ubuntu, install the runtime libraries with `sudo apt-get install libgl1 libgl
 | Right mouse button or E | With the gun: the scatter shot, one per press. With the sword: nothing yet |
 | Q or a notch of the wheel | Swap between sword and gun. It takes 8 ticks, and you cannot attack meanwhile |
 | F | Kick, to the side you aim at. In the air next to metal it also pushes you off |
-| C | Torch on or off. The picture shows only a faint glow from it so far, not the beam |
+| C | Torch on or off |
+| M | Contrast of the shadows: Clear, Dramatic, Soft. Only the picture changes. The header names it unless it is Clear |
 | T | Switch outfit |
 | B | Toggle painting. The mouse, number keys and wheel control the brush while enabled |
 | P | Pause or resume without catching up |
@@ -43,6 +44,39 @@ You hold one weapon at a time, so a shot and a swing never overlap. A press that
 The arena has textured metal, dust, liquids and gas, with glow and soft light. The attacks, bars and header mean the same in both looks. The new look needs a graphics card that runs OpenGL 3.3 shaders. Without one the viewer prints a line that starts with “Plain look:”, shows a short note in the header and draws flat colours.
 
 `--plain` always draws flat colours. The chamber and the stress scene have no new look. If a shader fails to build, the viewer names it, shows the card's message and exits with code 1. Start it with `--plain` until that is fixed.
+
+### Light and shadow
+
+Neon bounces off walls and floors. Up to eight small lamps at a time throw sharp shadows, also those of figures. Signs, tubes and acid are large, so their shadows are soft. A torch has a beam with the same width and strength as in the rules.
+
+- **All lamps come from the game**, through `Game::lamps` and `Game::lights`. If there are more than eight small ones, the strongest near the player are sharp. A lamp changes between sharp and soft over 12 ticks, and only for one that is at least 1.4 times as strong, so equal lamps do not take turns. Each newcomer costs at most one lamp its place. A torch is always sharp and takes a place at once. A gun flash takes only a free one, because it is over before a lamp has faded.
+- **Contrast** (M) is a matter of taste. Clear is the default.
+- **Quality** is `low`, `mid` (default) or `high` in the environment variable `VIEWER_QUALITY`. Low works out bounced light at every second pixel. High follows it in finer steps. They use 2, 4 and 8 rays for the edge of a sharp shadow.
+- **The still** without characters has its own bounces and its own choice of lamps, and is always worked out in Low. A figure with `shown` off leaves nothing in the picture either: no shadow and no dimmed sign behind it.
+
+#### Does the picture agree with the rules?
+
+Hiding depends on the rules' light, and the player judges by the picture. So no place may look lit and be hidden, or the other way round. The viewer compares both in every open tile of 2×2 cells. [The contract](epic-4.md) has the limits and one exception at the edge of a torch beam.
+
+```sh
+VIEWER_CHECK_LIGHT=1 cargo run --release -p viewer --locked
+```
+
+This plays 13 staged moments, 15 samples of attacks.rec and 480 poses with a torch, each in all three contrasts, prints the numbers and ends. It takes one to three minutes on a graphics card. **Run it in all three qualities before merging a change to light.** The 13 moments must have `0 wrong` and `0 bodies`, or it exits with code 1. The samples and poses are counted separately. With `VIEWER_CHECK_IMAGE` set, as in CI, the viewer stops with an error if one of them fails in Clear and Mid, or if a still shows any trace of a character. Software drawing gives the same numbers but needs about a second for each picture.
+
+Results on 2026-12-26, RTX 3070:
+
+| | Low | Mid | High |
+| --- | ---: | ---: | ---: |
+| 13 moments, 39 pictures with something wrong | 0 | 0 | 0 |
+| attacks.rec, 45 pictures with something wrong | 0 | 0 | 0 |
+| 480 torch poses that are wrong in some contrast | 8 | 19 | 20 |
+| of their 1,440 pictures, with a wrong place as large as a body | 3 | 4 | 3 |
+
+- **Known limit.** Within a few cells of a corner the rules' tiles turn the shadow of a torch or gun flash, because a half-filled tile counts as closed. Mostly one or two tiles are wrong, at most 22, in a line one tile wide. Places as large as a body, which is what hiding counts, are wrong only while a gun flashes, for 6 ticks.
+- **The picture is a little brighter.** At the start of the arena in Clear 25% of the tiles are one band off, nearly all of them dim in the picture and hidden in the rules, or lit and dim. The rules know no night sky and no bounces.
+- **Metal** lets 48 of 256 through for each cell in the rules. It was 182, and half the light passed a wall of one cell.
+- **Acid** gives a tenth of the light it used to, and still looks as bright. With more, the pool looked lit and was hidden.
 
 ### The figures
 
@@ -115,7 +149,7 @@ cargo run --release -p viewer --locked -- --replay trial.rec
 cargo run --release --locked -p game --example game-replay -- trial.rec.digest trial.rec
 ```
 
-The header reports recording, save or failure. On quit, check the terminal. The viewer creates the input file and then a separate `.digest` file with the last tick and checksum. It never replaces either file. If one of the two already exists, the viewer says so and does not start. The same goes for a folder that is missing or cannot be written to. A write failure can leave a partial pair. Replay takes its scene and seed from the file and accepts only P, period and quit. At the end it freezes and compares the final checksum to the last line of the sidecar. Without that file it reports an unchecked end. A mismatch or failed save exits with status 1.
+The header reports recording, save or failure. On quit, check the terminal. The viewer creates the input file and then a separate `.digest` file with the last tick and checksum. It never replaces either file. If one of the two already exists, the viewer says so and does not start. The same goes for a folder that is missing or cannot be written to. A write failure can leave a partial pair. Replay takes its scene and seed from the file and accepts only P, period, M and quit. At the end it freezes and compares the final checksum to the last line of the sidecar. Without that file it reports an unchecked end. A mismatch or failed save exits with status 1.
 
 CI replays two recordings on both systems. The test `attack_recording_uses_every_attack_and_matches_its_digests` plays [attacks.rec](../game/tests/fixtures/attacks.rec). In 902 ticks it uses the sword, both shots, the kick and the swap, standing and crouched, with both outfits. It asks for a kick during a swing, turns flying dust with the blade, cuts and shoots through the wall, kicks off it, kills a dummy with sword and gun and kicks another. [Its log](../game/tests/fixtures/attacks.rec.digest) has a digest for every tick, so a failure names the first tick that differs. Watch it with
 
@@ -164,6 +198,24 @@ That build put every figure together and sent all of them to the graphics card i
 | Eight figures | 2.116, 2.768 ms | 0.786, 0.868 ms |
 
 The eight figures are the arena with four more dummies, from temporary code. In both cases 50 frames from a replay were the same pixel for pixel before and after, apart from the header.
+
+### Light build timings, 2026-12-26
+
+RTX 3070, seed 42, picture of 1920×1080, 600 frames after 120 warm-up frames, two runs each. They ran on an invisible desktop to leave the owner's alone. Other programs kept the processor 65–76% busy, and the card changed its clock speed between runs. The worst case is the arena with nine more small lamps and eight figures that all have their torch on, from temporary code.
+
+| Graphics card, median (p95) | First run | Second run |
+| --- | ---: | ---: |
+| Before bounces and sharp shadows | 2.630 (5.463) ms | 2.597 (5.325) ms |
+| Low | 3.932 (6.184) ms | 3.672 (6.483) ms |
+| **Mid** | 5.199 (6.583) ms | 5.258 (6.416) ms |
+| High | 5.948 (7.139) ms | 6.444 (7.502) ms |
+| Low, worst case | 5.217 (6.361) ms | 5.360 (6.537) ms |
+| **Mid, worst case** | 5.634 (6.721) ms | 5.639 (6.627) ms |
+| High, worst case | 8.940 (10.706) ms | 8.904 (10.691) ms |
+
+Mid stays below 8 ms with 0.5 ms to spare for player sight. High does not in the worst case. Drawing on the processor took at most 1.038 ms (p95), and frame intervals at most 17.225 ms (p95).
+
+The still takes 1.5–2.4 ms more (median, p95 1.5–3.2 ms) in a frame that draws it. Together with a picture in Mid that is about 6.3 ms, and close to 8 ms at p95.
 
 ### Attack build timings, 2026-12-22
 

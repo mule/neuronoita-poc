@@ -1,12 +1,18 @@
-//! The new look: materials, glow and soft light. It works on miniquad, which
-//! macroquad sits on, because it needs its own shaders and targets.
+//! The new look: materials, glow, bounced light and sharp shadows. It works on
+//! miniquad, which macroquad sits on, because it needs its own shaders and
+//! targets.
 //!
 //! One picture goes through these passes: smoothed liquids, particles, light
-//! sources, light spreading in rings, the scene, glow, screen colours.
+//! sources, bounces, light spreading in rings, sharp shadows, all light put
+//! together, the scene, glow, screen colours.
+pub mod agree;
+mod bounce;
+mod lamps;
 mod materials;
 mod scene;
 mod shaders;
 
+use lamps::{Choice, LAMPS, ROWS};
 use macroquad::miniquad::{self as mq, *};
 use macroquad::prelude::{RenderTarget, Texture2D, get_internal_gl, render_target};
 use scene::{ART, CELLS};
@@ -16,6 +22,8 @@ use viewer::{
     effects::{Dot, Kind},
 };
 
+pub use agree::Agreement;
+pub use lamps::{Contrast, Quality};
 pub use scene::{Figures, Look, SLOTS, Slot, pick, picture_size};
 
 /// Rings of light. Each reaches four times as far as the one before.
@@ -34,9 +42,16 @@ const STILL: (u32, u32) = ART;
 
 type Ctx<'a> = &'a mut dyn RenderingBackend;
 
-/// Uniforms: time, scale and whether there is haze, then one row for each
-/// figure.
+/// Uniforms: time, scale, whether there is haze and the base light, then one
+/// row for each figure.
 type Uniforms = [[f32; 4]; 1 + SLOTS];
+/// The areas of the lamps with sharp shadows and how sharp each is, for `EMIT`.
+type Cuts = [[f32; 4]; LAMPS + LAMPS.div_ceil(4)];
+/// The sharp lamps, one row of settings, and two rows for each figure.
+type Sharp = [[f32; 4]; LAMPS * ROWS + 1 + 2 * SLOTS];
+/// Light weaker than this from a sharp lamp is not drawn. The rules stop at
+/// about the same.
+const FAINT: f32 = 0.0015;
 
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -90,6 +105,42 @@ fn target(ctx: Ctx, w: u32, h: u32) -> Target {
     target
 }
 
+/// The light of one picture, from which the next one takes its bounces.
+struct Light {
+    /// Light from the rings, for points one and two art pixels apart.
+    soft: [Target; 2],
+    /// All light: in the air above and on surfaces below.
+    all: Target,
+}
+
+impl Light {
+    fn new(ctx: Ctx) -> Self {
+        Self {
+            soft: [1, 2].map(|gap| target(ctx, 2 * LIT.0 / gap, 2 * LIT.1 / gap)),
+            all: target(ctx, 2 * LIT.0, 4 * LIT.1),
+        }
+    }
+    fn targets(&self) -> impl Iterator<Item = &Target> {
+        self.soft.iter().chain([&self.all])
+    }
+    fn forget(&self, ctx: Ctx) {
+        for t in self.targets() {
+            ctx.begin_pass(Some(t.pass), PassAction::clear_color(0., 0., 0., 0.));
+            ctx.end_render_pass();
+        }
+    }
+}
+
+/// What gives light and shade in one picture.
+struct Moment<'a> {
+    uniforms: &'a Uniforms,
+    cuts: Cuts,
+    sharp: Sharp,
+    smoke: &'a Target,
+    lights: &'a Target,
+    quality: Quality,
+}
+
 fn halvings(ctx: Ctx, (w, h): (u32, u32), from: u32, count: usize) -> Vec<Target> {
     (from..from + count as u32)
         .map(|i| target(ctx, (w >> i).max(1), (h >> i).max(1)))
@@ -131,12 +182,16 @@ fn pipeline(ctx: Ctx, recipe: Recipe) -> Result<(Pipeline, ShaderId), String> {
     let colour = |[r, g, b]: [f32; 3]| format!("vec3({r:?},{g:?},{b:?})");
     let fragment = format!(
         "{}
-const int SLOTS={SLOTS}, INDOORS={};
+const int SLOTS={SLOTS}, INDOORS={}, LAMPS={LAMPS};
+const float FAINT={FAINT:?};
+const vec2 CONE=vec2({:?},{:?});
 const vec3 SKY_TOP={}, SKY_LOW={}, ABOVE={};
 uniform vec4 u[{}];
 {}{}",
         sh::HEAD,
         art::INDOORS,
+        game::light::CONE.0 as f32 / 1024.,
+        game::light::CONE.1 as f32 / 1024.,
         colour(sh::SKY[0]),
         colour(sh::SKY[1]),
         colour(sh::ABOVE),
@@ -279,7 +334,10 @@ struct Pipelines {
     emit: Pipeline,
     halve: Pipeline,
     fill: Pipeline,
+    bounce: Pipeline,
     ring: Pipeline,
+    shadow: Pipeline,
+    gather: Pipeline,
     scene: Pipeline,
     up: Pipeline,
     grade: Pipeline,
@@ -295,7 +353,7 @@ impl Pipelines {
         let sum = blend(BlendFactor::One);
         let over = blend(BlendFactor::OneMinusValue(BlendValue::SourceAlpha));
         let mut all = Vec::new();
-        let mut make = |name, fragment, images: &[&str], uniforms, blend| {
+        let mut make = |name, fragment: &str, images: &[&str], uniforms, blend| {
             let recipe = Recipe {
                 name,
                 fragment,
@@ -312,12 +370,31 @@ impl Pipelines {
             "cells", "field", "light", "art", "artn", "chars", "add", "smoke", "prev", "fill",
             "fill2",
         ];
+        let near = ["light", "emit", "vis", "blur", "artn", "chars"];
+        let before = ["emit", "light", "soft", "art", "cells"];
+        let emit = 1 + SLOTS + size_of::<Cuts>() / 16;
+        let sharp = size_of::<Sharp>() / 16;
         Ok(Self {
             field: make("field", sh::FIELD, &["cells", "old"], 1, None)?,
-            emit: make("emit", sh::EMIT, &lights, 1 + SLOTS, None)?,
+            emit: make("emit", sh::EMIT, &lights, emit, None)?,
             halve: make("halve", sh::HALVE, &["src"], 1, None)?,
             fill: make("fill", sh::FILL, &["light", "cells"], 0, None)?,
-            ring: make("ring", sh::CASCADE, &["scene", "upper"], 2, None)?,
+            bounce: make("bounce", bounce::BOUNCE, &before, 1, None)?,
+            ring: make(
+                "ring",
+                bounce::CASCADE,
+                &["scene", "upper", "near"],
+                2,
+                None,
+            )?,
+            shadow: make(
+                "shadow",
+                &bounce::shadow(),
+                &["cells", "chars", "artn"],
+                sharp,
+                None,
+            )?,
+            gather: make("gather", &bounce::gather(), &near, sharp, None)?,
             scene: make("scene", sh::SCENE, &picture, 1 + SLOTS, None)?,
             up: make("glow", sh::BLUR_UP, &["src"], 1, sum)?,
             grade: make("grade", sh::GRADE, &["hdr", "bloom"], 1, None)?,
@@ -332,11 +409,11 @@ impl Pipelines {
 /// shader and picture: the version a window reports is often just the one that
 /// it asked for.
 pub fn able() -> Result<(), String> {
-    let needed = (2 * LIT.0).max(SHEET.0);
+    let needed = (2 * LIT.0).max(4 * LIT.1).max(SHEET.0);
     let largest = largest();
     if largest < needed {
         return Err(format!(
-            "it needs pictures {needed} pixels wide, and this takes {largest}"
+            "it needs pictures {needed} pixels large, and this takes {largest}"
         ));
     }
     let ctx = renderer();
@@ -379,6 +456,10 @@ fn largest() -> u32 {
     number(0x0D33).max(0) as u32
 }
 
+/// The still is drawn on top of the picture's time and shown dim, so it does
+/// not need more.
+const STILL_QUALITY: Quality = Quality::Low;
+
 pub struct Gpu {
     quad: BufferId,
     quad_index: BufferId,
@@ -398,7 +479,18 @@ pub struct Gpu {
     /// Stands in for these three when there are none.
     nothing: Target,
     emit: Vec<Target>,
-    rings: Vec<Target>,
+    /// Sources and bounces for four direction groups, then ever smaller.
+    source: Vec<Target>,
+    /// All rings but the innermost, for both distances between points.
+    rings: [Vec<Target>; 2],
+    /// How much of each sharp lamp arrives.
+    seen: Target,
+    /// Of the picture and of the still, which must not mix: a bounce would carry
+    /// the characters' lights and shadows over.
+    light: [Light; 2],
+    choice: [Choice; 2],
+    pub contrast: Contrast,
+    pub quality: Quality,
     fill: Vec<Target>,
     /// This picture and the last one, which water and wet metal mirror.
     scene: [Target; 2],
@@ -409,6 +501,8 @@ pub struct Gpu {
     timer: Option<Timer>,
     /// What the last picture showed.
     uniforms: Uniforms,
+    /// The lamps of the still.
+    cuts: (Cuts, Sharp),
     tick: Option<u64>,
     /// The lamps that the signs' picture shows.
     lamps: Vec<game::Lamp>,
@@ -481,10 +575,18 @@ impl Gpu {
             smoke: target(ctx, ART.0, ART.1),
             lights: target(ctx, ART.0, ART.1),
             nothing: target(ctx, 1, 1),
-            emit: halvings(ctx, LIT, 0, RINGS),
-            rings: (0..RINGS)
-                .map(|_| target(ctx, 2 * LIT.0, 2 * LIT.1))
-                .collect(),
+            emit: halvings(ctx, LIT, 0, 3),
+            source: halvings(ctx, (2 * LIT.0, 2 * LIT.1), 0, RINGS),
+            rings: [1, 2].map(|gap| {
+                (1..RINGS)
+                    .map(|_| target(ctx, 2 * LIT.0 / gap, 2 * LIT.1 / gap))
+                    .collect()
+            }),
+            seen: target(ctx, 2 * LIT.0, 2 * LIT.1),
+            light: [(); 2].map(|_| Light::new(ctx)),
+            choice: Default::default(),
+            contrast: Contrast::default(),
+            quality: Quality::default(),
             fill: halvings(ctx, LIT, 0, 6),
             scene: [(); 2].map(|_| target(ctx, 1, 1)),
             glow: halvings(ctx, (1, 1), 1, GLOWS),
@@ -492,6 +594,7 @@ impl Gpu {
             out,
             timer: timed.then(Timer::new).flatten(),
             uniforms: [[0.; 4]; 1 + SLOTS],
+            cuts: (Cuts::default(), [[0.; 4]; LAMPS * ROWS + 1 + 2 * SLOTS]),
             tick: None,
             lamps: Vec::new(),
             boards: None,
@@ -593,41 +696,114 @@ impl Gpu {
         }
     }
 
-    /// Spread the light of the scene: `lights` and all that shines in cells,
-    /// signs and figures. `smoke` dims it.
-    fn light(&self, ctx: Ctx, uniforms: &Uniforms, smoke: &Target, lights: &Target) {
+    /// Everything that shines in this moment, once as light from everywhere
+    /// around and once with sharp shadows. `light` still holds the picture
+    /// before.
+    fn light(&self, ctx: Ctx, moment: &Moment, light: &Light) {
         let pipes = &self.pipes;
+        let balance = self.contrast.balance();
         let images = [
             self.cells,
             self.field[0].tex,
             self.art,
             self.chars,
-            smoke.tex,
-            lights.tex,
+            moment.smoke.tex,
+            moment.lights.tex,
         ];
-        self.run(ctx, (&pipes.emit, self.emit[0].pass), &images, uniforms);
+        let numbers = [&moment.uniforms[..], &moment.cuts].concat();
+        self.run(ctx, (&pipes.emit, self.emit[0].pass), &images, &numbers);
         for pair in self.emit.windows(2) {
             self.halve(ctx, &pair[0], &pair[1]);
         }
-        for i in (0..RINGS).rev() {
-            let far = 4f32.powi(i as i32);
-            // One level finer than the step length keeps shadow edges.
-            let fine = i.saturating_sub(1);
-            let steps = (far / (1 << fine) as f32).clamp(2., 48.);
-            // The outermost ring reads no other. Any texture will do.
-            let upper = self.rings.get(i + 1).unwrap_or(&self.emit[0]).tex;
-            let numbers = [
-                [i as f32, (far - 1.) / 3., far, steps],
-                [RINGS as f32 - 1., 0., 0., 0.],
-            ];
-            let images = [self.emit[fine].tex, upper];
-            self.run(ctx, (&pipes.ring, self.rings[i].pass), &images, &numbers);
+        let coarse = moment.quality.coarse();
+        let soft = &light.soft[coarse];
+        let images = [
+            self.emit[0].tex,
+            light.all.tex,
+            soft.tex,
+            self.art,
+            self.cells,
+        ];
+        let numbers = [[balance.bounce, balance.wall, balance.echo, 0.]];
+        let to = (&pipes.bounce, self.source[0].pass);
+        self.run(ctx, to, &images, &numbers);
+        for pair in self.source.windows(2) {
+            self.halve(ctx, &pair[0], &pair[1]);
         }
-        let images = [self.rings[0].tex, self.cells];
+        let gap = (1 << coarse) as f32;
+        let (sharper, most) = moment.quality.steps();
+        // Twice the distance covers the scene with one ring less.
+        let top = RINGS - 1 - coarse;
+        for i in (0..=top).rev() {
+            let far = 4f32.powi(i as i32);
+            // Finer than the step length keeps shadow edges.
+            let fine = (i + coarse).saturating_sub(sharper);
+            let steps = (far * gap / (1 << fine) as f32).clamp(2., most);
+            // The outermost ring reads no other. Any texture will do.
+            let upper = if i == top {
+                &self.source[0]
+            } else {
+                &self.rings[coarse][i]
+            };
+            let numbers = [
+                [i as f32, (far - 1.) / 3. * gap, far * gap, steps],
+                [top as f32, gap, 0.5 * (1 << fine) as f32, 0.],
+            ];
+            let to = match i.checked_sub(1) {
+                Some(i) => &self.rings[coarse][i],
+                None => soft,
+            };
+            let images = [self.source[fine].tex, upper.tex, self.source[0].tex];
+            self.run(ctx, (&pipes.ring, to.pass), &images, &numbers);
+        }
+        let images = [self.cells, self.chars, self.artn];
+        let to = (&pipes.shadow, self.seen.pass);
+        self.run(ctx, to, &images, &moment.sharp);
+        let images = [
+            soft.tex,
+            self.emit[0].tex,
+            self.seen.tex,
+            self.emit[2].tex,
+            self.artn,
+            self.chars,
+        ];
+        let to = (&pipes.gather, light.all.pass);
+        self.run(ctx, to, &images, &moment.sharp);
+        let images = [light.all.tex, self.cells];
         self.run(ctx, (&pipes.fill, self.fill[0].pass), &images, &[]);
         for pair in self.fill.windows(2) {
             self.halve(ctx, &pair[0], &pair[1]);
         }
+    }
+
+    /// The numbers for the lamps with sharp shadows, and the figures that throw
+    /// them.
+    fn sharp(
+        &self,
+        game: &game::Game,
+        choice: &Choice,
+        figures: Option<&Figures>,
+        quality: Quality,
+    ) -> (Cuts, Sharp) {
+        let balance = self.contrast.balance();
+        let mut sharp = [[0.; 4]; LAMPS * ROWS + 1 + 2 * SLOTS];
+        let (lamps, rest) = sharp.split_at_mut(LAMPS * ROWS);
+        lamps.copy_from_slice(&choice.numbers(balance.sharp));
+        let scale = self.uniforms[0][1];
+        rest[0] = [scale, quality.rays(), balance.soft, 0.];
+        if let Some(figures) = figures {
+            let rows = rest[1..].as_chunks_mut::<2>().0;
+            for (rows, (slot, area)) in rows.iter_mut().zip(figures.shades()) {
+                let shown = f32::from(u8::from(slot.shown));
+                *rows = [[slot.at.0, slot.at.1, shown, 0.], area];
+            }
+        }
+        let mut cuts = Cuts::default();
+        for (i, (area, share)) in choice.fixed(game).enumerate() {
+            cuts[i] = area;
+            cuts[LAMPS + i / 4][i % 4] = share;
+        }
+        (cuts, sharp)
     }
 
     /// Draw the scene into the first of two pictures. The second is the one
@@ -636,13 +812,14 @@ impl Gpu {
         &self,
         ctx: Ctx,
         [now, before]: &[Target; 2],
+        light: &Light,
         uniforms: &Uniforms,
         (add, smoke): (&Target, &Target),
     ) {
         let images = [
             self.cells,
             self.field[0].tex,
-            self.rings[0].tex,
+            light.all.tex,
             self.art,
             self.artn,
             self.chars,
@@ -653,6 +830,14 @@ impl Gpu {
             self.fill[5].tex,
         ];
         self.run(ctx, (&self.pipes.scene, now.pass), &images, uniforms);
+    }
+
+    /// The next picture is of another game. Nothing may bounce or fade over.
+    pub fn forget(&mut self) {
+        let ctx = renderer();
+        self.light.iter().for_each(|l| l.forget(ctx));
+        self.choice = Default::default();
+        self.tick = None;
     }
 
     /// Draw one frame. `dots` are the sparks and smoke of the effects, and
@@ -667,8 +852,23 @@ impl Gpu {
         self.resize(picture_size(size.0 as f32, size.1 as f32, self.largest));
         let ctx = renderer();
         self.particles.clear();
+        let tick = game.world().tick();
+        let passed = self.tick.map_or(0, |last| tick.saturating_sub(last));
+        if self.tick.is_some_and(|last| tick < last) {
+            self.forget();
+        }
+        let small = lamps::small(game);
+        let focus = game.characters().first().map(|c| {
+            let (x, y) = c.centre();
+            let art = |v: i32| v as f32 * 2. / game::CELL as f32;
+            (art(x), art(y))
+        });
+        self.choice[0].update(&small, focus, passed);
+        // Nothing about the still may depend on a character.
+        let fixed: Vec<_> = small.iter().filter(|l| l.is_fixed()).copied().collect();
+        self.choice[1].update(&fixed, None, passed);
         // First, so that they never lack room.
-        scene::action(game, &mut self.particles);
+        scene::action(game, &small, &self.choice[0], &mut self.particles);
         if self.effects {
             self.particles.extend_from_slice(dots);
         }
@@ -705,7 +905,6 @@ impl Gpu {
         });
         // Even without a tick, so that paint shows while paused. A restart
         // begins afresh.
-        let tick = game.world().tick();
         let new = match self.tick.replace(tick) {
             Some(last) if last <= tick => 1. - 0.8f32.powi((tick - last).clamp(1, 60) as i32),
             _ => 1.,
@@ -720,14 +919,26 @@ impl Gpu {
         // An hour of ticks stays exact, and patterns repeat after it.
         let time = (tick % 216_000) as f32 / 60.;
         let effects = f32::from(u8::from(self.effects));
-        self.uniforms[0] = [time, figures.scale as f32, effects, 0.];
+        let base = self.contrast.balance().base;
+        self.uniforms[0] = [time, figures.scale as f32, effects, base];
         for (row, slot) in self.uniforms[1..].iter_mut().zip(&figures.slots) {
             let flag = |on| f32::from(u8::from(on));
             *row = [slot.at.0, slot.at.1, flag(slot.shown), flag(slot.hurt)];
         }
-        self.light(ctx, &self.uniforms, &self.smoke, &self.lights);
+        let (cuts, sharp) = self.sharp(game, &self.choice[0], Some(figures), self.quality);
+        self.cuts = self.sharp(game, &self.choice[1], None, STILL_QUALITY);
+        let moment = Moment {
+            uniforms: &self.uniforms,
+            cuts,
+            sharp,
+            smoke: &self.smoke,
+            lights: &self.lights,
+            quality: self.quality,
+        };
+        self.light(ctx, &moment, &self.light[0]);
         self.scene.swap(0, 1);
-        self.scene(ctx, &self.scene, &self.uniforms, (&self.add, &self.smoke));
+        let dots = (&self.add, &self.smoke);
+        self.scene(ctx, &self.scene, &self.light[0], &self.uniforms, dots);
         let mut from = &self.scene[0];
         for to in &self.glow {
             self.halve(ctx, from, to);
@@ -746,17 +957,27 @@ impl Gpu {
     }
 
     /// Draw the moment of the last `draw` again, small and without characters,
-    /// bolts, sparks and smoke. Their light, shade and mirror images are gone
-    /// too. Player sight keeps this as its memory (E4.12). The result is light,
+    /// bolts, sparks and smoke. Their light, shadows, bounces and mirror images
+    /// are gone too. Player sight keeps this as its memory (E4.12). The result is light,
     /// not screen colours, in `still`.
     pub fn draw_still(&mut self) {
         let ctx = renderer();
         let mut empty: Uniforms = [[0.; 4]; 1 + SLOTS];
         empty[0] = self.uniforms[0];
         self.start(1);
-        self.light(ctx, &empty, &self.nothing, &self.nothing);
+        let (cuts, sharp) = self.cuts;
+        let moment = Moment {
+            uniforms: &empty,
+            cuts,
+            sharp,
+            smoke: &self.nothing,
+            lights: &self.nothing,
+            quality: STILL_QUALITY,
+        };
+        self.light(ctx, &moment, &self.light[1]);
         self.still.swap(0, 1);
-        self.scene(ctx, &self.still, &empty, (&self.nothing, &self.nothing));
+        let dots = (&self.nothing, &self.nothing);
+        self.scene(ctx, &self.still, &self.light[1], &empty, dots);
         self.stop();
     }
 
@@ -769,6 +990,31 @@ impl Gpu {
         if let Some(timer) = &mut self.timer {
             timer.stop();
         }
+    }
+
+    /// The light in the air of the last picture or still, for each art pixel, on
+    /// the rules' scale as a share of `light::UNIT`. That is what a body there
+    /// would catch, before any figure's shadow. Slow, for checks.
+    pub fn read_light(&self, still: bool) -> Vec<f32> {
+        let ctx = renderer();
+        let all = &self.light[usize::from(still)].all;
+        let mut bytes = vec![0; (all.size.0 * all.size.1) as usize * 16];
+        ctx.texture_read_pixels(all.tex, &mut bytes);
+        let texels = bytes.as_chunks::<16>().0;
+        let (w, h) = (LIT.0 as usize, LIT.1 as usize);
+        let at = |x: usize, y: usize| {
+            let texel = texels[y * 2 * w + x].as_chunks::<4>().0;
+            lamps::grey([0, 1, 2].map(|i| f32::from_ne_bytes(texel[i])))
+        };
+        (0..ART.1 as usize)
+            .flat_map(|y| (0..w).map(move |x| (x, y)))
+            .map(|(x, y)| {
+                (0..4)
+                    .map(|k| at(x + k % 2 * w, y + k / 2 * h))
+                    .sum::<f32>()
+                    / 4.
+            })
+            .collect()
     }
 
     /// Width and pixels of the last still. Slow, for checks.
@@ -802,12 +1048,20 @@ impl Drop for Gpu {
             ctx.delete_pipeline(pipe);
             ctx.delete_shader(shader);
         }
-        let single = [&self.add, &self.smoke, &self.lights, &self.nothing];
+        let single = [
+            &self.add,
+            &self.smoke,
+            &self.lights,
+            &self.nothing,
+            &self.seen,
+        ];
         let pairs = self.field.iter().chain(&self.scene).chain(&self.still);
-        let lists = [&self.emit, &self.rings, &self.fill, &self.glow];
+        let [near, far] = &self.rings;
+        let lists = [&self.emit, &self.source, near, far, &self.fill, &self.glow];
         for t in single
             .into_iter()
             .chain(pairs)
+            .chain(self.light.iter().flat_map(Light::targets))
             .chain(lists.into_iter().flatten())
         {
             // Also deletes the texture.

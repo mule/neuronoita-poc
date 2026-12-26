@@ -57,23 +57,31 @@ void main(){
 pub const EMIT: &str = r#"
 uniform sampler2D cells, field, art, chars, smoke, lights;
 // u0: time, figure pixels per art pixel    then for each figure: tile x, y, shown, hurt
-// What glows in the picture gives no light here. Only `lights` does, so that
-// light has one source.
+// then CUT: areas of the lamps with sharp shadows, then how sharp they are
+// These shine: signs, tubes and lamps, the open sky, acid, coolant, plasma, the
+// small lamps on figures, and `lights`, which holds the game's moving lights
+// and bolts. The rules know only lamps and moving lights, so the others
+// stay too weak to make a hidden place look lit. The exception is plasma, which
+// no scene has: it can only be painted. A glow that is only drawn, like the
+// haze around a flash, gives no light here.
+const int CUT=1+SLOTS;
 void main(){
   ivec2 q=ivec2(gl_FragCoord.xy); vec3 e=vec3(0); float a=0.0;
-  if(q.y>=360){ o=vec4(0,0,0,0.5); return; }
+  if(q.y>=360){ o=vec4(0,0,0,2.5); return; }
   int id=int(texelFetch(cells,q/2,0).r*255.0+0.5);
   vec2 at=(vec2(q)+0.5)/ART; vec4 f=texture(field,at); float t=u[0].x;
   vec4 sign=texelFetch(art,q+ivec2(0,720),0);
-  if(sign.a>0.0) e+=sign.rgb*sign.rgb*sign.a*hum(sign.rgb);
+  if(sign.a>0.0){ float soft=1.0; vec2 p=vec2(q)+0.5;
+    for(int i=0;i<LAMPS;i++){ vec4 r=u[CUT+i]; if(p.x>r.x&&p.y>r.y&&p.x<r.z&&p.y<r.w) soft=1.0-u[CUT+LAMPS+i/4][i%4]; }
+    e+=sign.rgb*sign.rgb*sign.a*hum(sign.rgb)*soft; }
   // The sky shines in where the wall is broken.
   if(texelFetch(art,q,0).a<0.5) e+=mix(SKY_TOP,SKY_LOW,at.y);
-  e+=vec3(0.30,0.85,0.06)*f.g*0.026*(0.8+0.4*vnoise(vec2(q)*0.06+t*0.5));
+  e+=vec3(0.30,0.85,0.06)*f.g*0.0025*(0.8+0.4*vnoise(vec2(q)*0.06+t*0.5));
   e+=vec3(0.02,0.22,0.42)*f.r*0.004;
   e+=vec3(0.62,0.24,0.06)*f.a*(0.5+0.7*vnoise(vec2(q)*0.2+vec2(0,t*9.0)));
   a+=f.r*0.012+f.g*0.03+f.b*0.02;
-  if(id==1){ a=0.34; e=vec3(0); }
-  if(id==2){ a+=0.30; e*=0.2; }
+  if(id==1){ a=2.5; e=vec3(0); }
+  if(id==2){ a+=2.5; e*=0.2; }
   a+=texture(smoke,at).a*0.035;
   if(id!=1) e+=texture(lights,at).rgb;
   int S=int(u[0].y), side=64*S;
@@ -85,46 +93,15 @@ void main(){
       for(int y=0;y<S;y++) for(int x=0;x<S;x++){
         ivec2 k=min(c+ivec2(x,y),ivec2(side-1))+ivec2(i*side,0); vec4 col=texelFetch(chars,k,0);
         if(col.a>0.5){ body+=1.0; lamp+=col.rgb*col.rgb*texelFetch(chars,k+ivec2(0,side),0).b; } }
-      float n=1.0/float(S*S); a+=0.07*body*n; e+=lamp*n*0.20; } }
+      float n=1.0/float(S*S); a+=0.11*body*n; e+=lamp*n*0.20; } }
   o=vec4(e,a); }"#;
-
-/// One radiance cascade. Level n has probes 2^n pixels apart, 4^(n+1)
-/// directions, and covers a ring of distances that grows by four each level.
-/// Texels are grouped by direction, so the coarser level can be read with
-/// ordinary bilinear filtering.
-pub const CASCADE: &str = r#"
-uniform sampler2D scene, upper;
-// u0: level, start, length, steps   u1.x: last level
-void main(){
-  int lv=int(u[0].x), side=2<<lv; ivec2 size=ivec2(LIT)>>lv;
-  ivec2 fc=ivec2(gl_FragCoord.xy), tile=fc/size, probe=fc-tile*size;
-  int d=tile.x+tile.y*side, count=side*side;
-  vec2 p=(vec2(probe)+0.5)*float(1<<lv);
-  float ang=(float(d)+0.5)/float(count)*TAU; vec2 dir=vec2(cos(ang),sin(ang));
-  float ds=u[0].z/u[0].w; vec3 rad=vec3(0); float T=1.0;
-  for(int i=0;i<int(u[0].w);i++){
-    vec2 s=p+dir*(u[0].y+(float(i)+0.5)*ds);
-    // The open sky above.
-    if(s.y<0.0){ rad+=T*ABOVE; T=0.0; break; }
-    if(s.x<0.0||s.x>=LIT.x||s.y>=LIT.y){ T=0.0; break; }
-    vec4 m=textureLod(scene,s/LIT,0.0); float k=exp(-m.a*ds);
-    rad+=T*m.rgb*ds; T*=k; if(T<0.01){ T=0.0; break; }
-  }
-  if(T>0.0 && lv<int(u[1].x)){
-    int us=side*2; vec2 ut=vec2(size/2); vec3 sum=vec3(0);
-    vec2 at=clamp(p/float(2<<lv),vec2(0.5),ut-0.5);
-    for(int k=0;k<4;k++){ int dd=d*4+k;
-      sum+=textureLod(upper,(vec2(dd%us,dd/us)*ut+at)/(LIT*2.0),0.0).rgb; }
-    rad+=T*sum*0.25;
-  }
-  o=vec4(rad,1); }"#;
 
 /// Light in open space around each point, for surfaces that face the viewer.
 /// Alpha counts open texels, so solids do not darken the average.
 pub const FILL: &str = r#"
 in vec2 uv; uniform sampler2D light, cells;
 void main(){ vec3 s=vec3(0); vec2 p=uv*LIT;
-  for(int k=0;k<4;k++) s+=textureLod(light,(vec2(k&1,k>>1)*LIT+clamp(p,vec2(0.5),LIT-0.5))/(LIT*2.0),0.0).rgb*0.25;
+  for(int k=0;k<4;k++) s+=textureLod(light,(vec2(k&1,k>>1)*LIT+clamp(p,vec2(0.5),LIT-0.5))/(LIT*vec2(2,4)),0.0).rgb*0.25;
   int id=int(texelFetch(cells,ivec2(min(p,ART-1.0)/2.0),0).r*255.0+0.5);
   float a=(id==1||id==2||p.y>359.0)?0.0:1.0; o=vec4(s*a,a); }"#;
 
@@ -148,11 +125,15 @@ void main(){
 pub const SCENE: &str = r#"
 in vec2 uv;
 uniform sampler2D cells, field, light, art, artn, chars, add, smoke, prev, fill, fill2;
-// u0: time, figure pixels per art pixel, 1 for haze and rain
+// u0: time, figure pixels per art pixel, 1 for haze and rain, base light
 // then for each figure: tile x, y, shown, hurt
 #define TIME u[0].x
 #define HAZE (u[0].z>0.5)
-vec3 from(vec2 p,int k){ return textureLod(light,(vec2(k&1,k>>1)*LIT+clamp(p,vec2(0.5),LIT-0.5))/(LIT*2.0),0.0).rgb; }
+#define BASE u[0].w
+// 768 reads the light on surfaces, where figures throw shadows. 0 reads the
+// light in the air, which the figures themselves catch.
+float ON_WALL=768.0;
+vec3 from(vec2 p,int k){ return textureLod(light,(vec2(k&1,k>>1)*LIT+clamp(p,vec2(0.5),LIT-0.5)+vec2(0,ON_WALL))/(LIT*vec2(2,4)),0.0).rgb; }
 const vec2 DIR[4]=vec2[4](vec2(0.7071),vec2(-0.7071,0.7071),vec2(-0.7071),vec2(0.7071,-0.7071));
 vec3 mean(vec2 p){ return (from(p,0)+from(p,1)+from(p,2)+from(p,3))*0.25; }
 // Light arriving at a surface that faces n, and its gloss.
@@ -161,13 +142,19 @@ vec3 lit(vec2 p, vec2 n, float gloss, out vec3 spec){
   for(int k=0;k<4;k++){ vec3 L=from(p,k); float d=dot(n,DIR[k]);
     sum+=L*max(0.0,nz*0.75+d*1.5);
     vec3 h=normalize(vec3(DIR[k],0.8)); spec+=L*pow(max(0.0,dot(vec3(n,nz),h)),14.0)*gloss; }
-  return sum*0.25+vec3(0.010,0.011,0.018); }
+  return sum*0.25+vec3(0.010,0.011,0.018)*BASE; }
+// Light on a figure, from the side it comes from. Never so bright that the
+// figure bleaches.
+vec3 on_body(vec2 p, vec2 n){
+  n=clamp(n*1.25,-0.95,0.95); float nz=sqrt(max(0.05,1.0-dot(n,n))), top=0.0; vec3 sum=vec3(0);
+  for(int k=0;k<4;k++){ vec3 L=from(p,k); sum+=L*(max(0.0,nz*0.28+dot(n,DIR[k])*1.9)+0.10); top=max(top,max(L.r,max(L.g,L.b))); }
+  return sum*0.75/max(1.0,top*1.05); }
 // Light in the open around a solid, which has none inside.
 vec3 around(vec2 p){ vec2 c=p/LIT, d=vec2(0.5/40.0,0.5/24.0);
   vec4 s=texture(fill,c+d)+texture(fill,c-d)+texture(fill,c+vec2(d.x,-d.y))+texture(fill,c+vec2(-d.x,d.y));
   d*=2.0;
   vec4 w=texture(fill2,c+d)+texture(fill2,c-d)+texture(fill2,c+vec2(d.x,-d.y))+texture(fill2,c+vec2(-d.x,d.y));
-  s+=w*0.35; return s.rgb/(s.a+0.45)*min(1.0,s.a*1.6)+vec3(0.016,0.020,0.034); }
+  s+=w*0.35; return s.rgb/(s.a+0.45)*min(1.0,s.a*1.6)+vec3(0.016,0.020,0.034)*BASE; }
 vec4 wetAt(vec2 p){ return texture(field,p/ART); }
 // Liquid averaged sideways, so that a wandering cell does not break a surface.
 float level(vec2 p){ vec4 a=wetAt(p)*2.0+wetAt(p+vec2(3,0))+wetAt(p-vec2(3,0))+wetAt(p+vec2(6,0))+wetAt(p-vec2(6,0));
@@ -301,7 +288,7 @@ void main(){
       narrow=east.r+east.g<0.5&&west.r+west.g<0.5;
       depth=26.0; for(int i=1;i<26;i++){ if(level(pq+wob-vec2(0,i))<0.24){ depth=float(i); break; } }
     }
-    col=backdrop(bp);
+    col=backdrop(bp); ON_WALL=0.0;
     // Whatever is close behind the player steps back.
     if(u[1].z>0.5) col*=mix(0.50,1.0,smoothstep(9.0,40.0,length(wp-u[1].xy-vec2(32,40))));
     // A lit sign right behind somebody would swallow a white jacket, so the
@@ -317,10 +304,10 @@ void main(){
         if(edge>0.5||a.a>0.5){ behind=hurt?vec3(1.4,0.05,0.08):min(col*0.22,vec3(0.02)); if(a.a<=0.5){ col=behind; figure=vec3(0.004); body=0.75; } }
         if(a.a>0.02){
           vec3 al=a.rgb; vec2 nn=n.xy*2.0-1.0;
-          vec3 lamp=lit(wp,nn,0.6,sp)*1.15;
-          // Strong coloured light may tint the figure but not bleach it. The
-          // floor keeps it readable in the dark.
-          float l=max(lamp.r,max(lamp.g,lamp.b)); lamp=mix(vec3(l),lamp,0.65)*min(1.0,0.95/max(l,0.01)); sp=min(sp,vec3(0.6));
+          // Strong coloured light may tint the figure. The floor keeps it
+          // readable in the dark.
+          lit(wp,nn,0.6,sp); sp=min(sp,vec3(0.6))*0.4;
+          vec3 lamp=on_body(wp,nn); lamp=mix(vec3(max(lamp.r,max(lamp.g,lamp.b))),lamp,0.85);
           col=al*(max(lamp,vec3(0.24))+0.05*max(0.0,-nn.y))+sp*0.08+al*n.b*0.95;
           // Rim light on the side that faces the brightest direction.
           for(int j=0;j<4;j++){ ivec2 s=ivec2(sign(DIR[j]));
@@ -375,7 +362,9 @@ void main(){
     vec4 s=texture(smoke,pq/ART);
     col=col*(1.0-s.a)+s.rgb*(L*1.8+0.012)+texture(add,pq/ART).rgb;
   }
-  // Light scatters in drifting mist, so beams show in the air.
+  // Light scatters in drifting mist, so beams show in the air. The mist lies
+  // between the figures and the wall, so shadows show in it too.
+  ON_WALL=768.0;
   if(HAZE){
     float m=fbm(vec2(pq.x*0.011-t*0.035,pq.y*0.022+t*0.012)), low=smoothstep(120.0,320.0,wp.y), k=id==0?1.0:0.35;
     col+=min(mean(wp),vec3(1.5))*(0.025+0.085*m*(0.6+low))*k*(0.25+0.75*calm);
