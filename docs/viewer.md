@@ -74,9 +74,9 @@ The arena has no guards. There it hides practice dummies behind walls.
 
 | Way | What you do | Length of the recording |
 | --- | --- | ---: |
-| Dark | Drop into the basement, shoot the plug of the dust store over the lamp, wait until the dust has buried it, and walk past the guard | 18 s |
-| Gallery | Hide behind the low block, kill the guard from behind, and go over the second one | 22 s |
-| Crawlway | Go down the hatch in the shaft and crawl under the hall | 14 s |
+| Dark | Drop into the basement, shoot the plug of the dust store over the lamp, wait until the dust has buried it, and cross the dark hall over the guard | 18 s |
+| Gallery | Hide behind the low block, kill the guard from behind, then bury the lamp from the shaft | 22 s |
+| Crawlway | Go down the hatch in the shaft, crawl under the lit hall and come up behind the guard | 14 s |
 
 **The door opens for lamp light only.** A closed store of dust above it holds back the light of a lamp. Shoot a hole in the thin tray below the store. When the dust has run out, the light falls on the eye. The eye turns from red to green, and after one second the door opens. A torch does nothing, and the level says so when you try. The door is ordinary metal, so you can also cut through it, slowly.
 
@@ -88,6 +88,8 @@ The arena has no guards. There it hides practice dummies behind walls.
 - "You got out" ends nothing. R starts again.
 
 Known and left as it is: a guard that lost you gives up and goes back, and one at the end of its patrol waits there while you are dead.
+
+In all three recordings the player kills the guard in the hall from behind. The shot at the tray is loud enough for that guard to hear, so leaving it alive makes the door harder. No recording shows a way out without a kill.
 
 The tests play three recordings, one for each way, with the seeds 42, 1 and 7. In all nine runs the player gets out with no alarm, no shot and no death, and suspicion stays at most 106 of 1,000. Every guard who could notice the player is shown on the way. CI compares the digests of the recordings on both systems. Watch one with
 
