@@ -59,8 +59,8 @@ uniform sampler2D cells, field, art, chars, smoke, lights;
 // u0: time, figure pixels per art pixel    then for each figure: tile x, y, shown, hurt
 // then CUT: areas of the lamps with sharp shadows, then how sharp they are
 // These shine: signs, tubes and lamps, the open sky, acid, coolant, plasma, the
-// small lamps on figures, and `lights`, which holds the game's moving lights,
-// bolts and sparks. The rules know only lamps and moving lights, so the others
+// small lamps on figures, and `lights`, which holds the game's moving lights
+// and bolts. The rules know only lamps and moving lights, so the others
 // stay too weak to make a hidden place look lit. The exception is plasma, which
 // no scene has: it can only be painted. A glow that is only drawn, like the
 // haze around a flash, gives no light here.

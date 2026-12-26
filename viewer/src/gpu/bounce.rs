@@ -122,7 +122,8 @@ void main(){
   for(int i=0;i<LAMPS;i++){ float g=strength(i,p); if(g<=0.0) continue;
     vec4 v=texelFetch(vis,q+ivec2(i/2%2,i/4)*ivec2(LIT),0); float s=i%2==0?(wall?v.x:v.y):(wall?v.z:v.w); if(s<=0.0) continue;
     // The squares of the four directions add up to one, so the mean is g.
-    float w=max(0.0,dot(normalize(u[i*4].xy-p),d)); c+=4.0*u[i*4+3].rgb*(g*s*w*w); }
+    // Right at the lamp there is no direction, so each gets the mean.
+    vec2 to=u[i*4].xy-p; float r=length(to), w=r>0.01?max(0.0,dot(to/r,d)):0.5; c+=4.0*u[i*4+3].rgb*(g*s*w*w); }
   o=vec4(c,1); }"#;
 
 pub fn shadow() -> String {

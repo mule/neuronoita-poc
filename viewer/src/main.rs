@@ -30,7 +30,7 @@ fn main() {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
         println!(
-            "viewer [--seed N] [--scene arena|chamber|stress] [--record FILE | --replay FILE] [--frames N] [--plain]\nA/D run, Space/W jump or hold for jet, S crouch or sink, X stay low, C torch.\nMouse aim, left button attack, right button or E scatter shot, Q or wheel swap sword and gun, F kick. T outfit.\nController: left stick or D-pad run and crouch, right stick aim, A or LT jump and jet, RT or X attack, RB scatter shot, Y swap, B kick, D-pad up torch, press left stick to stay low, Start pause, Back reset.\nP pause, . step, R reset, N next seed, Esc quit. B paint, 0-6 material, wheel radius, left drag.\n--plain draws flat colours instead of materials and light. The chamber and stress scenes always do."
+            "viewer [--seed N] [--scene arena|chamber|stress] [--record FILE | --replay FILE] [--frames N] [--plain]\nA/D run, Space/W jump or hold for jet, S crouch or sink, X stay low, C torch, M contrast.\nMouse aim, left button attack, right button or E scatter shot, Q or wheel swap sword and gun, F kick. T outfit.\nController: left stick or D-pad run and crouch, right stick aim, A or LT jump and jet, RT or X attack, RB scatter shot, Y swap, B kick, D-pad up torch, press left stick to stay low, Start pause, Back reset.\nP pause, . step, R reset, N next seed, Esc quit. B paint, 0-6 material, wheel radius, left drag.\n--plain draws flat colours instead of materials and light. The chamber and stress scenes always do."
         );
         return;
     }
@@ -828,8 +828,9 @@ impl Scenery {
         (0..SETTLE).for_each(|_| self.draw(game, runner, &[], view));
     }
 
-    /// Compare the picture's light with the rules' and print the numbers. Player sight has no part in it. Returns the moments in which
-    /// a place looks lit and is hidden, or the other way round.
+    /// Compare the picture's light with the rules' and print the numbers. Player
+    /// sight has no part in it. Returns the moments in which a place looks lit
+    /// and is hidden, or the other way round.
     fn disagreements(
         &mut self,
         runner: &mut Runner,
@@ -842,6 +843,8 @@ impl Scenery {
             self.stage(runner, &mut game, &inputs);
             for &contrast in contrasts {
                 self.gpu.contrast = contrast;
+                // Nothing may be left of the bounces of the one before.
+                self.gpu.forget();
                 self.settle(&game, runner);
                 let agreement = Agreement::new(&game, &self.gpu.read_light(false));
                 let line = format!("{name}, {contrast:?}: {}", agreement.summary());
@@ -1008,10 +1011,18 @@ async fn run(options: Options, tape: Tape) {
             let name = format!("attacks.rec at tick {}", 60 * i);
             (name, play.route[..60 * i].to_vec(), Game::arena(42))
         });
-        let moments = agree::moments().into_iter().chain(fight);
-        let moments = moments.chain(agree::poses());
-        let wrong = scenery.disagreements(runner, moments, &Contrast::ALL);
-        println!("The picture and the rules disagree {} times", wrong.len());
+        let all = &Contrast::ALL;
+        let wrong = scenery.disagreements(runner, agree::moments(), all);
+        let fight = scenery.disagreements(runner, fight, all);
+        let poses = scenery.disagreements(runner, agree::poses(), all);
+        println!("Pictures in which light and rules disagree:");
+        println!("Moments, which must agree: {}", wrong.len());
+        println!("attacks.rec: {}", fight.len());
+        println!("Torch poses, a few are known: {}", poses.len());
+        if !wrong.is_empty() {
+            eprintln!("looks lit and is hidden, or the other way round: {wrong:#?}");
+            std::process::exit(1);
+        }
         return;
     }
     let checking = std::env::var_os("VIEWER_CHECK_IMAGE").is_some();
@@ -1646,7 +1657,8 @@ mod tests {
             (&[K::F], &[], &[P::B], Input::KICK, true),
             (&[K::C], &[], &[P::Up], Input::TORCH, false),
             (&[K::T], &[], &[], Input::NEXT_OUTFIT, false),
-            // Nothing yet: the dodge, gear and picture keys.
+            // Nothing in the game: the dodge, gear and picture keys. M is the
+            // viewer's own.
             (
                 &[
                     K::LeftControl,

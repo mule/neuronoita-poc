@@ -1,7 +1,7 @@
 //! Which lamps throw sharp shadows, and how strong the kinds of light are
 //! against each other. All of it comes from the game's lists. Nothing here
 //! touches the graphics card.
-use game::{CELL, Character, Game, light};
+use game::{CELL, Character, Game, MAX_CHARACTERS, light};
 use sim::Material;
 
 /// Lamps with sharp shadows in one picture.
@@ -183,10 +183,11 @@ pub fn small(game: &Game) -> Vec<Small> {
             })
         })
         .collect();
+    let mut owners = Owners::default();
     let mut lights = game.lights().iter().peekable();
     while let Some(l) = lights.next() {
         let mut at = (l.at.0 as f32, l.at.1 as f32);
-        let (key, radius, depth) = match owner(game, l) {
+        let (key, radius, depth) = match owners.of(game.characters(), l) {
             Some(key @ Key::Jet(_)) => (key, 2.5, 22.0),
             Some(key @ Key::Flash(_)) => (key, 1.0, 14.0),
             Some(key) => (key, 1.2, 11.0),
@@ -204,7 +205,7 @@ pub fn small(game: &Game) -> Vec<Small> {
         // What spills from a torch follows its beam.
         let spill = match (l.cone, lights.peek()) {
             (Some(_), Some(next)) if next.cone.is_none() && next.at == l.at => {
-                let spill = next.power as f32 / l.power as f32;
+                let spill = next.power as f32 / l.power.max(1) as f32;
                 lights.next();
                 spill
             }
@@ -224,39 +225,60 @@ pub fn small(game: &Game) -> Vec<Small> {
     out
 }
 
-/// Whose light this is. The list does not say, but every light starts within
-/// a few cells of the one who makes it.
-fn owner(game: &Game, l: &light::Light) -> Option<Key> {
-    let half = |v: i32| v.div_euclid(CELL / 2);
-    let near = |x: i32, y: i32| (x - l.at.0).pow(2) + (y - l.at.1).pow(2);
-    let alive = || {
-        game.characters()
-            .iter()
-            .enumerate()
-            .filter(|c| c.1.health != 0)
-    };
-    let middle = |c: &Character| half(c.centre().0);
-    let hand = |c: &Character| near(middle(c), half(c.position.1) + 5);
-    if l.cone.is_some() {
-        let holder = alive()
-            .filter(|(_, c)| c.torch)
-            .min_by_key(|(_, c)| hand(c));
-        return holder.map(|(i, _)| Key::Torch(i));
+/// Finds out whose light each one in the list is, because the list does not
+/// say. It is in the order of the characters, and everybody with a torch or a
+/// jet on has one there. No two lights get the same key.
+#[derive(Default)]
+struct Owners {
+    /// Characters whose torch, flash and jet are already found.
+    found: [[bool; MAX_CHARACTERS]; 3],
+}
+
+impl Owners {
+    fn of(&mut self, characters: &[Character], l: &light::Light) -> Option<Key> {
+        // Jets are orange and flashes blue.
+        let (kind, key): (usize, fn(usize) -> Key) = match l.cone {
+            Some(_) => (0, Key::Torch),
+            None if l.colour[0] > l.colour[2] => (2, Key::Jet),
+            None => (1, Key::Flash),
+        };
+        let found = &mut self.found[kind];
+        let mut left = characters.iter().zip(found.iter()).enumerate();
+        let mut left = left.by_ref().filter(|(_, (c, found))| {
+            let on = [c.torch, true, c.movement.jet][kind];
+            c.health != 0 && on && !**found
+        });
+        let owner = if kind == 1 {
+            // Who shot is not known, so it is the one with the nearest muzzle.
+            let far = |c: &Character| {
+                let (x, y) = muzzle(c);
+                (x - l.at.0 as f32).hypot(y - l.at.1 as f32)
+            };
+            left.min_by(|(_, (a, _)), (_, (b, _))| far(a).total_cmp(&far(b)))
+        } else {
+            left.next()
+        };
+        let (i, _) = owner?;
+        found[i] = true;
+        Some(key(i))
     }
-    // A jet shines straight below its owner. Its light may start higher than
-    // usual when the ground is close.
-    let feet = |c: &Character| half(c.position.1) + 2 * c.height() + 4;
-    let jet = alive()
-        .filter(|(_, c)| c.movement.jet && middle(c) == l.at.0)
-        .filter(|(_, c)| (half(c.centre().1)..=feet(c)).contains(&l.at.1))
-        .filter(|_| l.colour[0] > l.colour[2])
-        .min_by_key(|(_, c)| near(middle(c), feet(c)));
-    match jet {
-        Some((i, _)) => Some(Key::Jet(i)),
-        None => alive()
-            .min_by_key(|(_, c)| hand(c))
-            .map(|(i, _)| Key::Flash(i)),
+}
+
+/// Where a character's gun flashes unless a wall is closer, in art pixels: 14
+/// from the shoulder towards the aim. See `list_lights` in light.rs.
+fn muzzle(c: &Character) -> (f32, f32) {
+    let half = |v: i32| v.div_euclid(CELL / 2) as f32;
+    let (x, y) = (half(c.centre().0), half(c.position.1) + 5.0);
+    let aim = c.input.aim;
+    let way = (
+        2.0 * f32::from(aim.0),
+        2.0 * f32::from(aim.1) + (c.height() - 5) as f32,
+    );
+    let length = way.0.hypot(way.1);
+    if aim == (0, 0) || length == 0.0 {
+        return (x + if c.facing_right { 14.0 } else { -14.0 }, y);
     }
+    (x + 14.0 * way.0 / length, y + 14.0 * way.1 / length)
 }
 
 /// How much of a lamp is free, as the rules count it.
@@ -316,7 +338,8 @@ impl Choice {
             } else {
                 (p.share + step).min(1.0)
             };
-            if p.share <= 0.0 {
+            // Twelve twelfths do not add up to exactly one.
+            if p.share < 1e-4 {
                 *place = None;
             }
         }
@@ -341,21 +364,41 @@ impl Choice {
                 });
             }
         }
+        // Everyone who waits may push out one lamp, the same one until it is gone.
+        // A lamp that nobody beats any more stays after all.
+        let mut asked = [false; LAMPS];
         for lamp in waiting {
-            // A beam cannot wait.
             let beam = lamp.way.is_some();
-            let staying = self.places.iter_mut().flatten().filter(|p| !p.leaving);
-            let weakest = staying.min_by(|a, b| score(&a.lamp).total_cmp(&score(&b.lamp)));
-            match weakest {
-                Some(p) if beam && p.lamp.way.is_none() => {
-                    *p = Place {
-                        lamp: *lamp,
-                        share: 1.0,
-                        leaving: false,
-                    }
-                }
-                Some(p) if score(lamp) > LEAD * score(&p.lamp) => p.leaving = true,
-                _ => break,
+            // A flash is over before a place gets free.
+            if matches!(lamp.key, Key::Flash(_)) {
+                continue;
+            }
+            let places = self.places.iter_mut().zip(&mut asked);
+            let weakest = places
+                .filter_map(|(p, asked)| Some((p.as_mut()?, asked)))
+                .filter(|(p, asked)| {
+                    let lead = if p.leaving { 1.0 } else { LEAD };
+                    let beaten = beam || score(lamp) > lead * score(&p.lamp);
+                    p.lamp.way.is_none() && !**asked && beaten
+                })
+                .min_by(|(a, _), (b, _)| {
+                    let order = b.leaving.cmp(&a.leaving);
+                    order.then(score(&a.lamp).total_cmp(&score(&b.lamp)))
+                });
+            let Some((p, asked)) = weakest else { continue };
+            if beam {
+                // A beam cannot wait.
+                (p.lamp, p.share, p.leaving) = (*lamp, 1.0, false);
+            } else {
+                p.leaving = true;
+            }
+            *asked = true;
+        }
+        for (place, asked) in self.places.iter_mut().zip(asked) {
+            if let Some(p) = place
+                && !asked
+            {
+                p.leaving = false;
             }
         }
         self.known.clear();
@@ -411,7 +454,7 @@ impl Choice {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use game::{Input, Lamp, Loadout, scene};
+    use game::{Guard, Input, Lamp, Loadout, scene};
     use sim::Cell;
 
     fn lamp(i: usize, x: f32, power: f32) -> Small {
@@ -591,6 +634,8 @@ mod tests {
                 assert!((a - b).abs() <= 1.0 / FADE + 1e-3, "{last:?} {now:?}");
                 turns += usize::from(*a > 0.0 && *b <= 0.0);
             }
+            // Those that have a place at both ends keep it.
+            assert_eq!(now[4..8], [1.0; 4], "{now:?}");
             last = now;
         }
         assert!(last[4..].iter().all(|s| *s == 1.0), "{last:?}");
@@ -598,6 +643,149 @@ mod tests {
         // While paused nothing moves.
         choice.update(&lamps, Some((0.0, 100.0)), 0);
         assert_eq!(shares(&choice, 12), last);
+    }
+
+    /// Eight equal lamps, all sharp.
+    fn full() -> (Choice, Vec<Small>) {
+        let mut choice = Choice::default();
+        let lamps: Vec<_> = (0..8).map(|i| lamp(i, 50.0 * i as f32, 4.0)).collect();
+        choice.update(&lamps, None, 1);
+        assert_eq!(shares(&choice, 8), [1.0; 8]);
+        (choice, lamps)
+    }
+
+    #[test]
+    fn a_newcomer_costs_one_place() {
+        for newcomers in 1..4 {
+            let (mut choice, mut lamps) = full();
+            lamps.extend((0..newcomers).map(|i| lamp(8 + i, 500.0, 8.0)));
+            let mut least = vec![1.0f32; 8];
+            for _ in 0..60 {
+                choice.update(&lamps, None, 1);
+                let now = shares(&choice, 8);
+                least.iter_mut().zip(now).for_each(|(l, s)| *l = l.min(s));
+            }
+            // All others were at full share the whole time.
+            let stayed = least.iter().filter(|s| **s == 1.0).count();
+            assert_eq!(stayed, 8 - newcomers, "{least:?}");
+            let now = shares(&choice, 8 + newcomers);
+            assert!(now[8..].iter().all(|s| *s == 1.0), "{now:?}");
+        }
+    }
+
+    #[test]
+    fn a_lamp_that_is_not_beaten_any_more_comes_back() {
+        let (mut choice, mut lamps) = full();
+        lamps.push(lamp(8, 500.0, 8.0));
+        (0..6).for_each(|_| choice.update(&lamps, None, 1));
+        let low = shares(&choice, 8).into_iter().fold(1.0, f32::min);
+        assert!(low > 0.3 && low < 0.7, "{low}");
+        lamps.pop();
+        // The step of this tick was already decided.
+        choice.update(&lamps, None, 1);
+        let mut last = low - 1.0 / FADE - 1e-3;
+        for _ in 0..12 {
+            choice.update(&lamps, None, 1);
+            let now = shares(&choice, 8).into_iter().fold(1.0, f32::min);
+            assert!(now >= last, "{now} after {last}");
+            last = now;
+        }
+        assert_eq!(last, 1.0);
+    }
+
+    #[test]
+    fn a_short_flash_takes_no_place_from_a_lamp() {
+        let (mut choice, lamps) = full();
+        for tick in 0..40 {
+            let mut lit = lamps.clone();
+            // As in the rules, its power falls over six ticks.
+            if tick < 6 {
+                lit.push(Small {
+                    key: Key::Flash(0),
+                    ..lamp(0, 200.0, 12.0 - 2.0 * tick as f32)
+                });
+            }
+            choice.update(&lit, None, 1);
+            assert_eq!(shares(&choice, 8), [1.0; 8], "tick {tick}");
+        }
+    }
+
+    #[test]
+    fn a_torch_is_sharp_even_while_all_places_change() {
+        let (mut choice, mut lamps) = full();
+        lamps.extend((8..16).map(|i| lamp(i, 500.0, 8.0)));
+        (0..3).for_each(|_| choice.update(&lamps, None, 1));
+        assert!(shares(&choice, 8).iter().all(|s| *s < 1.0));
+        // As many as there are characters, one after the other.
+        for i in 0..LAMPS {
+            lamps.push(torch(i));
+            choice.update(&lamps, None, 1);
+            for torch in 0..=i {
+                assert_eq!(choice.share(Key::Torch(torch)), 1.0, "{torch} of {i}");
+            }
+        }
+    }
+
+    /// Two characters this many cells apart, both with a torch to the right.
+    fn pair(apart: i32) -> Game {
+        let mut scene = scene::arena(42);
+        for (i, c) in scene.characters.iter_mut().enumerate().take(2) {
+            let place = ((150 + apart * i as i32) * CELL, (154 - game::HEIGHT) * CELL);
+            *c = Character {
+                torch: true,
+                ..Character::new(place, Loadout::default())
+            };
+        }
+        scene.guards.clear();
+        Game::from_scene(scene)
+    }
+
+    #[test]
+    fn two_torches_close_together_keep_their_holders() {
+        for apart in [0, 1, 4, 7, -4] {
+            let game = pair(apart);
+            let lights: Vec<_> = small(&game).into_iter().filter(|l| !l.is_fixed()).collect();
+            let keys: Vec<_> = lights.iter().map(|l| l.key).collect();
+            assert_eq!(keys, [Key::Torch(0), Key::Torch(1)], "{apart} apart");
+            let x = |i: usize| game.characters()[i].centre().0 * 2 / CELL + 8;
+            assert_eq!(
+                [lights[0].at.0, lights[1].at.0],
+                [x(0), x(1)].map(|x| x as f32)
+            );
+        }
+    }
+
+    /// A guard's muzzle reaches to the player it shoots at from close by.
+    #[test]
+    fn two_flashes_close_together_have_different_owners() {
+        let mut scene = scene::arena(42);
+        let place = |x: i32| (x * CELL, (154 - game::HEIGHT) * CELL);
+        scene.characters[0] = Character::new(place(150), Loadout::default());
+        scene.characters[1] = Character::new(place(157), Loadout::default());
+        scene.guards = vec![Guard::new(1, (157, 157), (157, 157))];
+        let mut game = Game::from_scene(scene);
+        let mut both = 0;
+        for tick in 0..60 {
+            // Both guns take 12 ticks. The guard's first shot is at about 18.
+            let held = if tick < 17 { 0 } else { Input::ATTACK };
+            game.step(Input {
+                held,
+                aim: (-30, 0),
+            });
+            let lights = small(&game).into_iter();
+            let lights: Vec<_> = lights.filter(|l| matches!(l.key, Key::Flash(_))).collect();
+            if lights.len() < 2 {
+                continue;
+            }
+            both += 1;
+            for (i, l) in lights.iter().enumerate() {
+                assert_eq!(l.key, Key::Flash(i));
+                let (x, y) = muzzle(&game.characters()[i]);
+                // It starts from the middle of a tile.
+                assert!((l.at.0 - x).abs() <= 4.0 && (l.at.1 - y).abs() <= 4.0);
+            }
+        }
+        assert!(both > 0, "never both at once");
     }
 
     #[test]

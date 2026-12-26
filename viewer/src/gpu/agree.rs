@@ -6,7 +6,7 @@ use game::{
     light::{self, CONE, HIDDEN, LIT, meter},
     scene,
 };
-use sim::{Cell, Material};
+use sim::{Cell, Material, World};
 
 /// Most tiles that may lie together at the edge of a beam and differ.
 const TOGETHER: usize = 3;
@@ -34,34 +34,63 @@ fn band(light: u8) -> u8 {
     u8::from(light >= HIDDEN) + u8::from(light > LIT)
 }
 
+/// Metal and dust stop light.
+fn solid(world: &World, x: u32, y: u32) -> bool {
+    let cell = world.get(x, y).expect("inside");
+    matches!(cell.material, Material::Alloy | Material::Regolith)
+}
+
 /// Does the edge of a beam pass this tile or one right beside it? `at` is the
-/// tile's middle in half cells.
-fn at_edge(lights: &[Light], at: (i32, i32)) -> bool {
+/// tile's middle in half cells. The beam ends at metal and dust, and where even
+/// its middle leaves a tile hidden.
+fn at_edge(world: &World, lights: &[Light], at: (i32, i32)) -> bool {
     lights.iter().any(|l| {
         let Some(way) = l.cone else { return false };
-        let cosines = (0..9).map(|i| {
-            let x = f64::from(at.0 + (i % 3 - 1) * TILE - l.at.0);
-            let y = f64::from(at.1 + (i / 3 - 1) * TILE - l.at.1);
-            (x * f64::from(way.0) + y * f64::from(way.1)) / x.hypot(y).max(1.0)
+        let points = (0..9).map(|i| {
+            let to = (at.0 + (i % 3 - 1) * TILE, at.1 + (i / 3 - 1) * TILE);
+            let (x, y) = (f64::from(to.0 - l.at.0), f64::from(to.1 - l.at.1));
+            let far = x.hypot(y).max(1.0);
+            let cosine = (x * f64::from(way.0) + y * f64::from(way.1)) / far;
+            (to, far, cosine)
         });
-        let (low, high) = cosines.fold((f64::MAX, f64::MIN), |(l, h), c| (l.min(c), h.max(c)));
-        low < f64::from(CONE.0) && high > f64::from(CONE.1)
+        points.clone().any(|p| p.2 < f64::from(CONE.0))
+            && points.clone().any(|(to, far, cosine)| {
+                cosine > f64::from(CONE.1)
+                    && meter((f64::from(l.power) / far) as u32) >= HIDDEN
+                    && free(world, l.at, to)
+            })
+    })
+}
+
+/// Is there no metal and no dust on the straight way between two points in half
+/// cells?
+fn free(world: &World, from: (i32, i32), to: (i32, i32)) -> bool {
+    let (x, y) = (to.0 - from.0, to.1 - from.1);
+    // Four looks for each cell, so the way through a corner is hardly missed.
+    let n = 2 * x.abs().max(y.abs()).max(1);
+    (0..=n).all(|i| {
+        let cell = |from: i32, way: i32| u32::try_from((from * n + way * i).div_euclid(2 * n));
+        match (cell(from.0, x), cell(from.1, y)) {
+            (Ok(x), Ok(y)) if x < CELLS.0 && y < CELLS.1 => !solid(world, x, y),
+            _ => false,
+        }
     })
 }
 
 impl Agreement {
     /// `picture` is the light in the air at every art pixel. Only tiles without
-    /// metal and dust count, because nobody stands in those.
+    /// metal and dust count, because nobody stands in those. Stops if the light
+    /// is not a number somewhere, which is an error in a shader.
     pub fn new(game: &Game, picture: &[f32]) -> Self {
-        let solid = |x, y| {
-            let cell = game.world().get(x, y).expect("inside");
-            matches!(cell.material, Material::Alloy | Material::Regolith)
-        };
+        if let Some(i) = picture.iter().position(|l| !l.is_finite()) {
+            let (x, y) = (i as u32 % ART.0, i as u32 / ART.0);
+            panic!("the light at art pixel {x}, {y} is {}", picture[i]);
+        }
         let corners = (0..CELLS.1)
             .step_by(2)
             .flat_map(|y| (0..CELLS.0).step_by(2).map(move |x| (x, y)));
         let tiles = corners
-            .filter(|&(x, y)| (0..4).all(|i| !solid(x + i % 2, y + i / 2)))
+            .filter(|&(x, y)| (0..4).all(|i| !solid(game.world(), x + i % 2, y + i / 2)))
             .map(|(x, y)| {
                 let (left, top) = (2 * x, 2 * y);
                 let sum: f32 = (0..16)
@@ -75,7 +104,7 @@ impl Agreement {
                     picture: meter(picture),
                     rules: meter(rules),
                     light: [picture, rules],
-                    edge: at_edge(game.lights(), middle),
+                    edge: at_edge(game.world(), game.lights(), middle),
                 }
             })
             .collect();
@@ -135,7 +164,9 @@ impl Agreement {
             let mut sum = [0, 0];
             let open = (0..18).all(|i| {
                 grid[(y + i / 3) * width + x + i % 3].is_some_and(|l| {
-                    sum = [sum[0] + l[0], sum[1] + l[1]];
+                    // The same limit as in `Game::visibility`.
+                    let [picture, rules] = l.map(|l| l.min(1 << 20));
+                    sum = [sum[0] + picture, sum[1] + rules];
                     true
                 })
             });
@@ -221,6 +252,12 @@ pub fn moments() -> Vec<Moment> {
             "torch at the thin wall",
             hold(40, 0, (30, 0)),
             game(from(138, 154, true)),
+        ),
+        // With the signs on, light through the wall would only go from dim to lit.
+        (
+            "torch at the thin wall, signs out",
+            hold(40, 0, (30, 0)),
+            dark(game(from(138, 154, true)), &[0, 1, 2, 3, 4, 5]),
         ),
         ("torch through a hole", hold(40, 0, (30, -1)), game(hole)),
         (
@@ -376,18 +413,38 @@ mod tests {
 
     #[test]
     fn the_edge_of_a_beam_is_its_side() {
+        let mut world = World::new(CELLS.0, CELLS.1, 42).unwrap();
         let beam = Light {
             at: (2, 102),
-            power: 1,
+            power: 7 * light::UNIT,
             colour: [255; 3],
             cone: Some((1024, 0)),
         };
         // 17 degrees up is between full and gone.
-        assert!(at_edge(&[beam], (102, 71)));
-        assert!(!at_edge(&[beam], (102, 102)));
-        assert!(!at_edge(&[beam], (102, 30)));
+        assert!(at_edge(&world, &[beam], (102, 71)));
+        assert!(!at_edge(&world, &[beam], (102, 102)));
+        assert!(!at_edge(&world, &[beam], (102, 30)));
         let round = Light { cone: None, ..beam };
-        assert!(!at_edge(&[round], (102, 71)));
+        assert!(!at_edge(&world, &[round], (102, 71)));
+        // At 268 half cells the beam leaves a tile hidden.
+        assert!(at_edge(&world, &[beam], (242, 32)));
+        assert!(!at_edge(&world, &[beam], (302, 12)));
+        let weak = Light { power: 1, ..beam };
+        assert!(!at_edge(&world, &[weak], (102, 71)));
+        // Not behind a wall one cell thick, but still in front of it.
+        for y in 0..CELLS.1 {
+            world.set(40, y, Cell::new(Material::Alloy)).unwrap();
+        }
+        assert!(!at_edge(&world, &[beam], (102, 71)));
+        assert!(at_edge(&world, &[beam], (62, 84)));
+    }
+
+    #[test]
+    #[should_panic = "the light at art pixel 5, 2 is NaN"]
+    fn light_that_is_not_a_number_is_an_error() {
+        let mut picture = vec![0.1; (ART.0 * ART.1) as usize];
+        picture[(2 * ART.0 + 5) as usize] = f32::NAN;
+        Agreement::new(&Game::arena(42), &picture);
     }
 
     #[test]
@@ -397,6 +454,13 @@ mod tests {
             .collect();
         assert!(some(&block).bodies() > 0);
         assert_eq!(some(&block[..9]).bodies(), 0);
+        // Very bright light has a limit, as for a body in the rules.
+        let mut bright = some(&[]);
+        bright
+            .tiles
+            .iter_mut()
+            .for_each(|t| t.light = [u32::MAX; 2]);
+        assert_eq!(bright.bodies(), 0);
     }
 
     /// The rules' own light, as a picture of twice the cells.
@@ -417,7 +481,7 @@ mod tests {
 
     #[test]
     fn every_moment_can_be_played() {
-        assert_eq!(moments().len(), 12);
+        assert_eq!(moments().len(), 13);
         for (name, inputs, mut game) in moments() {
             inputs.iter().for_each(|&input| game.step(input));
             assert!(game.characters()[0].health > 0, "{name}");

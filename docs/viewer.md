@@ -49,7 +49,7 @@ The arena has textured metal, dust, liquids and gas, with glow and soft light. T
 
 Neon bounces off walls and floors. Up to eight small lamps at a time throw sharp shadows, also those of figures. Signs, tubes and acid are large, so their shadows are soft. A torch has a beam with the same width and strength as in the rules.
 
-- **All lamps come from the game**, through `Game::lamps` and `Game::lights`. If there are more than eight small ones, the strongest near the player are sharp. A lamp changes between sharp and soft over 12 ticks, and only for one that is at least 1.4 times as strong, so equal lamps do not take turns. Torches are always sharp.
+- **All lamps come from the game**, through `Game::lamps` and `Game::lights`. If there are more than eight small ones, the strongest near the player are sharp. A lamp changes between sharp and soft over 12 ticks, and only for one that is at least 1.4 times as strong, so equal lamps do not take turns. Each newcomer costs at most one lamp its place. A torch is always sharp and takes a place at once. A gun flash takes only a free one, because it is over before a lamp has faded.
 - **Contrast** (M) is a matter of taste. Clear is the default.
 - **Quality** is `low`, `mid` (default) or `high` in the environment variable `VIEWER_QUALITY`. Low works out bounced light at every second pixel. High follows it in finer steps. They use 2, 4 and 8 rays for the edge of a sharp shadow.
 - **The still** without characters has its own bounces and its own choice of lamps, and is always worked out in Low. A figure with `shown` off leaves nothing in the picture either: no shadow and no dimmed sign behind it.
@@ -62,19 +62,19 @@ Hiding depends on the rules' light, and the player judges by the picture. So no 
 VIEWER_CHECK_LIGHT=1 cargo run --release -p viewer --locked
 ```
 
-This plays 12 staged moments, 15 samples of attacks.rec and 480 poses with a torch, each in all three contrasts, prints the numbers and ends. It takes one to three minutes on a graphics card. **Run it in all three qualities before merging a change to light.** The 12 moments must have `0 wrong` and `0 bodies`. With `VIEWER_CHECK_IMAGE` set, as in CI, the viewer stops with an error if one of them fails in Clear and Mid, or if a still shows any trace of a character. Software drawing gives the same numbers but needs about a second for each picture.
+This plays 13 staged moments, 15 samples of attacks.rec and 480 poses with a torch, each in all three contrasts, prints the numbers and ends. It takes one to three minutes on a graphics card. **Run it in all three qualities before merging a change to light.** The 13 moments must have `0 wrong` and `0 bodies`, or it exits with code 1. The samples and poses are counted separately. With `VIEWER_CHECK_IMAGE` set, as in CI, the viewer stops with an error if one of them fails in Clear and Mid, or if a still shows any trace of a character. Software drawing gives the same numbers but needs about a second for each picture.
 
 Results on 2026-12-26, RTX 3070:
 
 | | Low | Mid | High |
 | --- | ---: | ---: | ---: |
-| 12 moments, 36 pictures with something wrong | 0 | 0 | 0 |
+| 13 moments, 39 pictures with something wrong | 0 | 0 | 0 |
 | attacks.rec, 45 pictures with something wrong | 0 | 0 | 0 |
 | 480 torch poses that are wrong in some contrast | 8 | 19 | 20 |
 | of their 1,440 pictures, with a wrong place as large as a body | 3 | 4 | 3 |
 
 - **Known limit.** Within a few cells of a corner the rules' tiles turn the shadow of a torch or gun flash, because a half-filled tile counts as closed. Mostly one or two tiles are wrong, at most 22, in a line one tile wide. Places as large as a body, which is what hiding counts, are wrong only while a gun flashes, for 6 ticks.
-- **The picture is a little brighter.** At the start of the arena in Clear 26% of the tiles are one band off, nearly all of them dim in the picture and hidden in the rules, or lit and dim. The rules know no night sky and no bounces.
+- **The picture is a little brighter.** At the start of the arena in Clear 25% of the tiles are one band off, nearly all of them dim in the picture and hidden in the rules, or lit and dim. The rules know no night sky and no bounces.
 - **Metal** lets 48 of 256 through for each cell in the rules. It was 182, and half the light passed a wall of one cell.
 - **Acid** gives a tenth of the light it used to, and still looks as bright. With more, the pool looked lit and was hidden.
 
