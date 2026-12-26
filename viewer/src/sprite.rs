@@ -8,9 +8,11 @@
 //! Swings and kicks are drawn from the game state. [`Effects`] adds what one
 //! state cannot show: shots, impacts, hits and deaths.
 use crate::runner::Runner;
-use game::items::{BLADES, GUNS, KICK, OUTFITS, Strike};
+use game::items::{ARMOUR, BLADES, GUNS, KICK, OUTFITS, Strike};
 use game::sight::{Know, Mode, Sight};
 use game::{Action, Bolt, CELL, Character, FULL_HEALTH, Flying, Game, HEIGHT, Hand, Vector, WIDTH};
+
+use sim::{Material, World};
 
 type Rgb = [u8; 3];
 /// Letters name colours in the layer's palette. Other letters are clear.
@@ -269,6 +271,7 @@ pub const CONTACT_UNITS: u16 = 60;
 
 const FLASH_TICKS: u8 = 3;
 const IMPACT_TICKS: u8 = 6;
+const PLATE_TICKS: u8 = 10;
 const HIT_TICKS: u8 = 8;
 const NUMBER_TICKS: u8 = 45;
 const DEATH_TICKS: u8 = 40;
@@ -286,6 +289,8 @@ struct Seen {
 enum Kind {
     /// A bolt stopped here.
     Impact(Rgb),
+    /// A chest plate stopped a bolt here, which flew left or right.
+    Plate(i32),
     /// An attack took this many points from character `target`. Later hits
     /// push the number up by a line.
     Hit {
@@ -302,7 +307,16 @@ enum Kind {
 struct Effect {
     kind: Kind,
     at: (i32, i32),
+    /// Where a bolt was right before.
+    from: (i32, i32),
     age: u8,
+}
+
+/// Where a bolt stops, and where it was right before.
+struct Stop {
+    at: (i32, i32),
+    from: (i32, i32),
+    kind: Kind,
 }
 
 /// Short-lived pictures found by comparing the game before and after a tick.
@@ -310,8 +324,8 @@ struct Effect {
 #[derive(Default)]
 pub struct Effects {
     seen: Vec<Seen>,
-    /// Where each bolt slot would end this tick, and in which colour.
-    stops: Vec<Option<((i32, i32), Rgb)>>,
+    /// Where each bolt slot would end this tick.
+    stops: Vec<Option<Stop>>,
     active: Vec<Effect>,
 }
 
@@ -346,6 +360,7 @@ impl Effects {
             e.age
                 < match e.kind {
                     Kind::Impact(_) => IMPACT_TICKS,
+                    Kind::Plate(_) => PLATE_TICKS,
                     Kind::Hit { .. } => NUMBER_TICKS,
                     Kind::Death { .. } => DEATH_TICKS,
                 }
@@ -360,10 +375,11 @@ impl Effects {
                 self.stops.push(point_blank(game, c));
             }
         }
-        for (at, colour) in self.stops.drain(..).flatten() {
+        for Stop { at, from, kind } in self.stops.drain(..).flatten() {
             self.active.push(Effect {
-                kind: Kind::Impact(colour),
+                kind,
                 at,
+                from,
                 age: 0,
             });
         }
@@ -391,6 +407,7 @@ impl Effects {
                         line: 0,
                     },
                     at,
+                    from: at,
                     age: 0,
                 });
             }
@@ -401,6 +418,7 @@ impl Effects {
                         player: i == 0,
                     },
                     at,
+                    from: at,
                     age: 0,
                 });
             }
@@ -421,7 +439,7 @@ fn fired(c: &Character) -> u8 {
 /// A shot that starts and stops within one tick never shows as a bolt. Follow
 /// the aim instead. The shot has already lifted what it hit, so this can be a
 /// cell or two behind the true spot. One picture stands for a whole fan.
-fn point_blank(game: &Game, c: &Character) -> Option<((i32, i32), Rgb)> {
+fn point_blank(game: &Game, c: &Character) -> Option<Stop> {
     let row = fired(c);
     let gun = GUNS.get(usize::from(row))?;
     let owner = game.characters().iter().position(|o| std::ptr::eq(o, c))? as u8;
@@ -447,15 +465,24 @@ fn point_blank(game: &Game, c: &Character) -> Option<((i32, i32), Rgb)> {
     )
 }
 
-fn in_body(c: &Character, (x, y): (i32, i32)) -> bool {
+/// Does this character's chest plate stop a bolt that flies `way`?
+pub fn plated(c: &Character, way: i32) -> bool {
+    let front = way == 0 || (way < 0) == c.facing_right;
+    let armour = ARMOUR.get(usize::from(c.loadout.armour));
+    front && armour.is_some_and(|a| a.stops_front)
+}
+
+pub fn in_body(c: &Character, (x, y): (i32, i32)) -> bool {
     let (left, top) = cell(c.position);
     (left..left + WIDTH).contains(&x) && (top..top + c.height()).contains(&y)
 }
 
 /// The first cell of terrain that would stop the bolt on its next stretch, also
 /// inside the shooter's own body, or else the end of the stretch. On a target
-/// the hit itself is shown, and rings would cover it. A bolt at the end of its range or leaving the world just fades.
-fn stop(game: &Game, bolt: &Bolt) -> Option<((i32, i32), Rgb)> {
+/// the hit itself is shown, and rings would cover it. A chest plate stops it
+/// without a hit. A bolt at the end of its range or leaving the world just
+/// fades.
+fn stop(game: &Game, bolt: &Bolt) -> Option<Stop> {
     let colour = GUN_LOOKS.get(usize::from(bolt.gun))?.colour;
     let world = game.world();
     let speed = GUNS.get(usize::from(bolt.gun))?.speed;
@@ -464,12 +491,17 @@ fn stop(game: &Game, bolt: &Bolt) -> Option<((i32, i32), Rgb)> {
     }
     let steps = 2 * speed / CELL;
     let mut at = cell(bolt.position);
+    let mut from = at;
     for i in 0..=steps {
+        let before = at;
         let along = |from: i32, v: i32| from + v * i / steps;
         at = cell((
             along(bolt.position.0, bolt.velocity.0),
             along(bolt.position.1, bolt.velocity.1),
         ));
+        if at != before {
+            from = before;
+        }
         let (x, y) = (u32::try_from(at.0).ok()?, u32::try_from(at.1).ok()?);
         use sim::Material::{Empty, Plasma, Steam};
         let blocked = !matches!(world.get(x, y)?.material, Empty | Plasma | Steam);
@@ -477,15 +509,37 @@ fn stop(game: &Game, bolt: &Bolt) -> Option<((i32, i32), Rgb)> {
             .characters()
             .iter()
             .enumerate()
-            .any(|(i, c)| i != usize::from(bolt.owner) && c.health != 0 && in_body(c, at));
+            .find(|(i, c)| *i != usize::from(bolt.owner) && c.health != 0 && in_body(c, at));
         if blocked {
             break;
         }
-        if body {
-            return None;
+        if let Some((_, c)) = body {
+            let kind = Kind::Plate(bolt.velocity.0.signum());
+            return plated(c, bolt.velocity.0).then_some(Stop { at, from, kind });
         }
     }
-    Some((at, colour))
+    Some(Stop {
+        at,
+        from,
+        kind: Kind::Impact(colour),
+    })
+}
+
+/// Can a flash at `from` be seen at `to`? It shows on what it lights, but not
+/// on the other side of a wall.
+fn lights(world: &World, from: (i32, i32), to: (i32, i32)) -> bool {
+    let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+    let steps = 2 * dx.abs().max(dy.abs()).max(1);
+    let mut wall = false;
+    (1..=steps).all(|i| {
+        let along = |from: i32, d: i32| (2 * (from * steps + d * i) + steps).div_euclid(2 * steps);
+        let (x, y) = (along(from.0, dx), along(from.1, dy));
+        let solid = world
+            .get(x as u32, y as u32)
+            .is_some_and(|c| matches!(c.material, Material::Alloy | Material::Regolith));
+        wall |= solid;
+        solid || !wall
+    })
 }
 
 /// Draw everything that is not a settled cell over the world-sized row-major
@@ -607,7 +661,12 @@ fn draw_front<'a>(
         match effect.kind {
             Kind::Impact(colour) => {
                 image.view = sight.map(Sight::view);
-                draw_burst(image, effect.at, effect.age, colour);
+                let lit = |to| lights(game.world(), effect.from, to);
+                draw_burst(image, effect.at, effect.age, colour, lit);
+            }
+            Kind::Plate(way) => {
+                image.view = sight.map(Sight::view);
+                draw_plate(image, effect.at, way, effect.age);
             }
             Kind::Hit { target, .. } if effect.age < HIT_TICKS && !hidden(sight, target) => {
                 // Follow the target, since most attacks push it.
@@ -877,12 +936,18 @@ fn draw_flash(image: &mut Image, ((x, y), (dx, dy)): Muzzle, gun: u8, age: u8) {
 }
 
 /// A solid spark that opens into a ring.
-fn draw_burst(image: &mut Image, (cx, cy): (i32, i32), age: u8, colour: Rgb) {
+fn draw_burst(
+    image: &mut Image,
+    (cx, cy): (i32, i32),
+    age: u8,
+    colour: Rgb,
+    lit: impl Fn((i32, i32)) -> bool,
+) {
     let radius = 2 + i32::from(age) / 2;
     for y in -radius..=radius {
         for x in -radius..=radius {
             let d2 = x * x + y * y;
-            let inside = d2 <= radius * radius + 1;
+            let inside = d2 <= radius * radius + 1 && lit((cx + x, cy + y));
             if inside && age < 2 {
                 image.put(cx + x, cy + y, WHITE);
             } else if inside && d2 > (radius - 1) * (radius - 1) + 1 {
@@ -892,11 +957,35 @@ fn draw_burst(image: &mut Image, (cx, cy): (i32, i32), age: u8, colour: Rgb) {
     }
 }
 
+/// Sparks that bounce back off a plate. No red and no number: it did nothing.
+fn draw_plate(image: &mut Image, (cx, cy): (i32, i32), way: i32, age: u8) {
+    const YELLOW: Rgb = [255, 235, 120];
+    let age = i32::from(age);
+    if age < 3 {
+        // The plate rings from top to bottom.
+        for y in -3..=3 {
+            image.put(cx, cy + y, WHITE);
+        }
+    }
+    for (up, long) in [(-2, 3), (-1, 4), (0, 5), (1, 4), (2, 3)] {
+        for i in age / 2..(age / 2 + 3).min(2 + long) {
+            let colour = if age < 3 { WHITE } else { YELLOW };
+            image.put(cx - way * (1 + i), cy + up * (2 + i) / 2, colour);
+        }
+    }
+}
+
 /// A white spark on the chest, then rays that fly off around the body, so the
 /// body itself stays visible.
 fn draw_hit(image: &mut Image, (left, top): (i32, i32), height: i32, age: u8) {
     if age < 2 {
-        draw_burst(image, (left + WIDTH / 2, top + height / 2), 0, WHITE);
+        draw_burst(
+            image,
+            (left + WIDTH / 2, top + height / 2),
+            0,
+            WHITE,
+            |_| true,
+        );
     }
     let out = 1 + i32::from(age) / 2;
     for i in out..out + 3 {
@@ -1053,7 +1142,7 @@ struct Image<'a> {
 }
 
 /// The view from which a mark shows, about half way from none to clear.
-const IN_VIEW: u8 = 83;
+pub const IN_VIEW: u8 = 83;
 
 impl Image<'_> {
     fn pixel(&mut self, x: i32, y: i32) -> Option<&mut [u8; 4]> {
@@ -2175,6 +2264,84 @@ mod tests {
         }
     }
 
+    /// A floor and two characters who face each other. The second is a guard.
+    fn duel(apart: i32, faces: bool) -> Game {
+        let mut world = World::new(320, 180, 1).unwrap();
+        for (x, y) in (100..110).flat_map(|y| (0..320).map(move |x| (x, y))) {
+            world.set(x, y, Cell::new(Material::Alloy)).unwrap();
+        }
+        let body = |x: i32, loadout| {
+            let mut c = Character::new((x * CELL, (100 - HEIGHT) * CELL), loadout);
+            c.facing_right = x == 100 || !faces;
+            c
+        };
+        let mut scene = game::scene::Description::new(world);
+        scene.characters = vec![
+            body(100, game::Loadout::default()),
+            body(100 + apart, game::items::GUARD),
+        ];
+        Game::from_scene(scene)
+    }
+
+    /// From afar and point-blank. From behind it is a hit as before.
+    #[test]
+    fn a_chest_plate_shows_a_spark_and_no_hit() {
+        for (apart, faces) in [(40, true), (9, true), (40, false)] {
+            let (mut game, mut effects) = (duel(apart, faces), Effects::default());
+            let mut sparks = vec![];
+            let mut hits = 0;
+            for tick in 0..20 {
+                let held = if tick == 0 { game::Input::ATTACK } else { 0 };
+                play(&mut game, &mut effects, held, (30, 0));
+                hits += usize::from(hurt(&game.characters()[1]));
+                for e in effects.active.iter().filter(|e| e.age == 0) {
+                    match e.kind {
+                        Kind::Plate(way) => sparks.push((way, e.at)),
+                        Kind::Impact(_) => panic!("a ring at {:?}", e.at),
+                        _ => hits += 1,
+                    }
+                }
+            }
+            if faces {
+                let [(way, (x, y))] = sparks[..] else {
+                    panic!("{sparks:?}")
+                };
+                assert_eq!((way, hits), (1, 0));
+                assert!((x - 100 - apart).abs() <= 1 && (100 - HEIGHT..100).contains(&y));
+            } else {
+                assert!(sparks.is_empty() && hits > 0);
+            }
+        }
+    }
+
+    /// The ring of a shot at a wall two or four cells thick stays on its side.
+    #[test]
+    fn an_impact_does_not_show_behind_the_wall() {
+        for thick in [2, 4] {
+            let mut world = World::new(320, 180, 1).unwrap();
+            for (x, y) in (0..180).flat_map(|y| (60..60 + thick).map(move |x| (x, y))) {
+                world.set(x, y, Cell::new(Material::Alloy)).unwrap();
+            }
+            let game = Game::from_scene(game::scene::Description::new(world));
+            for age in 0..IMPACT_TICKS {
+                let mut pixels = vec![0; 320 * 180 * 4];
+                let mut image = Image {
+                    pixels: pixels.as_chunks_mut().0,
+                    width: 320,
+                    view: None,
+                };
+                let lit = |to| lights(game.world(), (59, 90), to);
+                draw_burst(&mut image, (60, 90), age, RED, lit);
+                let shown = |xs: std::ops::Range<usize>| {
+                    let all = (0..180).flat_map(|y| xs.clone().map(move |x| y * 320 + x));
+                    all.filter(|i| pixels[4 * i + 3] > 0).count()
+                };
+                assert!(shown(50..60) > 0, "{age}");
+                assert_eq!(shown(60 + thick as usize..80), 0, "{age}");
+            }
+        }
+    }
+
     #[test]
     fn a_shot_stopped_inside_the_shooters_own_body_shows_where() {
         let (mut game, mut effects) = (Game::arena(42), Effects::default());
@@ -2299,7 +2466,7 @@ mod tests {
                 remaining: 100 * CELL,
                 ..bolt(0, x + 1, head, (6 * CELL, 0))
             };
-            let spark = stop(&game, &bolt).map(|(at, _)| at);
+            let spark = stop(&game, &bolt).map(|s| s.at);
             assert_eq!(spark, low.then_some(wall));
         }
     }
@@ -2475,11 +2642,13 @@ mod tests {
                 line: 1,
             },
             at: (0, 0),
+            from: (0, 0),
             age: 0,
         };
         let shot = |x, y| Effect {
             kind: Kind::Impact(RED),
             at: (x, y),
+            from: (x, y),
             age: 0,
         };
         let mut effects = Effects {

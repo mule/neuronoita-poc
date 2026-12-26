@@ -17,7 +17,7 @@ pub enum Control {
 /// Owns the world, scene constructor, pause state and clock.
 pub struct Session {
     game: Game,
-    scene: Option<fn(u64) -> World>,
+    build: Box<dyn Fn(u64) -> Game>,
     paused: bool,
     clock: Clock,
 }
@@ -25,18 +25,22 @@ pub struct Session {
 impl Session {
     /// Start running at tick zero using chamber or stress as the constructor.
     pub fn new(scene: fn(u64) -> World, seed: u64) -> Self {
-        Self {
-            game: Game::without_player(scene(seed)),
-            scene: Some(scene),
-            paused: false,
-            clock: Clock::default(),
-        }
+        Self::of(move |seed| Game::without_player(scene(seed)), seed)
     }
 
     pub fn arena(seed: u64) -> Self {
+        Self::of(Game::arena, seed)
+    }
+
+    /// The dark level.
+    pub fn hall(seed: u64) -> Self {
+        Self::of(Game::hall, seed)
+    }
+
+    fn of(build: impl Fn(u64) -> Game + 'static, seed: u64) -> Self {
         Self {
-            game: Game::arena(seed),
-            scene: None,
+            game: build(seed),
+            build: Box::new(build),
             paused: false,
             clock: Clock::default(),
         }
@@ -78,10 +82,7 @@ impl Session {
                 if action == Control::NextSeed {
                     seed = seed.wrapping_add(1);
                 }
-                self.game = match self.scene {
-                    Some(build) => Game::without_player(build(seed)),
-                    None => Game::arena(seed),
-                };
+                self.game = (self.build)(seed);
                 self.clock = Clock::default();
             }
         }
@@ -234,6 +235,26 @@ mod tests {
         assert_eq!(session.world().get(0, 0), Some(cell));
         session.control(Control::NextSeed);
         assert_eq!(digest(session.world()), digest(&scene::stress(43)));
+    }
+
+    /// R brings back the guards, the lamps, the dust and the door.
+    #[test]
+    fn a_restart_builds_the_dark_level_anew() {
+        let mut session = Session::hall(42);
+        let fresh = session.game().digest();
+        for _ in 0..30 {
+            session.step(Input {
+                held: Input::ATTACK | Input::RIGHT,
+                aim: (30, 0),
+            });
+        }
+        let cell = sim::Cell::new(sim::Material::Steam);
+        session.world_mut().set(20, 90, cell).unwrap();
+        assert_ne!(session.game().digest(), fresh);
+        session.control(Control::Reset);
+        assert_eq!(session.game().digest(), fresh);
+        session.control(Control::NextSeed);
+        assert_eq!(session.game().digest(), Game::hall(43).digest());
     }
 
     #[test]

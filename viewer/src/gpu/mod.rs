@@ -225,20 +225,19 @@ struct Recipe<'a> {
     blend: Option<BlendState>,
 }
 
-fn pipeline(ctx: Ctx, recipe: Recipe) -> Result<(Pipeline, ShaderId), String> {
+fn pipeline(ctx: Ctx, indoors: i32, recipe: Recipe) -> Result<(Pipeline, ShaderId), String> {
     let dots = recipe.name.starts_with("dots");
     let vertex = if dots { sh::DOT_VERTEX } else { sh::VERTEX };
     let colour = |[r, g, b]: [f32; 3]| format!("vec3({r:?},{g:?},{b:?})");
     let fragment = format!(
         "{}
-const int SLOTS={SLOTS}, INDOORS={}, LAMPS={LAMPS};
+const int SLOTS={SLOTS}, INDOORS={indoors}, LAMPS={LAMPS};
 const float FAINT={FAINT:?};
 const vec2 CONE=vec2({:?},{:?});
 const vec3 SKY_TOP={}, SKY_LOW={}, ABOVE={};
 uniform vec4 u[{}];
 {}{}",
         sh::HEAD,
-        art::INDOORS,
         game::light::CONE.0 as f32 / 1024.,
         game::light::CONE.1 as f32 / 1024.,
         colour(sh::SKY[0]),
@@ -401,7 +400,8 @@ struct Pipelines {
 }
 
 impl Pipelines {
-    fn new(ctx: Ctx) -> Result<Self, String> {
+    /// Rain runs down the wall right of `indoors`.
+    fn new(ctx: Ctx, indoors: i32) -> Result<Self, String> {
         let blend = |to| Some(BlendState::new(Equation::Add, BlendFactor::One, to));
         let sum = blend(BlendFactor::One);
         let over = blend(BlendFactor::OneMinusValue(BlendValue::SourceAlpha));
@@ -417,7 +417,7 @@ impl Pipelines {
                 uniforms,
                 blend,
             };
-            let made = pipeline(ctx, recipe)?;
+            let made = pipeline(ctx, indoors, recipe)?;
             all.push(made);
             Ok::<_, String>(made.0)
         };
@@ -591,20 +591,20 @@ pub struct Gpu {
 }
 
 impl Gpu {
-    /// `world` is the scene at tick 0, whose metal gets its own art. The error
+    /// `game` is the scene at tick 0, whose metal gets its own art. The error
     /// is ready to be shown. `timed` measures the graphics card if it can.
-    pub fn new(world: &sim::World, timed: bool) -> Result<Self, String> {
+    pub fn new(game: &game::Game, timed: bool) -> Result<Self, String> {
         // Macroquad makes this one, so before `ctx`.
         let out = render_target(1, 1);
         let ctx = renderer();
-        let pipes = Pipelines::new(ctx)?;
+        let pipes = Pipelines::new(ctx, art::setting(game).indoors)?;
         let corners: [f32; 8] = [-1., -1., 1., -1., 1., 1., -1., 1.];
         let fixed = BufferUsage::Immutable;
         let index: Vec<u16> = (0..MAX_DOTS as u16)
             .flat_map(|i| [0, 1, 2, 0, 2, 3].map(|k| i * 4 + k))
             .collect();
         // Room for the wall and the signs, which `draw` paints.
-        let metal = materials::metal(world);
+        let metal = materials::metal(game.world());
         let mut sheet = vec![[0; 4]; (SHEET.0 * SHEET.1) as usize];
         let rows = metal.colour.as_chunks::<4>().0.chunks(ART.0 as usize);
         let lines = sheet.chunks_mut(SHEET.0 as usize);
@@ -1092,7 +1092,7 @@ impl Gpu {
         ctx.texture_update(self.cells, &self.bytes);
         let (w, h) = (ART.0 as i32, ART.1 as i32);
         if self.boards.as_deref() != Some(game.lamps()) {
-            let wall = materials::wall(game.world(), game.lamps());
+            let wall = materials::wall(game);
             ctx.texture_update_part(self.art, 0, 0, w, h, &wall.colour);
             ctx.texture_update_part(self.artn, 0, 0, w, h, &wall.surface);
             let contacts = scene::contacts(game.lamps());

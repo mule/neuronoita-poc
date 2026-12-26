@@ -477,7 +477,7 @@ mod tests {
     #[test]
     fn the_sky_leaves_a_hidden_place_hidden() {
         let game = Game::arena(42);
-        let wall = super::super::materials::wall(game.world(), &[]).colour;
+        let wall = super::super::materials::behind(&game, &[]).colour;
         let open: Vec<bool> = wall.as_chunks::<4>().0.iter().map(|p| p[3] == 0).collect();
         let metal: Vec<bool> = game
             .world()

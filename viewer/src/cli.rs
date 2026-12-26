@@ -50,6 +50,7 @@ impl Options {
                 "--scene" => {
                     options.scene = match value {
                         "arena" => Scene::Arena,
+                        "hall" => Scene::Hall,
                         "chamber" => Scene::Chamber,
                         "stress" => Scene::Stress,
                         _ => return None,
@@ -289,6 +290,10 @@ mod tests {
         assert_eq!(
             Options::parse(["--scene", "chamber"]).unwrap().scene,
             Scene::Chamber
+        );
+        assert_eq!(
+            Options::parse(["--scene", "hall"]).unwrap().scene,
+            Scene::Hall
         );
         assert!(!defaults.plain);
         assert_eq!(defaults.sight, Mode::Round);

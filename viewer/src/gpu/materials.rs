@@ -6,9 +6,9 @@
 //! painted later has a surface too. The shader finds the edges in the live
 //! cells.
 use super::scene::ART;
-use game::Lamp;
+use game::{Game, Lamp};
 use sim::{Material, World};
-use viewer::art::{self, Area, hash};
+use viewer::art::{self, Area, Setting, hash};
 
 type Colour = [f32; 3];
 const W: i32 = ART.0 as i32;
@@ -38,13 +38,23 @@ pub fn metal(world: &World) -> Sheet {
 }
 
 /// The back wall with what is fixed to it: posts, cables and the boards of
-/// these lamps. The boards stay when a lamp breaks. Whatever hangs in the open
-/// hangs from the metal of `world`.
-pub fn wall(world: &World, lamps: &[Lamp]) -> Sheet {
-    let mut wall = bricks();
-    posts(&mut wall, world);
-    cables(&mut wall);
+/// its lamps. The boards stay when a lamp breaks. Whatever hangs in the open
+/// hangs from the metal of its world.
+pub fn wall(game: &Game) -> Sheet {
+    behind(game, game.lamps())
+}
+/// The same with the boards of other lamps.
+pub fn behind(game: &Game, lamps: &[Lamp]) -> Sheet {
+    let (setting, world) = (art::setting(game), game.world());
+    let mut wall = bricks(setting);
+    posts(&mut wall, setting, world);
+    for &(from, to, sag, thick) in setting.cables {
+        wall.cable(from, to, sag, thick);
+    }
     boards(&mut wall, world, lamps);
+    if let Some((door, _)) = game.door() {
+        eye(&mut wall, door.eye);
+    }
     wall.picture()
 }
 
@@ -311,16 +321,17 @@ fn sheet(world: &World) -> Layer {
 }
 
 /// How far down the wall is broken off at a column, in art pixels.
-fn broken(x: i32) -> f32 {
+fn broken(setting: &Setting, x: i32) -> f32 {
     let ragged = 40.0 * (clouds(x as f32 * 0.045, 3.0, 51) - 0.5) + 6.0 * hash(x / 5, 0, 52);
-    art::wall_top(x) + ragged
+    let top = setting.wall.iter().find(|(end, _)| x < *end);
+    top.map_or(-99.0, |t| t.1) + ragged
 }
 
 /// Brickwork and concrete ribs, broken open to the sky.
-fn bricks() -> Layer {
+fn bricks(setting: &Setting) -> Layer {
     let mut l = Layer::new();
     l.each([0, 0, W, H], |x, y, p| {
-        if (y as f32) < broken(x) + 5.0 * hash(x / 5, y / 4, 52) {
+        if (y as f32) < broken(setting, x) + 5.0 * hash(x / 5, y / 4, 52) {
             return;
         }
         let row = y.div_euclid(7);
@@ -346,7 +357,7 @@ fn bricks() -> Layer {
             solid: true,
         };
     });
-    for left in [2, 118, 236, 366, 470, 612] {
+    for &left in setting.ribs {
         l.each([left, 0, left + 14, H], |x, y, p| {
             if p.solid {
                 let edge = (x - left).min(left + 13 - x) as f32;
@@ -360,13 +371,16 @@ fn bricks() -> Layer {
             }
         });
     }
-    for r in art::WINDOWS {
+    for &r in setting.windows {
         window(&mut l, r);
     }
-    l.pipe([0, 272, 180, 280], dim(STEEL, 0.7), 3.0);
-    l.pipe([0, 284, 172, 290], dim(RUST, 0.8), 3.0);
-    l.pipe([352, 262, 566, 270], dim(TEAL, 0.7), 3.0);
-    l.panels([350, 276, 436, 306], (28, 18), &[DARK, TEAL], 2.0, 0.4);
+    let kinds = [dim(STEEL, 0.7), dim(RUST, 0.8), dim(TEAL, 0.7)];
+    for &(r, kind) in setting.pipes {
+        l.pipe(r, kinds[kind], 3.0);
+    }
+    for &r in setting.panels {
+        l.panels(r, (28, 18), &[DARK, TEAL], 2.0, 0.4);
+    }
     l
 }
 
@@ -395,12 +409,12 @@ fn metal_above(world: &World, (x, y): (i32, i32)) -> Option<i32> {
 }
 
 /// Lattice posts from the ground to the platforms above.
-fn posts(l: &mut Layer, world: &World) {
-    for x in [92, 160, 276, 356, 410, 450, 486, 546, 600] {
-        let Some(top) = metal_above(world, (x, 300)) else {
+fn posts(l: &mut Layer, setting: &Setting, world: &World) {
+    for &(x, foot) in setting.posts {
+        let Some(top) = metal_above(world, (x, foot - 8)) else {
             continue;
         };
-        l.each([x, top, x + 6, 308], |px, y, p| {
+        l.each([x, top, x + 6, foot], |px, y, p| {
             let across = px - x;
             let lace =
                 (y - top + across).rem_euclid(12) < 2 || (y - top - across).rem_euclid(12) < 2;
@@ -416,15 +430,17 @@ fn posts(l: &mut Layer, world: &World) {
     }
 }
 
-fn cables(l: &mut Layer) {
-    l.cable((62, 108), (190, 72), 24.0, 2);
-    l.cable((276, 72), (372, 94), 34.0, 2);
-    l.cable((280, 70), (368, 152), 22.0, 1);
-    l.cable((436, 94), (570, 96), 38.0, 2);
-    l.cable((430, 94), (486, 150), 22.0, 1);
-    l.cable((10, 110), (84, 168), 18.0, 1);
-    // Torn off. Its end throws sparks.
-    l.cable((402, 94), art::TORN, 7.0, 1);
+/// The round eye of a door on its plate.
+fn eye(l: &mut Layer, (x, y): (i32, i32)) {
+    l.plate([x - 8, y - 6, x + 8, y + 7], STEEL, 4.0, 0.7);
+    l.each([x - 4, y - 4, x + 5, y + 5], |px, py, p| {
+        let far = (px - x).pow(2) + (py - y).pow(2);
+        if far <= 18 {
+            p.colour = if far <= 8 { [0.05, 0.05, 0.09] } else { DARK };
+            p.height = if far <= 8 { 3.0 } else { 6.0 };
+            p.gloss = 0.9;
+        }
+    });
 }
 
 /// A dark board behind each sign, with its tubes unlit. In the open it hangs
@@ -481,7 +497,7 @@ mod tests {
     #[test]
     fn metal_has_a_surface_everywhere_and_the_wall_is_open_above() {
         let game = game::Game::arena(42);
-        let (wall, metal) = (wall(game.world(), game.lamps()), metal(game.world()));
+        let (wall, metal) = (wall(&game), metal(game.world()));
         let size = (W * H) as usize;
         for m in [&wall, &metal] {
             assert_eq!((m.colour.len(), m.surface.len()), (size * 4, size * 4));
@@ -516,18 +532,15 @@ mod tests {
     #[test]
     fn painting_is_the_same_every_time() {
         let game = game::Game::arena(42);
-        let paint = || {
-            let world = game.world();
-            [metal(world), wall(world, game.lamps())].map(|m| (m.colour, m.surface))
-        };
+        let paint = || [metal(game.world()), wall(&game)].map(|m| (m.colour, m.surface));
         assert!(paint() == paint());
     }
 
     #[test]
     fn a_sign_has_a_board_with_dark_tubes_and_hangs_from_metal() {
         let game = game::Game::arena(42);
-        let bare = wall(game.world(), &[]).colour;
-        let full = wall(game.world(), game.lamps()).colour;
+        let bare = behind(&game, &[]).colour;
+        let full = wall(&game).colour;
         let at = |picture: &[u8], x: usize, y: usize| {
             let i = (y * 640 + x) * 4;
             <[u8; 4]>::try_from(&picture[i..i + 4]).unwrap()
@@ -551,15 +564,38 @@ mod tests {
         assert!(mean(true) > mean(false) + 10);
     }
 
+    /// In both levels.
     #[test]
-    fn the_torn_cable_and_the_leak_are_in_free_cells() {
-        let game = game::Game::arena(42);
-        for (x, y) in [art::TORN, art::LEAK] {
-            let cell = game.world().get(x as u32 / 2, y as u32 / 2).unwrap();
-            assert_eq!(cell.material, Material::Empty);
+    fn whatever_moves_on_the_wall_is_in_free_cells() {
+        for game in [Game::arena(42), Game::hall(42)] {
+            let setting = art::setting(&game);
+            let ends = [setting.torn, setting.leak].map(Option::unwrap);
+            for (x, y) in ends {
+                let cell = game.world().get(x as u32 / 2, y as u32 / 2).unwrap();
+                assert_eq!(cell.material, Material::Empty, "{x}, {y}");
+            }
+            let end = ((ends[0].1 * W + ends[0].0) * 4) as usize;
+            assert_eq!(wall(&game).colour[end + 3], 255);
         }
-        let wall = wall(game.world(), game.lamps());
-        let end = ((art::TORN.1 * W + art::TORN.0) * 4) as usize;
-        assert_eq!(wall.colour[end + 3], 255);
+    }
+
+    /// No rain falls in the dark level, so the sky shows only in its windows.
+    #[test]
+    fn the_dark_level_is_open_only_at_its_windows() {
+        let game = Game::hall(42);
+        let setting = art::setting(&game);
+        let wall = wall(&game).colour;
+        for (i, p) in wall.as_chunks::<4>().0.iter().enumerate() {
+            let (x, y) = (i as i32 % W, i as i32 / W);
+            let mut windows = setting.windows.iter();
+            let inside = windows.any(|r| (r[0]..r[2]).contains(&x) && (r[1]..r[3]).contains(&y));
+            assert!(p[3] == 255 || inside, "{x}, {y}");
+        }
+        for r in setting.windows {
+            for (x, y) in (r[1]..r[3]).flat_map(|y| (r[0]..r[2]).map(move |x| (x, y))) {
+                let cell = game.world().get(x as u32 / 2, y as u32 / 2).unwrap();
+                assert_eq!(cell.material, Material::Empty, "{x}, {y}");
+            }
+        }
     }
 }

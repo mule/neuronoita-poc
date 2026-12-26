@@ -134,11 +134,11 @@ const HALL: &[Area] = &[
     [196, 180, 220, 200],
     // A crate in the basement.
     [178, 306, 202, 328],
-    // Between the shaft and the lamp hall. The gap below is 9 cells high. Up in
+    // Between the shaft and the lamp hall. The gap below is 8 cells high. Up in
     // the shaft is a niche with a panel of two cells, which a bolt or a cut opens.
     [360, 92, 372, 212],
     [368, 212, 372, 240],
-    [360, 240, 372, 310],
+    [360, 240, 372, 312],
     [372, 16, 572, 60],
     // The dust store over the lamp and its thin plug. `funnel` has its sides.
     [416, 60, 422, 100],
@@ -148,25 +148,32 @@ const HALL: &[Area] = &[
     [480, 280, 546, 286],
     [560, 60, 572, 276],
     // The light vault above the door, with a thin tray below its dust.
+    // `funnel` narrows it to a chute hardly wider than the hole of a shot, so
+    // that all of the dust runs out.
     [572, 16, 632, 124],
-    [572, 196, 592, 222],
-    [616, 196, 632, 222],
-    [592, 218, 616, 222],
+    [572, 192, 600, 222],
+    [608, 192, 632, 222],
+    [600, 220, 608, 222],
     // Above the door, and the door.
     [612, 256, 632, 264],
     DOOR,
 ];
 const DOOR: Area = [612, 264, 618, 328];
 
-/// The slanted sides of the dust store.
+/// The slanted sides of the two dust stores.
 fn funnel() -> impl Iterator<Item = Area> {
-    (0..12).flat_map(|i| {
+    let vault = (0..10).flat_map(|i| {
+        let (y, in_) = (172 + i * 2, (i + 1) * 14 / 10);
+        [[572, y, 586 + in_, y + 2], [622 - in_, y, 632, y + 2]]
+    });
+    let hall = (0..12).flat_map(|i| {
         let (y, in_) = (100 + i * 2, i * 20 / 12 / 2 * 2);
         [
             [416 + in_, y, 424 + in_, y + 2],
             [466 - in_, y, 474 - in_, y + 2],
         ]
-    })
+    });
+    vault.chain(hall)
 }
 
 /// Dust in the two stores and in heaps on the floor.
@@ -178,7 +185,7 @@ fn hall_dust(x: i32, y: i32) -> bool {
         (y - 100) / 2 * 20 / 12 / 2 * 2 + 2
     };
     (78..124).contains(&y) && (422 + narrow..468 - narrow).contains(&x)
-        || (194..218).contains(&y) && (592..616).contains(&x)
+        || (184..218).contains(&y) && (586..622).contains(&x)
         || heap(142, 22)
         || heap(268, 26)
         || heap(300, 16)
@@ -263,8 +270,8 @@ fn hall_lamps() -> Vec<Lamp> {
         // A tube over the gallery.
         lamp(1, [250, 94, 310, 96], CYAN, 120, 40),
         caged(lamp(HALL_LAMP, [440, 312, 450, 316], WARM, 60, 80)),
-        // So bright that a hole below it throws a shaft of light at the door.
-        caged(lamp(3, [598, 146, 610, 150], COLD, 60, 500)),
+        // A hole below it throws a shaft of light at the eye of the door.
+        caged(lamp(3, [602, 146, 606, 150], COLD, 60, 260)),
         lamp(4, [615, 250, 629, 251], RED, 14, 24),
         lamp(5, [14, 94, 44, 95], VIOLET, 30, 24),
     ]

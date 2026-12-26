@@ -1,6 +1,7 @@
 //! Sparks, smoke and rain. They read the game and never change it. All of it
 //! follows from the seed and the ticks played, so a replay looks the same.
 use crate::art::{self, hash};
+use crate::sprite::{in_body, plated};
 use game::{CELL, Character, Game, WIDTH, items};
 use sim::Material::{self, *};
 
@@ -83,8 +84,9 @@ pub struct Effects {
     dots: Vec<Dot>,
     bits: Vec<Bit>,
     seen: Vec<Seen>,
-    /// Where each bolt would strike terrain in this tick.
-    strikes: Vec<Option<Point>>,
+    /// Where each bolt would strike terrain in this tick, or a chest plate, and
+    /// then the way it flew.
+    strikes: Vec<Option<(Point, Option<f32>)>>,
     splashes: Vec<Point>,
     seed: u32,
     /// Ticks since the start, and random numbers drawn in this one.
@@ -106,7 +108,8 @@ impl Effects {
         self.strikes.extend(game.bolts().iter().map(|bolt| {
             let bolt = bolt.as_ref()?;
             let at = (art(bolt.position.0), art(bolt.position.1));
-            strike(game, at, (art(bolt.velocity.0), art(bolt.velocity.1)))
+            let speed = (art(bolt.velocity.0), art(bolt.velocity.1));
+            strike(game, bolt.owner.into(), at, speed)
         }));
     }
 
@@ -204,9 +207,20 @@ impl Effects {
         }
         for i in 0..self.strikes.len() {
             let gone = game.bolts().get(i).is_none_or(Option::is_none);
-            let Some(at) = self.strikes[i].filter(|_| gone) else {
+            let Some((at, plate)) = self.strikes[i].filter(|_| gone) else {
                 continue;
             };
+            if let Some(way) = plate {
+                // White and back at the shooter, so it looks like no other hit.
+                self.add(What::Flame, at, (0.0, 0.0), 6.0, 5.0, [2.2, 2.2, 2.4]);
+                for _ in 0..18 {
+                    let (a, b, life) = (self.r(), self.s(), self.r());
+                    let speed = (-way * (0.8 + 2.4 * a), b * 1.8 - 0.6);
+                    let white = [2.4, 2.2, 1.6];
+                    self.add(What::Spark, at, speed, 22.0 + 20.0 * life, 0.5, white);
+                }
+                continue;
+            }
             self.add(What::Flame, at, (0.0, 0.0), 7.0, 6.0, [2.4, 1.3, 0.5]);
             for _ in 0..12 {
                 let (a, b, life) = (self.s(), self.s(), self.r());
@@ -308,9 +322,11 @@ impl Effects {
     /// What goes on without anybody: rain, dust in the air, fumes, a leaking
     /// pipe and a torn cable.
     fn weather(&mut self, game: &Game) {
-        for _ in 0..4 {
+        let setting = art::setting(game);
+        let rain = if setting.indoors < SIZE.0 { 4 } else { 0 };
+        for _ in 0..rain {
             // It blows to the left, so some of it starts outside.
-            let x = art::INDOORS as f32 + self.r() * 550.0;
+            let x = setting.indoors as f32 + self.r() * 550.0;
             let fast = 5.0 + 1.6 * self.r();
             let colour = [0.10, 0.12, 0.17];
             self.add(
@@ -345,22 +361,20 @@ impl Effects {
         }
         let point = |(x, y): (i32, i32)| (x as f32, y as f32);
         let leaking = self.clock % 520 < 160 && self.clock.is_multiple_of(4);
-        if leaking && material(game, point(art::LEAK)) == Empty {
+        if let Some(leak) = setting.leak.map(point)
+            && leaking
+            && material(game, leak) == Empty
+        {
             let (a, b) = (self.s(), self.r());
             let push = (a * 0.15, -0.6 - 0.5 * b);
             let grey = [0.55, 0.58, 0.66];
-            self.add(
-                What::Smoke,
-                point(art::LEAK),
-                push,
-                100.0 + 60.0 * b,
-                6.0,
-                grey,
-            );
+            self.add(What::Smoke, leak, push, 100.0 + 60.0 * b, 6.0, grey);
         }
         let burst = self.clock % 24 < 5 && hash((self.clock / 24) as i32, 3, self.seed) > 0.72;
-        if burst && material(game, point(art::TORN)) == Empty {
-            let at = point(art::TORN);
+        if let Some(at) = setting.torn.map(point)
+            && burst
+            && material(game, at) == Empty
+        {
             for _ in 0..6 {
                 let (a, b) = (self.s(), self.r());
                 let push = (a * 1.7, 0.4 - 1.5 * b);
@@ -534,16 +548,29 @@ fn blocks(m: Material) -> bool {
     !matches!(m, Empty | Steam | Plasma)
 }
 
-/// The last free place before terrain on a bolt's next stretch.
-fn strike(game: &Game, from: Point, speed: Point) -> Option<Point> {
+/// The last free place before terrain or a chest plate on a bolt's next stretch,
+/// and for a plate the bolt's way. Nothing for any other body.
+fn strike(game: &Game, owner: usize, from: Point, speed: Point) -> Option<(Point, Option<f32>)> {
     let steps = speed.0.hypot(speed.1).ceil().max(1.0);
     let at = |i: i32| {
         let k = i as f32 / steps;
         (from.0 + speed.0 * k, from.1 + speed.1 * k)
     };
-    (0..=steps as i32)
-        .find(|&i| blocks(material(game, at(i))))
-        .map(|i| at((i - 1).max(0)))
+    let way = speed.0.signum();
+    for i in 0..=steps as i32 {
+        let before = at((i - 1).max(0));
+        if blocks(material(game, at(i))) {
+            return Some((before, None));
+        }
+        let cell = |v: f32| (v / 2.0).floor() as i32;
+        let place = (cell(at(i).0), cell(at(i).1));
+        let mut everyone = game.characters().iter().enumerate();
+        let body = everyone.find(|(j, c)| *j != owner && c.health != 0 && in_body(c, place));
+        if let Some((_, c)) = body {
+            return plated(c, way as i32).then_some((before, Some(way)));
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -637,7 +664,7 @@ mod tests {
             assert!(count(&effects, What::Rain) > 50);
             for drop in effects.bits.iter().filter(|b| b.what == What::Rain) {
                 // The wind carries it a little way in.
-                assert!(drop.at.0 > art::INDOORS as f32 - 60.0);
+                assert!(drop.at.0 > art::setting(&game).indoors as f32 - 60.0);
                 assert!(!blocks(material(&game, drop.at)));
                 // Dry below the platform at 92 to 142, but for the wind.
                 let (x, y) = drop.at;
@@ -697,6 +724,36 @@ mod tests {
             drops = drops.max(count(&effects, What::Drop).saturating_sub(old));
         }
         assert!(drops > 20, "{drops}");
+    }
+
+    /// The sparks of a chest plate fly back.
+    #[test]
+    fn a_chest_plate_throws_sparks_back() {
+        let world = World::new(320, 180, 42).unwrap();
+        let mut scene = Description::new(world);
+        let body = |x: i32, loadout| Character::new((x * CELL, 60 * CELL), loadout);
+        scene.characters = vec![body(100, Loadout::default()), body(140, items::GUARD)];
+        scene.characters[1].facing_right = false;
+        let (mut game, mut effects) = (Game::from_scene(scene), Effects::default());
+        for tick in 0..12 {
+            let old = count(&effects, What::Spark);
+            let held = if tick == 0 { Input::ATTACK } else { 0 };
+            step(
+                &mut game,
+                &mut effects,
+                Input {
+                    held,
+                    aim: (100, 0),
+                },
+            );
+            if tick > 0 && count(&effects, What::Spark) > old {
+                let sparks = effects.bits.iter().filter(|b| b.what == What::Spark);
+                let new: Vec<_> = sparks.rev().take(18).collect();
+                assert!(new.iter().all(|b| b.speed.0 < 0.0 && b.at.0 < 282.0));
+                return;
+            }
+        }
+        panic!("no sparks");
     }
 
     #[test]

@@ -1,9 +1,11 @@
 //! What player sight adds to the picture: how strongly everyone shows, marks for
 //! those the player only hears, feels or remembers, and a guess of what lies in
-//! small gaps of the view. The light bar and the guards' suspicion follow in
-//! E4.11.
+//! small gaps of the view. Also what the player should know to sneak: how lit
+//! they are, how suspicious a guard is, and what V and L lay over the picture.
+use crate::sprite::IN_VIEW;
 use game::{
-    Game, MAX_CHARACTERS,
+    CELL, Game, MAX_CHARACTERS, Mood, WIDTH,
+    light::{HIDDEN, LIT, meter},
     sight::{self, FADE, Know, Mark, Sight, Sound},
 };
 use sim::{Material::*, World};
@@ -258,6 +260,8 @@ impl Show {
 /// which it is sure to notice the player, may do so, and sees at all.
 pub struct Cone {
     pub eye: (f32, f32),
+    /// 1 to the right and -1 to the left.
+    way: f32,
     pub rays: Vec<[(f32, f32); 3]>,
 }
 
@@ -297,8 +301,102 @@ pub fn cone(game: &Game, character: usize) -> Option<Cone> {
     });
     Some(Cone {
         eye,
+        way,
         rays: rays.collect(),
     })
+}
+
+impl Cone {
+    /// Strength of this cone at a point in cells: 3 where the guard is sure to
+    /// notice the player, 2 where it may, 1 where it sees at all, or 0.
+    fn zone(&self, (x, y): (f32, f32)) -> usize {
+        let (dx, dy) = ((x - self.eye.0) * self.way, y - self.eye.1);
+        if dx <= 0.0 || 2.0 * dy.abs() > dx {
+            return 0;
+        }
+        let n = ((dy / dx / 0.999 + 0.5) * RAYS as f32).round() as usize;
+        let ray = self.rays[n.min(RAYS as usize)];
+        let far = dx.hypot(dy);
+        ray.iter()
+            .filter(|end| far <= (end.0 - self.eye.0).hypot(end.1 - self.eye.1) + 0.5)
+            .count()
+    }
+}
+
+/// How lit the player is, in a word and a colour.
+pub fn lit(visible: u8) -> (&'static str, [u8; 3]) {
+    match visible {
+        v if v < HIDDEN => ("Hidden", [76, 140, 255]),
+        v if v <= LIT => ("Dim", [255, 173, 51]),
+        _ => ("Lit", [255, 247, 178]),
+    }
+}
+
+/// The colour of a guard's mood, and the mark over its head.
+pub fn mood(guard: &game::Guard) -> (&'static str, [u8; 3]) {
+    match guard.mood {
+        Mood::Calm if guard.watching => ("...", [191, 230, 191]),
+        Mood::Calm => ("", [191, 230, 191]),
+        Mood::Curious => ("?", [255, 173, 51]),
+        Mood::Alert => ("!", [255, 56, 64]),
+    }
+}
+
+/// Lay the guards' views and the light that the rules see over the parts of a
+/// marks picture that are still clear. With `sight` only over what the player
+/// sees, and only the views of guards in view.
+pub fn overlay(game: &Game, sight: Option<&Sight>, views: bool, light: bool, pixels: &mut [u8]) {
+    let world = game.world();
+    let known =
+        |i: usize| sight.is_none_or(|s| s.marks().get(i).is_some_and(|m| m.know == Know::Seen));
+    let guards = game.guards().iter().filter(|_| views);
+    let cones: Vec<_> = guards
+        .filter(|g| known(usize::from(g.character)))
+        .filter(|g| game.characters()[usize::from(g.character)].health != 0)
+        .filter_map(|g| Some((cone(game, g.character.into())?, mood(g).1)))
+        .collect();
+    let width = world.width() as usize;
+    let cells = pixels.as_chunks_mut::<4>().0.iter_mut().zip(world.cells());
+    for (i, (pixel, cell)) in cells.enumerate() {
+        let solid = matches!(cell.material, Alloy | Regolith);
+        let unseen = sight.is_some_and(|s| s.view().get(i).is_none_or(|v| *v < IN_VIEW));
+        if pixel[3] != 0 || solid || unseen {
+            continue;
+        }
+        let (x, y) = (i % width, i / width);
+        if light {
+            let v = meter(game.light_at(2 * x as i32 + 1, 2 * y as i32 + 1));
+            let bright = 90 + u16::from(v) * 165 / 255;
+            let [r, g, b] = lit(v).1.map(|c| (u16::from(c) * bright / 255) as u8);
+            *pixel = [r, g, b, 130];
+        }
+        for (cone, colour) in &cones {
+            let zone = cone.zone((x as f32 + 0.5, y as f32 + 0.5));
+            if zone > 0 {
+                let strong = [0.05, 0.13, 0.30][zone - 1];
+                over(pixel, *colour, strong);
+            }
+        }
+    }
+}
+
+/// Put a colour over a pixel that may be partly clear.
+fn over(pixel: &mut [u8; 4], colour: [u8; 3], strong: f32) {
+    let below = f32::from(pixel[3]) / 255.0 * (1.0 - strong);
+    let all = strong + below;
+    for (old, new) in pixel.iter_mut().zip(colour) {
+        *old = ((f32::from(new) * strong + f32::from(*old) * below) / all) as u8;
+    }
+    pixel[3] = (all * 255.0) as u8;
+}
+
+/// Has the player got out? The door is open and most of the body is past it.
+pub fn out(game: &Game) -> bool {
+    let (Some((door, state)), Some(player)) = (game.door(), game.characters().first()) else {
+        return false;
+    };
+    let middle = 2 * (player.position.0.div_euclid(CELL) + WIDTH / 2);
+    state.open > 0 && player.health != 0 && middle > i32::from(door.area[2])
 }
 
 /// Two rings of a step on the ground: how wide each is in cells and how strong.
@@ -444,6 +542,61 @@ mod tests {
         // The lowest ray ends on the floor.
         let low = cone.rays.last().unwrap()[2];
         assert!((low.1 - FLOOR as f32).abs() < 0.3, "{low:?}");
+    }
+
+    /// V shows a view only where the player sees, and none of a hidden guard. L
+    /// shows no light out of view.
+    #[test]
+    fn overlays_tell_nothing_that_is_hidden() {
+        let game = game(&[[120, 0, 122, FLOOR]], 40, &[80, 200]);
+        let (sight, _) = look(&game, 3);
+        assert_eq!(sight.marks()[1].know, Know::Seen);
+        assert_eq!(sight.marks()[2].know, Know::Hidden);
+        let draw = |sight, views, light| {
+            let mut pixels = vec![0; 320 * 180 * 4];
+            // A mark that was there before.
+            pixels[4 * (90 * 320 + 60)..][..4].fill(255);
+            overlay(&game, sight, views, light, &mut pixels);
+            pixels.as_chunks::<4>().0.to_vec()
+        };
+        let at = |picture: &[[u8; 4]], x: usize, y: usize| picture[y * 320 + x][3];
+        for light in [false, true] {
+            let picture = draw(Some(&sight), true, light);
+            for (i, p) in picture.iter().enumerate() {
+                let mark = i == 90 * 320 + 60;
+                assert!(p[3] == 0 || sight.view()[i] >= IN_VIEW || mark, "{i}");
+            }
+            assert_eq!(picture[90 * 320 + 60], [255; 4]);
+            assert!(at(&picture, 65, 90) > 0, "in front of the first guard");
+            assert_eq!(at(&picture, 100, 90) > 0, light, "behind it");
+            assert_eq!(at(&picture, 180, 90), 0, "in front of the hidden one");
+        }
+        assert!(
+            at(&draw(None, true, false), 180, 90) > 0,
+            "without player sight"
+        );
+        assert!(draw(None, false, false).iter().filter(|p| p[3] > 0).count() == 1);
+    }
+
+    #[test]
+    fn the_light_has_three_words() {
+        let words = [0, HIDDEN - 1, HIDDEN, LIT, LIT + 1, 255].map(|v| lit(v).0);
+        assert_eq!(words, ["Hidden", "Hidden", "Dim", "Dim", "Lit", "Lit"]);
+    }
+
+    /// The recording of the dark way ends past the open door.
+    #[test]
+    fn the_way_out_is_past_the_open_door() {
+        let text = include_str!("../../game/tests/fixtures/hall-dark.rec");
+        let recording = game::record::Recording::decode(text).unwrap();
+        let mut game = Game::hall(42);
+        let runs = recording.runs.iter();
+        for input in runs.flat_map(|(n, input)| std::iter::repeat_n(*input, *n as usize)) {
+            assert!(!out(&game));
+            game.step(input);
+        }
+        assert!(out(&game));
+        assert!(!out(&Game::arena(42)));
     }
 
     #[test]

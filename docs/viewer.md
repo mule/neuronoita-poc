@@ -4,7 +4,10 @@ Run from the repository root with stable Rust, a native linker and a desktop dis
 
 ```sh
 cargo run --release -p viewer --locked -- --seed 42
+cargo run --release -p viewer --locked -- --scene hall
 ```
+
+The first line opens the **arena**, the default. The second opens the [**dark level**](#the-dark-level). The header and the window title name the scene and how to start it.
 
 On Ubuntu, install the runtime libraries with `sudo apt-get install libgl1 libgl1-mesa-dri libxi6 libxkbcommon0 libudev1`. Building also needs `libudev-dev` and `pkg-config` for controllers. The window tries X11 first and falls back to Wayland. Resize it to fit the scene. The bars preserve square cells and the header shows run state, seed, tick and FPS. In the arena it also shows health, jet energy in ticks, the weapon in hand and the outfit, and “Low” and “Torch” while those are on. Health turns red with “LOW” from 30 points down, and jet turns red with “EMPTY” below four ticks. You are the runner in the white jacket on the left. The other three figures have red lights and are practice dummies: two in yellow and, on the far right, one in blue-grey plate. They never aim, so their weapons hang. With `--plain` you are pink and they are yellow and white.
 
@@ -22,6 +25,8 @@ On Ubuntu, install the runtime libraries with `sudo apt-get install libgl1 libgl
 | C | Torch on or off |
 | M | Contrast of the shadows: Clear, Dramatic, Soft. Only the picture changes. The header names it unless it is Clear |
 | K | Player sight: Round, Aim, Off. The header names it unless it is Round |
+| V | What the guards see: the view of each guard you see or are warned of. A help for testing |
+| L | The light that the rules see: blue is hidden, orange is dim, pale yellow is lit. A help for testing |
 | T | Switch outfit |
 | B | Toggle painting. The mouse, number keys and wheel control the brush while enabled |
 | P | Pause or resume without catching up |
@@ -61,7 +66,36 @@ You see only what the runner could see. Places you have seen stay dim, blue and 
 - After Off or painting, the places you remember are still there, and the memory takes nothing from the time in between.
 - `--plain`, the chamber, the stress scene and all checks of light run without it.
 
-The arena has no guards yet. There it hides practice dummies behind walls.
+The arena has no guards. There it hides practice dummies behind walls.
+
+### The dark level
+
+`--scene hall` is a level to sneak through, from the upper left to the way out at the lower right. It fits the screen. You start above a lit gallery. Below it lies a dark basement with dust and a crate. A shaft leads on to a hall with a lamp, and under its floor runs a crawlway. A guard walks in the gallery and another stands in the hall. At the end is a door with an eye.
+
+| Way | What you do | Length of the recording |
+| --- | --- | ---: |
+| Dark | Drop into the basement, shoot the plug of the dust store over the lamp, wait until the dust has buried it, and walk past the guard | 18 s |
+| Gallery | Hide behind the low block, kill the guard from behind, and go over the second one | 22 s |
+| Crawlway | Go down the hatch in the shaft and crawl under the hall | 14 s |
+
+**The door opens for lamp light only.** A closed store of dust above it holds back the light of a lamp. Shoot a hole in the thin tray below the store. When the dust has run out, the light falls on the eye. The eye turns from red to green, and after one second the door opens. A torch does nothing, and the level says so when you try. The door is ordinary metal, so you can also cut through it, slowly.
+
+- **The bar over your head** shows how much light falls on you: blue is hidden, orange dim, pale yellow lit. The two white marks are the limits, 50 and 130 of 255. The header has the word. Only levels with guards show it.
+- **The bar over a guard** is its suspicion. You see it only for a guard you see or are warned of. A calm guard has a pale bar, and "..." while it could notice you. At about a third it turns orange with "?" and comes to look. When it is full, it is red with "!" and the guard shoots.
+- **White sparks that fly back** from a guard: its chest plate stopped your bolt. It is not hurt. Shoot it from behind.
+- **Peek before you move.** From an edge, a low gap, the slit in the crawlway's roof and a hole in the thin panel in the shaft you can watch a guard for more than three seconds while it notices nothing.
+- R brings back guards, lamps, dust and door, and forgets what you saw. Dying does not: you start again at the upper left, dead guards stay dead and buried lamps stay buried.
+- "You got out" ends nothing. R starts again.
+
+Known and left as it is: a guard that lost you gives up and goes back, and one at the end of its patrol waits there while you are dead.
+
+The tests play three recordings, one for each way, with the seeds 42, 1 and 7. In all nine runs the player gets out with no alarm, no shot and no death, and suspicion stays at most 106 of 1,000. Every guard who could notice the player is shown on the way. CI compares the digests of the recordings on both systems. Watch one with
+
+```sh
+cargo run --release -p viewer --locked -- --replay game/tests/fixtures/hall-dark.rec
+```
+
+The others are `hall-gallery.rec` and `hall-crawlway.rec`. After an intended change of the level, record them again with `cargo test --release -p game --test hall --locked -- --ignored record_the_ways` and explain why.
 
 ### Light and shadow
 
@@ -80,18 +114,20 @@ Hiding depends on the rules' light, and the player judges by the picture. So no 
 VIEWER_CHECK_LIGHT=1 cargo run --release -p viewer --locked
 ```
 
-This plays 13 staged moments, 15 samples of attacks.rec and 480 poses with a torch, each in all three contrasts, prints the numbers and ends. It takes one to three minutes on a graphics card. **Run it in all three qualities before merging a change to light.** The 13 moments must have `0 wrong` and `0 bodies`, or it exits with code 1. The samples and poses are counted separately. With `VIEWER_CHECK_IMAGE` set, as in CI, the viewer stops with an error if one of them fails in Clear and Mid, if a still shows any trace of a character, or if player sight lets a hidden guard, or its torch behind a closed wall, change the picture by more than 1 of 255 levels. It also stops if the torch shows out of sight, or if the picture after a break from player sight has anything from before it but the memory. Software drawing gives the same numbers but needs about a second for each picture.
+This plays 13 staged moments of the arena and 10 of the dark level, the three ways through that level every two seconds, 15 samples of attacks.rec and 480 poses with a torch, each in all three contrasts, prints the numbers and ends. It takes one to four minutes on a graphics card. **Run it in all three qualities before merging a change to light.** The 23 moments must have `0 wrong` and `0 bodies`, or it exits with code 1. The ways, samples and poses are counted separately. With `VIEWER_CHECK_IMAGE` set, as in CI, the viewer stops with an error if one of them fails in Clear and Mid, if a still shows any trace of a character, or if player sight lets a hidden guard, or its torch behind a closed wall, change the picture by more than 1 of 255 levels. It also stops if the torch shows out of sight, or if the picture after a break from player sight has anything from before it but the memory. Software drawing gives the same numbers but needs about a second for each picture.
 
 Results on 2026-12-26, RTX 3070:
 
 | | Low | Mid | High |
 | --- | ---: | ---: | ---: |
-| 13 moments, 39 pictures with something wrong | 0 | 0 | 0 |
+| 23 moments, 69 pictures with something wrong | 0 | 0 | 0 |
+| Ways through the dark level, pictures with something wrong | 10 | 13 | 13 |
 | attacks.rec, 45 pictures with something wrong | 0 | 0 | 0 |
 | 480 torch poses that are wrong in some contrast | 8 | 19 | 20 |
 | of their 1,440 pictures, with a wrong place as large as a body | 3 | 4 | 3 |
 
 - **Known limit.** Within a few cells of a corner the rules' tiles turn the shadow of a torch or gun flash, because a half-filled tile counts as closed. Mostly one or two tiles are wrong, at most 22, in a line one tile wide. Places as large as a body, which is what hiding counts, are wrong only while a gun flashes, for 6 ticks.
+- **The glow of your own gun or blade** lights the wall right beside it a little more in the picture than in the rules. On the ways through the dark level this makes one to three tiles look lit that count as hidden, never a place as large as a body.
 - **The picture is a little brighter.** At the start of the arena in Clear 25% of the tiles are one band off, nearly all of them dim in the picture and hidden in the rules, or lit and dim. The rules know no night sky and no bounces.
 - **Metal** lets 48 of 256 through for each cell in the rules. It was 182, and half the light passed a wall of one cell.
 - **Acid** gives a tenth of the light it used to, and still looks as bright. With more, the pool looked lit and was hidden.
@@ -216,6 +252,31 @@ That build put every figure together and sent all of them to the graphics card i
 | Eight figures | 2.116, 2.768 ms | 0.786, 0.868 ms |
 
 The eight figures are the arena with four more dummies, from temporary code. In both cases 50 frames from a replay were the same pixel for pixel before and after, apart from the header.
+
+### Dark level timings, 2026-12-26
+
+RTX 3070, seed 42, picture of 1920×1080, player sight Round, 420 frames after 120 warm-up frames, two runs each. The scenes and qualities took turns on an invisible desktop, in a build whose only change was the size of the window. **The PC was not quiet:** the processor was 56–62% busy on average, with peaks of 94%, the viewer included. Both scenes play the input of attacks.rec, with shots and a torch. In the dark level that alarms the guards. The step was timed apart from the pictures.
+
+| p95 in ms, first and second run | Target | Arena, Mid | Dark level, Mid |
+| --- | ---: | ---: | ---: |
+| `Game::step` with its world | ≤ 2.5 | 1.155, 1.173 | 0.634, 0.629 |
+| `Sight::look` | ≤ 1.5 | 1.116, 1.113 | 0.783, 0.777 |
+| Drawing on the processor | ≤ 3 | 0.650, 0.589 | 0.745, 0.518 |
+| Graphics card, whole frame | ≤ 8 | 5.722, 5.361 | 5.207, 5.012 |
+| Time between frames | ≤ 18 | 16.959, 16.947 | 17.005, 16.992 |
+| Frames over 25 ms | ≤ 1% | 0, 0 | 0.24%, 0 |
+| Lost ticks | 0 | 0, 0 | 0, 0 |
+
+Mid, the default, met every target in these runs. The graphics card in the other qualities, p95:
+
+| | Arena | Dark level |
+| --- | ---: | ---: |
+| Low | 4.790, 4.739 ms | 4.689, 3.622 ms |
+| High | 7.564, **8.557** ms | 6.226, 6.746 ms |
+
+High is over the target in one arena run. Everything else met its target in Low and High too.
+
+The three recorded ways were also played in Mid, 960 frames each, the gallery three times. The slowest results were 1.107 ms for `Sight::look`, 5.038 ms for the graphics card and 17.992 ms between frames (all p95), with 0.63% of the frames over 25 ms. **One gallery run lost 4 ticks**, which misses that target. Two repeats lost none.
 
 ### Player sight timings, 2026-12-26
 
@@ -400,6 +461,27 @@ Two assumptions in [the contract](epic-4.md) are also settled here:
 
 5. **Attack height.** Swings and shots start at the shoulder, so they sit lower when you crouch. Does that feel right?
 6. **Scatter gun.** It is the gun's second shot instead of a weapon of its own.
+
+### Owner verdict
+
+Open. The owner has not played it yet.
+
+## Trial 4
+
+The dark level, and the last build of Epic 4. Start it with `--scene hall` and play for fifteen minutes or so. R starts again. The arena is still there without that option.
+
+Things to try: each of the three ways, burying the lamp, a hole in the panel to peek through, crouching with the torch in the dark, a shot at a guard's chest and one at its back, a fight, and the three settings of player sight (K).
+
+### Trial questions
+
+1. With the long guard sight you chose, does sneaking still work and feel fair? Were you ever seen without knowing why?
+2. Is "Clear" the right contrast, also over the stream? Did anything look dark but was not?
+3. Was burying the lamp fun? Did you use crouch and torch?
+4. Would you rather sneak or fight? Why?
+5. Do hidden guards make the level better or only harder? Did you peek before you moved?
+6. Were you ever shot without a fair chance? Is 0.3 seconds of warning enough, and did you understand the orange and blue outlines?
+7. Did you always know where you could go? Did a black patch or an old memory mislead you? Did the brightness of the filled gaps behind crates bother you?
+8. Sight all around, favouring the aim, or off: which would you keep?
 
 ### Owner verdict
 

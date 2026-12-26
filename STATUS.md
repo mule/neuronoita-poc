@@ -1,8 +1,8 @@
 # NeuroNoita project status
 
-Last updated 2026-12-25 · [Epic 4](https://github.com/mule/neuronoita-poc/issues/47) · [Epic 4 contract](docs/epic-4.md)
+Last updated 2026-12-26 · [Epic 4](https://github.com/mule/neuronoita-poc/issues/47) · [Epic 4 contract](docs/epic-4.md)
 
-**Next up** — The owner plays [Trial 3](docs/viewer.md#trial-3) with the build of E4.7 (#54), and its answers are recorded there. Until then its questions are open. The guards (#57) are in review beside it, and both change the figure tables in `viewer/src/sprite.rs`, so the second to merge joins them. Sharp light and shadows (#56), the darkness aids (#60) and the dark level (#58) follow. Epic 3 still has the [hardware checks](https://github.com/mule/neuronoita-poc/issues/36) open.
+**Next up** — The owner plays [Trial 4](docs/viewer.md#trial-4), the dark level of E4.11 (#58), and [Trial 3](docs/viewer.md#trial-3), whose questions are still open. The answers are recorded there. #58 and Epic 4 close after that. Nothing blocks the trial. Epic 3 still has the [hardware checks](https://github.com/mule/neuronoita-poc/issues/36) open.
 
 ## Implemented
 
@@ -17,9 +17,12 @@ Last updated 2026-12-25 · [Epic 4](https://github.com/mule/neuronoita-poc/issue
 - E4.1 (#48) adds the Epic 4 contract, types for lamps, lights, crouching, the weapon in hand and guards, games built from a scene description, recording version 2 with the torch button, and a check that refuses raw 3D files. Nothing changes in play yet.
 - E4.2–E4.6 and E4.8 (#49–#53, #55) add the new look with materials and soft light, baked sprites, crouching, one weapon in hand with the new controls, the city, and light the rules can read.
 - E4.7 (#54) draws the player and the dummies from the baked sprites, with a pose for every action, a jetpack, the weapon in hand, hit reactions and falls. It prepares Trial 3.
+- E4.9, E4.10 and E4.12 (#56, #57, #60) add bounced light and sharp shadows that agree with the rules, guards, and player sight with a memory.
+- E4.11 (#58) adds the [dark level](docs/viewer.md#the-dark-level) with two guards, a lamp to bury and a door that opens for lamp light, bars for light and suspicion, and views of what guards and rules see. It prepares Trial 4.
 
 ## Verification and limits
 
+- **E4.11 changes no digest of the arena, the chamber or the older recordings.** The door is hashed only where there is one. On Windows on 2026-12-26 three scripted ways lead out of the dark level with the seeds 42, 1 and 7, with no alarm, shot or death, and every guard who could notice the player is shown. Picture and rules agree in all 23 staged moments in every contrast and quality. Mid met the [speed targets](docs/viewer.md#dark-level-timings-2026-12-26) in both scenes on a busy PC, except that one of three replays of the gallery lost 4 ticks. High missed the graphics card target once in the arena. No person has played the level, by hand or with a controller, over a stream or in a window on Linux.
 - **E4.7 changes no rule and no digest.** On Windows on 2026-12-25 formatting, Clippy 1.95 and all workspace tests passed, and so did the checks of the raw files and the baked sprites. Both looks passed the 120-frame picture check. Tests play both recordings and random input with each gun: every move finds its sprites, standing feet are on the ground row, and the muzzle is within one cell of the bolt. A one-minute run met every [target](docs/viewer.md#runner-build-timings-2026-12-25) on a busy PC. Nobody has played it by hand or with a controller, and a window on Linux and a physical 60 Hz display are untested.
 - **E4.1 changes every digest of a game with characters**, because the new state is hashed from tick 0. The world, bodies and attacks are the same: hashing only the old fields gave the old digest at all 738 ticks of `movement.rec` and all 1,219 of `attacks.rec` on Windows on 2026-12-24. The final digests are now `04acbf7eb0bf1f81` at tick 737 and `f42a71daf7a05e09` at tick 1218. Digests in the older entries below use the old fields. The chamber still gives `e21a9531ecc60cbd`.
 - Recordings saved before E4.1 are version 1 and no longer play.

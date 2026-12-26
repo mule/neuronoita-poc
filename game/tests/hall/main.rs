@@ -8,7 +8,7 @@ use game::{
     scene::{self, CHARGED, DoorState, HALL_LAMP},
     sight::{Know, Mode, Sight},
 };
-use sim::Material::{Alloy, Empty};
+use sim::Material::{Alloy, Empty, Regolith};
 
 struct Run {
     game: Game,
@@ -50,12 +50,12 @@ fn play(mut game: Game, plan: &[Do], limit: usize) -> Run {
         run.inputs.push(input);
         game.step(input);
         let tick = run.inputs.len();
-        for i in 0..2 {
+        for (i, &known) in known.iter().enumerate() {
             let fresh = |b: &&game::Bolt| {
                 usize::from(b.owner) == i + 1 && b.fired_at + 1 == game.world().tick()
             };
             let fired = game.bolts().iter().flatten().filter(fresh).count();
-            assert!(fired == 0 || known[i] >= 18, "guard {i}, tick {tick}");
+            assert!(fired == 0 || known >= 18, "guard {i}, tick {tick}");
             run.shots += fired as u32;
         }
         sight.look(&game);
@@ -143,7 +143,8 @@ fn log(inputs: &[Input]) -> String {
 /// The script still plays what was recorded, and it comes to the same on every
 /// system.
 fn check_recording(run: Run, rec: &str, digests: &str) {
-    assert_eq!(Recording::decode(rec).unwrap(), recording(&run.inputs));
+    let same = Recording::decode(rec).unwrap() == recording(&run.inputs);
+    assert!(same, "the script no longer plays what was recorded");
     for (new, old) in log(&run.inputs).lines().zip(digests.lines()) {
         assert_eq!(new, old);
     }
@@ -236,8 +237,11 @@ fn door_after(game: &mut Game, ticks: u32, input: Input) -> DoorState {
 }
 /// The dust is gone from under the vault's lamp, and so is the tray.
 fn without_tray(mut scene: scene::Description) -> scene::Description {
-    for (x, y) in (97..111).flat_map(|y| (296..308).map(move |x| (x, y))) {
-        scene.world.set(x, y, sim::Cell::default()).unwrap();
+    for (x, y) in (82..111).flat_map(|y| (293..311).map(move |x| (x, y))) {
+        let tray = (300..304).contains(&x) && y >= 109;
+        if tray || scene.world.get(x, y).unwrap().material == Regolith {
+            scene.world.set(x, y, sim::Cell::default()).unwrap();
+        }
     }
     scene
 }

@@ -32,14 +32,14 @@ fn main() {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
         println!(
-            "viewer [--seed N] [--scene arena|chamber|stress] [--record FILE | --replay FILE] [--frames N] [--sight round|aim|off] [--plain]\nA/D run, Space/W jump or hold for jet, S crouch or sink, X stay low, C torch, M contrast, K sight.\nMouse aim, left button attack, right button or E scatter shot, Q or wheel swap sword and gun, F kick. T outfit.\nController: left stick or D-pad run and crouch, right stick aim, A or LT jump and jet, RT or X attack, RB scatter shot, Y swap, B kick, D-pad up torch, press left stick to stay low, Start pause, Back reset.\nP pause, . step, R reset, N next seed, Esc quit. B paint, 0-6 material, wheel radius, left drag.\n--plain draws flat colours instead of materials and light. The chamber and stress scenes always do."
+            "viewer [--scene arena|hall|chamber|stress] [--seed N] [--record FILE | --replay FILE] [--frames N] [--sight round|aim|off] [--plain]\nThe arena starts by itself. --scene hall is the dark level.\nA/D run, Space/W jump or hold for jet, S crouch or sink, X stay low, C torch, M contrast, K sight, V guards' view, L light as the guards see it.\nMouse aim, left button attack, right button or E scatter shot, Q or wheel swap sword and gun, F kick. T outfit.\nController: left stick or D-pad run and crouch, right stick aim, A or LT jump and jet, RT or X attack, RB scatter shot, Y swap, B kick, D-pad up torch, press left stick to stay low, Start pause, Back reset.\nP pause, . step, R reset, N next seed, Esc quit. B paint, 0-6 material, wheel radius, left drag.\n--plain draws flat colours instead of materials and light. The chamber and stress scenes always do."
         );
         return;
     }
     let Some(mut options) = Options::parse(args.iter().map(|arg| arg.to_str().unwrap_or_default()))
     else {
         eprintln!(
-            "Usage: viewer [--seed <u64>] [--scene arena|chamber|stress] [--record FILE | --replay FILE] [--frames <positive integer>] [--sight round|aim|off] [--plain]"
+            "Usage: viewer [--scene arena|hall|chamber|stress] [--seed <u64>] [--record FILE | --replay FILE] [--frames <positive integer>] [--sight round|aim|off] [--plain]"
         );
         std::process::exit(2);
     };
@@ -48,7 +48,10 @@ fn main() {
         std::process::exit(2);
     });
     let config = Conf {
-        window_title: "NeuroNoita".into(),
+        window_title: match options.scene {
+            Scene::Hall => "NeuroNoita: dark level".into(),
+            _ => "NeuroNoita".into(),
+        },
         window_width: 1080,
         window_height: 636,
         window_resizable: true,
@@ -102,6 +105,8 @@ impl EventHandler for Focus {
             'c' => KeyCode::C,
             'm' => KeyCode::M,
             'k' => KeyCode::K,
+            'v' => KeyCode::V,
+            'l' => KeyCode::L,
             _ => return,
         });
     }
@@ -267,6 +272,9 @@ struct Play {
     /// Ticks since the last picture, and the time each look took.
     ticks: u64,
     looks: [Vec<Duration>; 2],
+    /// V: the views of guards in view. L: the light that the rules see.
+    views: bool,
+    light: bool,
     /// The next picture is of another game.
     restarted: bool,
     /// Why the picture is not the usual one, for the header.
@@ -291,6 +299,8 @@ impl Default for Play {
             hints: Default::default(),
             ticks: 0,
             looks: Default::default(),
+            views: false,
+            light: false,
             restarted: false,
             note: "",
         }
@@ -332,6 +342,11 @@ impl Play {
                 self.hints.resume();
             }
         }
+        self.look_again(session);
+    }
+
+    /// Something other than a tick changed what the player sees.
+    fn look_again(&mut self, session: &Session) {
         if !self.hides() {
             return;
         }
@@ -467,10 +482,10 @@ struct Timings {
 
 // Time the same seed and tick twice outside the frame loop. The core
 // exposes no inner timer, so this paired difference includes timing noise.
-fn estimate_overhead(seed: u64, frames: usize, route: &[Input]) {
-    let mut game = game::Game::arena(seed);
-    let mut baseline = game::Game::arena(seed);
-    let mut samples = Vec::new();
+fn estimate_overhead(build: fn(u64) -> Game, seed: u64, frames: usize, route: &[Input]) {
+    let mut game = build(seed);
+    let mut baseline = build(seed);
+    let (mut steps, mut over) = (Vec::new(), Vec::new());
     for i in 0..frames {
         let input = route[i % route.len()];
         let start = Instant::now();
@@ -480,16 +495,19 @@ fn estimate_overhead(seed: u64, frames: usize, route: &[Input]) {
         baseline.world_mut().step();
         let world = start.elapsed();
         if frames <= 120 || i >= 120 {
-            samples.push(full.saturating_sub(world));
+            steps.push(full);
+            over.push(full.saturating_sub(world));
         }
     }
     std::hint::black_box((&game, &baseline));
-    samples.sort_unstable();
-    let p95 = samples[(95 * samples.len()).div_ceil(100) - 1];
-    println!(
-        "Game minus world p95 (estimate): {:.3} ms",
-        p95.as_secs_f64() * 1000.
-    );
+    for (name, mut samples) in [
+        ("Game step with its world", steps),
+        ("Game minus world", over),
+    ] {
+        samples.sort_unstable();
+        let p95 = samples[(95 * samples.len()).div_ceil(100) - 1];
+        println!("{name} p95 (estimate): {:.3} ms", p95.as_secs_f64() * 1000.);
+    }
 }
 
 impl Timings {
@@ -750,6 +768,9 @@ fn draw(session: &Session, layers: &[&Texture2D], view: Viewport, brush: &Brush,
     if play.hides() {
         draw_hints(session.game(), play, view);
     }
+    if !play.painting {
+        draw_sneaking(session.game(), play, view);
+    }
     let (mx, my) = mouse_position();
     if play.painting
         && let Some((x, y)) = view.cell(world, mx, my)
@@ -771,9 +792,15 @@ fn draw(session: &Session, layers: &[&Texture2D], view: Viewport, brush: &Brush,
     } else {
         "Running"
     };
+    // Says how to start each.
+    let level = match (session.game().door(), session.game().characters()) {
+        (Some(_), _) => "Dark level (--scene hall)   ",
+        (_, [_, ..]) => "Arena (--scene arena)   ",
+        _ => "",
+    };
     let mut parts = vec![(
         format!(
-            "{state}   Seed {}   Tick {}   {} FPS",
+            "{level}{state}   Seed {}   Tick {}   {} FPS",
             world.seed(),
             world.tick(),
             get_fps()
@@ -786,6 +813,10 @@ fn draw(session: &Session, layers: &[&Texture2D], view: Viewport, brush: &Brush,
         for name in missing.unwrap_or_default() {
             parts.push((format!("   No picture: {name}"), ORANGE));
         }
+    }
+    if !session.game().guards().is_empty() && !play.painting {
+        let (word, [r, g, b]) = hud::lit(session.game().visibility(0));
+        parts.push((format!("   {word}"), Color::from_rgba(r, g, b, 255)));
     }
     let mut status = String::new();
     if play.controls.staying_low() {
@@ -804,6 +835,9 @@ fn draw(session: &Session, layers: &[&Texture2D], view: Viewport, brush: &Brush,
             Mode::Aimed => "   Sight: aim",
             Mode::Off => "   Sight: off",
         };
+    }
+    for (on, name) in [(play.views, "   Guards' view"), (play.light, "   Light")] {
+        status += if on { name } else { "" };
     }
     if play.painting {
         status += &format!(
@@ -917,6 +951,150 @@ fn draw_hints(game: &Game, play: &Play, view: Viewport) {
     }
 }
 
+/// How lit the player is, how suspicious each guard is whom the player knows of,
+/// and what the door waits for. For levels with guards.
+fn draw_sneaking(game: &Game, play: &Play, view: Viewport) {
+    let scale = view.width / game.world().width() as f32;
+    let at = |x: f32, y: f32| vec2(view.x + x * scale, view.y + y * scale);
+    let colour = |[r, g, b]: [u8; 3], a: f32| {
+        Color::new(r as f32 / 255., g as f32 / 255., b as f32 / 255., a)
+    };
+    let head = |c: &Character, up: f32| {
+        let (x, y) = c.position;
+        let cell = |v: i32| v as f32 / game::CELL as f32;
+        at(cell(x) + game::WIDTH as f32 / 2., (cell(y) - up).max(4.0))
+    };
+    // A bar around `p`, this many cells wide.
+    let bar = |p: Vec2, wide: f32, part: f32, c: Color| {
+        let (w, h) = (wide * scale, 1.2 * scale);
+        let edge = 0.3 * scale;
+        let back = Color::new(0.10, 0.11, 0.16, 0.9 * c.a);
+        draw_rectangle(
+            p.x - w / 2. - edge,
+            p.y - edge,
+            w + 2. * edge,
+            h + 2. * edge,
+            back,
+        );
+        draw_rectangle(p.x - w / 2., p.y, w * part.clamp(0.04, 1.), h, c);
+    };
+    let words = |text: &str, p: Vec2, size: f32, c: Color| {
+        let params = TextParams {
+            font_size: 48,
+            font_scale: size * scale / 48.,
+            color: c,
+            ..Default::default()
+        };
+        let wide = measure_text(text, None, 48, params.font_scale).width;
+        let left = (p.x - wide / 2.)
+            .min(view.x + view.width - wide - 2. * scale)
+            .max(view.x + 2. * scale);
+        let edge = size * scale;
+        let back = Color::new(0.01, 0.01, 0.03, 0.72);
+        if text.len() > 3 {
+            draw_rectangle(
+                left - edge * 0.4,
+                p.y - edge * 0.8,
+                wide + edge * 0.8,
+                edge * 1.1,
+                back,
+            );
+        }
+        draw_text_ex(text, left, p.y, params);
+    };
+    let guards = game.guards();
+    let characters = game.characters();
+    for guard in guards {
+        let i = usize::from(guard.character);
+        let show = if play.hides() {
+            let known = play.sight.marks()[i].know != Know::Hidden;
+            let show = play.hints.shows()[i];
+            if known {
+                show.shown.max(show.felt)
+            } else {
+                0.0
+            }
+        } else {
+            1.0
+        };
+        let (mark, c) = hud::mood(guard);
+        if show == 0.0 || characters[i].health == 0 || mark.is_empty() && guard.suspicion == 0 {
+            continue;
+        }
+        let part = f32::from(guard.suspicion) / f32::from(game::guard::FULL);
+        bar(head(&characters[i], 10.0), 14.0, part, colour(c, show));
+        words(mark, head(&characters[i], 11.5), 9.0, colour(c, show));
+    }
+    if let (Some(player), false) = (
+        characters.first().filter(|p| p.health != 0),
+        guards.is_empty(),
+    ) {
+        let visible = game.visibility(0);
+        let p = head(player, 8.5);
+        bar(
+            p,
+            12.0,
+            f32::from(visible) / 255.,
+            colour(hud::lit(visible).1, 1.0),
+        );
+        for limit in [game::light::HIDDEN, game::light::LIT] {
+            let x = p.x + (f32::from(limit) / 255. - 0.5) * 12.0 * scale;
+            draw_rectangle(x, p.y - 0.5 * scale, 0.4 * scale, 2.2 * scale, WHITE);
+        }
+    }
+    let (Some((door, state)), Some(player)) = (game.door(), characters.first()) else {
+        return;
+    };
+    let middle = at(160.0, 80.0);
+    if hud::out(game) {
+        words(
+            "You got out. R starts again.",
+            middle,
+            12.0,
+            colour([255, 247, 178], 1.0),
+        );
+        return;
+    }
+    let eye = (door.eye.0 as f32 / 2., door.eye.1 as f32 / 2.);
+    let cell = eye.1 as usize * game.world().width() as usize + eye.0 as usize;
+    if play.hides() && play.hints.cells().get(4 * cell + 1).is_none_or(|v| *v == 0) {
+        return;
+    }
+    // Red until a lamp shines on it, then it fills up.
+    let c = match state.charge {
+        0 => [255, 56, 64],
+        game::scene::CHARGED => [102, 255, 128],
+        _ => [255, 247, 178],
+    };
+    let p = at(eye.0, eye.1);
+    draw_circle(p.x, p.y, 0.8 * scale, colour(c, 1.0));
+    let part = f32::from(state.charge) / f32::from(game::scene::CHARGED);
+    draw_arc(
+        p.x,
+        p.y,
+        40,
+        2.4 * scale,
+        -90.,
+        0.7 * scale,
+        360. * part,
+        colour(c, 1.0),
+    );
+    let near = (player.position.0 / game::CELL - door.eye.0 / 2).abs() < 24;
+    if near && state.charge == 0 && player.health != 0 && player.position.1 / game::CELL > 110 {
+        let text = if player.torch {
+            "Only a lamp opens it. A torch does nothing."
+        } else {
+            "The door opens when lamp light falls on its eye."
+        };
+        words(
+            text,
+            at(eye.0, eye.1 - 26.0),
+            6.0,
+            colour([255, 247, 178], 1.0),
+        );
+    }
+}
+
 /// The pictures that are built into the program.
 fn baked() -> Atlas {
     Atlas::new(|png| {
@@ -944,8 +1122,8 @@ struct Scenery {
 }
 
 impl Scenery {
-    fn new(world: &sim::World, timed: bool) -> Self {
-        let gpu = Gpu::new(world, timed).unwrap_or_else(|error| {
+    fn new(game: &Game, timed: bool) -> Self {
+        let gpu = Gpu::new(game, timed).unwrap_or_else(|error| {
             eprintln!("{error}");
             std::process::exit(1);
         });
@@ -1240,7 +1418,7 @@ impl Shown {
     }
 }
 
-/// What is wrong with a picture of the arena and with its still, if anything.
+/// What is wrong with a picture of a level and with its still, if anything.
 fn missing(game: &Game, runner: &Runner, picture: &Shown, still: &Shown) -> Option<String> {
     let world = game.world();
     let mean = |shown: &Shown, cells: &[(u32, u32)]| {
@@ -1258,12 +1436,13 @@ fn missing(game: &Game, runner: &Runner, picture: &Shown, still: &Shown) -> Opti
             .collect()
     };
     for (name, shown) in [("picture", picture), ("still", still)] {
-        let [r, g, b] = mean(shown, &all(Material::Acid));
-        if g < 0.05 || g < 1.5 * r || g < 2.0 * b {
+        let (acid, coolant) = (all(Material::Acid), all(Material::Coolant));
+        let [r, g, b] = mean(shown, &acid);
+        if !acid.is_empty() && g < 0.05 || g < 1.5 * r || g < 2.0 * b {
             return Some(format!("the {name} has no glowing acid: {r} {g} {b}"));
         }
-        let [r, _, b] = mean(shown, &all(Material::Coolant));
-        if b < 0.01 || b < 1.5 * r {
+        let [r, _, b] = mean(shown, &coolant);
+        if !coolant.is_empty() && (b < 0.01 || b < 1.5 * r) {
             return Some(format!("the {name} has no blue coolant: {r} {b}"));
         }
         for material in [Material::Alloy, Material::Regolith] {
@@ -1305,6 +1484,7 @@ async fn run(options: Options, tape: Tape) {
         Scene::Arena => Session::arena(options.seed),
         Scene::Chamber => Session::new(scene::chamber, options.seed),
         Scene::Stress => Session::new(scene::stress, options.seed),
+        Scene::Hall => Session::hall(options.seed),
     };
     let benchmark = options.frames.is_some() && !tape.replaying();
     let interactive = !benchmark && !tape.replaying();
@@ -1313,7 +1493,7 @@ async fn run(options: Options, tape: Tape) {
         benchmark,
         route: attack_route(),
         cycle_stress: benchmark && options.scene == Scene::Stress,
-        painting: interactive && options.scene != Scene::Arena,
+        painting: interactive && matches!(options.scene, Scene::Chamber | Scene::Stress),
         ..Play::default()
     };
     if play.tape.finished() {
@@ -1329,7 +1509,8 @@ async fn run(options: Options, tape: Tape) {
         println!("Plain look: this graphics card cannot draw the new one, {why}.");
         play.note = "   Plain look: old graphics card";
     }
-    let mut scenery = (look == Look::Full).then(|| Scenery::new(world, options.frames.is_some()));
+    let mut scenery =
+        (look == Look::Full).then(|| Scenery::new(session.game(), options.frames.is_some()));
     play.runner = scenery.is_some().then(|| Runner::new(baked()));
     let checking = std::env::var_os("VIEWER_CHECK_IMAGE").is_some();
     // The checks compare pictures of everything.
@@ -1353,11 +1534,17 @@ async fn run(options: Options, tape: Tape) {
             (name, play.route[..60 * i].to_vec(), Game::arena(42))
         });
         let all = &Contrast::ALL;
-        let wrong = scenery.disagreements(runner, agree::moments(), all);
+        let moments = agree::moments().into_iter().chain(agree::hall_moments());
+        let wrong = scenery.disagreements(runner, moments, all);
+        let ways = scenery.disagreements(runner, agree::hall_ways(), all);
         let fight = scenery.disagreements(runner, fight, all);
         let poses = scenery.disagreements(runner, agree::poses(), all);
         println!("Pictures in which light and rules disagree:");
         println!("Moments, which must agree: {}", wrong.len());
+        println!(
+            "Ways through the dark level, a few are known: {}",
+            ways.len()
+        );
         println!("attacks.rec: {}", fight.len());
         println!("Torch poses, a few are known: {}", poses.len());
         if !wrong.is_empty() {
@@ -1422,8 +1609,14 @@ async fn run(options: Options, tape: Tape) {
         if scenery.is_some() && pressed(KeyCode::K) {
             play.next_sight(&session);
         }
+        play.views ^= scenery.is_some() && pressed(KeyCode::V);
+        play.light ^= scenery.is_some() && pressed(KeyCode::L);
         let toggle = interactive && pressed(KeyCode::B);
         let mouse = interactive && play.mouse_attacks(&mut brush, toggle);
+        if toggle {
+            // Paint may have opened or closed the view, also while paused.
+            play.look_again(&session);
+        }
         let swap = if focus.turned(units, mouse && focused) {
             Input::SWAP
         } else {
@@ -1484,6 +1677,9 @@ async fn run(options: Options, tape: Tape) {
                 let sight = hides.then_some(&play.sight);
                 let marks = &mut image.bytes;
                 viewer::sprite::draw_marks(game, &play.effects, runner, sight, marks);
+                if (play.views || play.light) && !play.painting {
+                    hud::overlay(game, sight, play.views, play.light, marks);
+                }
                 let ticks = std::mem::take(&mut play.ticks);
                 let sight = hides.then_some((&play.hints, ticks));
                 if std::mem::take(&mut play.restarted) {
@@ -1512,18 +1708,31 @@ async fn run(options: Options, tape: Tape) {
             // Read the actual framebuffer. Bars and status alone cannot pass.
             let screen = get_screen_data();
             let (pixels, _) = screen.bytes.as_chunks::<4>();
+            // The rows start at the bottom. The header has bright letters of its own.
+            let header = (HEADER * screen_dpi_scale()) as usize * usize::from(screen.width);
+            let pixels = &pixels[..pixels.len() - header];
             if let Some(scenery) = &mut scenery {
+                // The arena has glowing acid.
+                let hall = options.scene == Scene::Hall;
+                let bright = |p: &[u8; 4]| p[1] > 150 && (hall || p[2] < 100);
                 assert!(
-                    pixels.iter().any(|p| p[1] > 150 && p[2] < 100)
-                        && pixels.iter().any(|p| p[1] < 50),
+                    pixels.iter().any(bright) && pixels.iter().any(|p| p[1] < 50),
                     "blank window"
                 );
                 if let Some(runner) = &mut play.runner {
                     scenery.check(session.game(), runner);
                     // The rest is slow without a card. See `VIEWER_CHECK_LIGHT`.
                     let usual = [Contrast::default()];
-                    let wrong = scenery.disagreements(runner, agree::moments(), &usual);
+                    let moments = if hall {
+                        agree::hall_moments()
+                    } else {
+                        agree::moments()
+                    };
+                    let wrong = scenery.disagreements(runner, moments, &usual);
                     assert!(wrong.is_empty(), "looks lit and is hidden: {wrong:#?}");
+                }
+                // These bring their own rooms, so once is enough.
+                if let (Some(runner), false) = (&mut play.runner, hall) {
                     let traces = scenery.traces(runner);
                     println!("Traces of characters in the still: {traces:?}");
                     assert!(traces.iter().all(|t| *t < 0.001), "{traces:?}");
@@ -1539,8 +1748,11 @@ async fn run(options: Options, tape: Tape) {
                 }
             } else {
                 assert!(
-                    pixels.iter().any(|p| p[2] > 200 && p[0] < 40)
-                        && pixels.iter().any(|p| p[2] < 50),
+                    // Coolant, and in the dark level, which has none, dust.
+                    pixels.iter().any(|p| match options.scene {
+                        Scene::Hall => p[0] > 100 && p[2] < p[0],
+                        _ => p[2] > 200 && p[0] < 40,
+                    }) && pixels.iter().any(|p| p[2] < 50),
                     "blank scene"
                 );
             }
@@ -1570,8 +1782,13 @@ async fn run(options: Options, tape: Tape) {
             }
             if frame == limit {
                 timings.report(frame);
-                if benchmark && options.scene == Scene::Arena {
-                    estimate_overhead(options.seed, frame, &play.route);
+                let build: Option<fn(u64) -> Game> = match options.scene {
+                    Scene::Arena => Some(Game::arena),
+                    Scene::Hall => Some(Game::hall),
+                    _ => None,
+                };
+                if let Some(build) = build.filter(|_| benchmark) {
+                    estimate_overhead(build, options.seed, frame, &play.route);
                 }
                 break;
             }
