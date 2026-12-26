@@ -56,6 +56,28 @@ impl Game {
 
 **Exception at the edge of a torch beam (E4.9).** A tile that the side of a torch beam crosses, or that lies right beside such a tile, may be lit in one and hidden in the other if an open tile directly beside it has the picture's band in the rules, and if no more than three such tiles touch. Everywhere else, and always without a torch, the check stays strict.
 
+### A door that lamps open
+
+The dark level (E4.11) ends at a door with an eye. The numbers are those of the darkness test.
+
+```rust
+pub struct Door {              // part of the scene, at most one
+    pub area: [i16; 4],        // half cells, like a lamp's
+    pub eye: (i32, i32),       // half cells
+    pub needs: u32,            // light on the scale of light_at
+}
+pub struct DoorState { pub charge: u8, pub open: u8 }  // both in the digest
+impl Game {
+    pub fn door(&self) -> Option<(Door, DoorState)>;
+}
+```
+
+- The door opens after 60 ticks (1 s) in which its eye gets enough light. In the dark level that is 1,900. With less light it loses the ticks again, one by one.
+- **Only lamps and room light count.** Torches, gun flashes, jets and blades do nothing. The viewer says so on the screen when the player lights the eye with a torch.
+- It opens from below, one row of cells per tick, and never closes again. Until then it is ordinary metal, so it blocks light and sight and can be cut.
+- It is the last step of a tick. A game without a door keeps its digest.
+- Reaching the way out is not a rule. The viewer says "You got out" and the game goes on.
+
 ### Input and recording
 
 `held` stays 16 bits.
@@ -131,7 +153,7 @@ The player sees what the character could see. The owner played four versions and
 
 ```rust
 // game/src/sight.rs. The viewer owns one Sight. Game does not contain it.
-pub enum Mode { Off, Round, Aimed }     // Round is the default
+pub enum Mode { Off, Round, Aimed }     // Aimed is the default
 pub enum Know { Hidden, Seen, Felt }    // Felt: not seen, but it could notice you
 pub struct Mark {                       // one for each character
     pub know: Know,
@@ -156,7 +178,7 @@ All numbers are **start** values from the test.
 
 | Value | Setting |
 | --- | --- |
-| Shape | All around. Favouring the aim is an option: full to about 63° on each side, gone at 84°, and always full within 28 cells |
+| Shape | Favouring the aim, **chosen by the owner** in Trial 4: full to about 63° on each side, gone at 84°, and always full within 28 cells. All around is an option |
 | Past corners | You also look from 6 cells to the side you aim at and from 4 cells higher, unless a wall is in the way |
 | Metal | Blocks. A hole opens the view at once |
 | Dust | Each grain lets about 55% through, so one grain dims and a heap blocks. Averaged over about 16 ticks |
@@ -369,7 +391,7 @@ These details are not in the Contract. E4.1 settled them so that later tasks can
 | `game/src/state.rs` | `Hand`, `Input::TORCH`, `LOW`, `Movement::low`, and `hand`, `swap_ticks` and `torch` on `Character` | – |
 | `game/src/light.rs` | `Lamp`, `Light`, `RoomLight`, the light state with its digest, and the `Game` functions that read it | E4.8 |
 | `game/src/guard.rs` | `Guard`, `Mood`, the guard step and digest | E4.10 |
-| `game/src/scene.rs` | `Description`, what a game starts from | E4.8 lamps, E4.9 room light, E4.11 dark level |
+| `game/src/scene.rs` | `Description`, what a game starts from, the dark level (`hall`) and its `Door` | E4.8 lamps, E4.9 room light, E4.11 dark level |
 | `game/src/sight.rs` | Not there yet. Will hold `Sight`, what the player can see | E4.12 |
 | `viewer/src/atlas.rs` | Nothing yet | E4.3 |
 | `viewer/src/runner.rs` | Nothing yet | E4.7 |
@@ -386,6 +408,7 @@ pub struct Description {
     pub guards: Vec<Guard>,         // each names the character it controls
     pub lamps: Vec<Lamp>,
     pub rooms: Vec<RoomLight>,      // the small fixed light for rooms lit by bounce
+    pub door: Option<Door>,         // opened by lamps
 }
 pub struct RoomLight { pub area: [i16; 4], pub light: u32 }
 impl Game {
@@ -394,7 +417,7 @@ impl Game {
 }
 ```
 
-- `Game::arena` and `Game::without_player` use `from_scene` too. The arena's lamps are listed in `game/src/arena.rs`.
+- `Game::arena`, `Game::hall` and `Game::without_player` use `from_scene` too. The arena's lamps are listed in `game/src/arena.rs`.
 - `from_scene` panics if there are more than 8 characters, or if a guard's character is missing, shared or the player.
 
 ### One tick
@@ -406,6 +429,7 @@ impl Game {
 5. Run `World::step` once.
 6. Apply contact damage, deaths and respawns. A dead guard stays dead until the scene starts again.
 7. Work out the light. Whoever fired gets a gun flash. The guards read the light in the next tick.
+8. Charge or open the door.
 
 Without characters, only step 5 runs.
 
@@ -427,7 +451,7 @@ Without characters, only step 5 runs.
 
 ### Digest
 
-`Game::digest` adds `hand`, `swap_ticks`, `early`, `early_ticks` and `torch` after the loadout, and `low` after the landing speed. After the flying cells come the lamps with their broken flags, room light, moving lights, the lamp's turn, the gun flashes, the light grid and the guards. Each of these lists starts with its length, except the grid, which is folded into a few numbers. `light.rs` and `guard.rs` list their own fields, so a new field there needs no change in `digest.rs`.
+`Game::digest` adds `hand`, `swap_ticks`, `early`, `early_ticks` and `torch` after the loadout, and `low` after the landing speed. After the flying cells come the lamps with their broken flags, room light, moving lights, the lamp's turn, the gun flashes, the light grid, the guards and, only if there is one, the door. Each of these lists starts with its length, except the grid, which is folded into a few numbers. `light.rs`, `guard.rs` and `scene.rs` list their own fields, so a new field there needs no change in `digest.rs`.
 
 ### Raw 3D files
 

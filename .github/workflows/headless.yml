@@ -81,6 +81,9 @@ jobs:
           grep '^Graphics card median' viewer.log
           plain=--plain draw Arena
           if grep '^Graphics card median' viewer.log; then exit 1; fi
+          # The dark level draws its own walls and compares its light with the rules.
+          plain= draw Hall
+          grep '^Graphics card median' viewer.log
           plain= draw Chamber
           # A card that refuses the new look's shaders says so and draws the plain
           # one. Mesa's cache crashes with a forced version.

@@ -160,6 +160,12 @@ impl State {
         changed
     }
 
+    /// The light of lamps and rooms alone, without torches and flashes, at a
+    /// point in half cells.
+    pub fn fixed_at(&self, x: i32, y: i32) -> u32 {
+        self.grid.read(&self.grid.fixed, x, y)
+    }
+
     fn has_light(&self) -> bool {
         !(self.lamps.is_empty() && self.rooms.is_empty() && self.lights.is_empty())
     }
@@ -547,6 +553,9 @@ impl Grid {
 
     /// Light at a point in half cells, 0 outside.
     fn at(&self, x: i32, y: i32) -> u32 {
+        self.read(&self.total, x, y)
+    }
+    fn read(&self, light: &[u32], x: i32, y: i32) -> u32 {
         let Caster { width, height, .. } = self.cast;
         let (Ok(x), Ok(y)) = (
             usize::try_from(x.div_euclid(TILE)),
@@ -555,7 +564,7 @@ impl Grid {
             return 0;
         };
         if x < width && y < height {
-            self.total[y * width + x]
+            light[y * width + x]
         } else {
             0
         }

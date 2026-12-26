@@ -6,9 +6,9 @@ See [STATUS.md](STATUS.md) for current progress and the next task. To try the br
 
 ## Start here
 
-- [Epic 4 contract](docs/epic-4.md) defines the neon city, light the rules can read, crouching and guards. Work on it has begun.
+- [Epic 4 contract](docs/epic-4.md) defines the neon city, light the rules can read, crouching, guards and the dark level.
 - [Epic 3 contract](docs/epic-3.md) defines the player and arena. Run `cargo test -p game --locked` for the headless checks.
-- [Desktop viewer](docs/viewer.md) opens the playable arena with `cargo run --release -p viewer --locked`. Run with A/D, jump or fly with Space, aim with the mouse, shoot with the left button, slash with the right button or E and kick with F. Q and T switch gun and outfit, P pauses. An Xbox [controller](docs/viewer.md#controller) works too. Press B to paint or append `-- --scene chamber` for the original sandbox.
+- [Desktop viewer](docs/viewer.md) opens the playable arena with `cargo run --release -p viewer --locked`. Append `-- --scene hall` for the [dark level](docs/viewer.md#the-dark-level), where you sneak past two guards. Run with A/D, jump or fly with Space, crouch with S, aim with the mouse, attack with the left button and kick with F. Q swaps sword and gun, C is the torch, P pauses. An Xbox [controller](docs/viewer.md#controller) works too. Press B to paint or append `-- --scene chamber` for the original sandbox.
 - [Epic 1 on GitHub](https://github.com/mule/neuronoita-poc/issues/1) tracks the headless prototype.
 - [Simulation contract and work breakdown](docs/epic-1.md) defines the first reproducible chamber.
 - [Agent guide](AGENTS.md) covers ownership, checks and handoffs.

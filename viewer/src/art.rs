@@ -1,6 +1,6 @@
 //! City art, neon signs and the shape of the ruin, on a grid of art pixels,
 //! two for each cell.
-use game::{Lamp, light};
+use game::{Game, Lamp, light};
 
 /// Art pixels in a row and in a column.
 const WIDTH: usize = 640;
@@ -22,28 +22,110 @@ pub fn hash(x: i32, y: i32, seed: u32) -> f32 {
     ((h ^ (h >> 15)) & 0xffff) as f32 / 65535.0
 }
 
-/// Left of this the back wall reaches the top of the picture, so no rain falls
-/// there.
-pub const INDOORS: i32 = 151;
-
-/// How far down the back wall is broken off at a column, before it gets its
-/// ragged edge.
-pub fn wall_top(x: i32) -> f32 {
-    match x {
-        ..INDOORS => -99.0,
-        INDOORS..=330 => 120.0,
-        331..=470 => 206.0,
-        _ => 150.0,
-    }
+/// What stands behind a level. None of it is in the rules.
+pub struct Setting {
+    /// Left of this the back wall reaches the top of the picture, so no rain
+    /// falls there.
+    pub indoors: i32,
+    /// How far down the back wall is broken off, before it gets its ragged edge,
+    /// each up to a column.
+    pub wall: &'static [(i32, f32)],
+    /// Holes in the back wall that show the city.
+    pub windows: &'static [Area],
+    /// Left edges of the concrete ribs.
+    pub ribs: &'static [i32],
+    /// Pipes of steel, rust and teal, by number.
+    pub pipes: &'static [(Area, usize)],
+    pub panels: &'static [Area],
+    /// The left edge and the foot of each lattice post. It reaches up to metal.
+    pub posts: &'static [(i32, i32)],
+    pub cables: &'static [Cable],
+    /// The end of a torn cable that throws sparks now and then.
+    pub torn: Option<(i32, i32)>,
+    /// Where a pipe on the wall leaks steam.
+    pub leak: Option<(i32, i32)>,
 }
+/// Both ends, how far it sags and its thickness.
+pub type Cable = ((i32, i32), (i32, i32), f32, i32);
 
-/// Holes in the back wall that show the city.
-pub const WINDOWS: [Area; 2] = [[84, 26, 140, 150], [184, 184, 232, 226]];
+static ARENA: Setting = Setting {
+    indoors: 151,
+    wall: &[(151, -99.0), (331, 120.0), (471, 206.0), (640, 150.0)],
+    windows: &[[84, 26, 140, 150], [184, 184, 232, 226]],
+    ribs: &[2, 118, 236, 366, 470, 612],
+    pipes: &[
+        ([0, 272, 180, 280], 0),
+        ([0, 284, 172, 290], 1),
+        ([352, 262, 566, 270], 2),
+    ],
+    panels: &[[350, 276, 436, 306]],
+    posts: &[
+        (92, 308),
+        (160, 308),
+        (276, 308),
+        (356, 308),
+        (410, 308),
+        (450, 308),
+        (486, 308),
+        (546, 308),
+        (600, 308),
+    ],
+    cables: &[
+        ((62, 108), (190, 72), 24.0, 2),
+        ((276, 72), (372, 94), 34.0, 2),
+        ((280, 70), (368, 152), 22.0, 1),
+        ((436, 94), (570, 96), 38.0, 2),
+        ((430, 94), (486, 150), 22.0, 1),
+        ((10, 110), (84, 168), 18.0, 1),
+        // Torn off. Its end throws sparks.
+        ((402, 94), (426, 113), 7.0, 1),
+    ],
+    torn: Some((426, 113)),
+    leak: Some((104, 271)),
+};
 
-/// The end of a torn cable that throws sparks now and then.
-pub const TORN: (i32, i32) = (426, 113);
-/// Where a pipe on the wall leaks steam.
-pub const LEAK: (i32, i32) = (104, 271);
+/// All indoors. Windows only where the level is lit or high up, so that they
+/// give nobody away and no dark place looks bright.
+static HALL: Setting = Setting {
+    indoors: WIDTH as i32,
+    wall: &[(WIDTH as i32, -99.0)],
+    windows: &[
+        [22, 112, 64, 172],
+        [318, 112, 350, 172],
+        [500, 78, 550, 162],
+    ],
+    ribs: &[92, 212, 300, 384, 562],
+    pipes: &[
+        ([8, 220, 360, 228], 0),
+        ([8, 232, 360, 238], 1),
+        ([372, 196, 560, 204], 2),
+        ([336, 340, 556, 346], 1),
+    ],
+    panels: &[[24, 262, 84, 306], [392, 226, 462, 272]],
+    posts: &[
+        (100, 328),
+        (170, 328),
+        (232, 328),
+        (328, 328),
+        (484, 328),
+        (536, 328),
+    ],
+    cables: &[
+        ((120, 92), (214, 92), 20.0, 2),
+        ((206, 92), (312, 92), 14.0, 1),
+        ((372, 62), (418, 96), 16.0, 1),
+        ((472, 66), (560, 60), 30.0, 2),
+        ((120, 212), (240, 212), 22.0, 1),
+        ((250, 212), (300, 224), 8.0, 1),
+    ],
+    torn: Some((300, 224)),
+    leak: Some((196, 219)),
+};
+
+/// The setting of a game. Only the dark level has a door.
+pub fn setting(game: &Game) -> &'static Setting {
+    if game.door().is_some() { &HALL } else { &ARENA }
+}
 
 /// Five columns for each row of a letter, from the top.
 fn glyph(letter: char) -> [u8; 7] {

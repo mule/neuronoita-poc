@@ -233,6 +233,7 @@ fn build_game(scene: Scene, seed: u64) -> Game {
         Scene::Arena => Game::arena(seed),
         Scene::Chamber => Game::without_player(sim::scene::chamber(seed)),
         Scene::Stress => Game::without_player(sim::scene::stress(seed)),
+        Scene::Hall => Game::hall(seed),
     }
 }
 

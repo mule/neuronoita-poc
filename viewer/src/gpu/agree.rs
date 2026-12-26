@@ -298,6 +298,94 @@ pub fn moments() -> Vec<Moment> {
     .into()
 }
 
+/// Moments of the dark level: its lamps on, broken and buried, a torch in its
+/// dark, the shaft of light that opens the door, and the three ways through.
+pub fn hall_moments() -> Vec<Moment> {
+    let idle = |n| vec![Input::default(); n];
+    // Left edge and feet in half cells, as in `scene::hall`.
+    let from = |x: i32, feet: i32, torch: bool| {
+        let mut scene = scene::hall(42);
+        let place = (x / 2 * CELL, (feet / 2 - game::HEIGHT) * CELL);
+        let body = Character::new(place, Loadout::default());
+        scene.characters[0] = Character { torch, ..body };
+        scene
+    };
+    let game = Game::from_scene;
+    let unlit = |mut scene: scene::Description| {
+        scene.lamps.retain(|l| l.id != scene::HALL_LAMP);
+        game(scene)
+    };
+    let mut broken = Game::hall(42);
+    for lamp in scene::hall(42).lamps {
+        // Two of them share an id. Caged ones stay.
+        if !lamp.caged && !broken.lamp_broken(lamp.id) {
+            assert!(broken.break_lamp(lamp.id));
+        }
+    }
+    let aim = |aim| vec![Input { held: 0, aim }; 40];
+    let mut moments: Vec<Moment> = [
+        ("hall, start", idle(40), Game::hall(42)),
+        ("hall, open lamps broken", idle(40), broken),
+        ("hall, lamp out", idle(40), unlit(scene::hall(42))),
+        (
+            "hall, torch below the catwalk",
+            aim((30, 0)),
+            unlit(from(440, 328, true)),
+        ),
+        (
+            "hall, torch at the eye",
+            aim((7, -21)),
+            game(from(584, 328, true)),
+        ),
+        (
+            "hall, torch in the crawlway",
+            aim((30, -4)),
+            game(from(420, 352, true)),
+        ),
+    ]
+    .map(|(name, inputs, game)| (name.to_string(), inputs, game))
+    .into();
+    // Dust falls, lies on the lamp, the vault is still shut, and it is open.
+    let way = inputs(DARK_WAY);
+    moments.extend(recorded("the dark way", &way, &[480, 600, 840, way.len()]));
+    moments.extend(hall_ways());
+    moments
+}
+const DARK_WAY: &str = include_str!("../../../game/tests/fixtures/hall-dark.rec");
+
+/// The three ways through the dark level every two seconds. The glow of the
+/// player's own weapon must not make its surroundings look lit.
+fn hall_ways() -> Vec<Moment> {
+    let gallery = include_str!("../../../game/tests/fixtures/hall-gallery.rec");
+    let crawlway = include_str!("../../../game/tests/fixtures/hall-crawlway.rec");
+    let ways = [
+        ("the dark way", DARK_WAY),
+        ("the gallery", gallery),
+        ("the crawlway", crawlway),
+    ];
+    let every = |(name, text)| {
+        let inputs = inputs(text);
+        let ends: Vec<_> = (120..inputs.len()).step_by(120).collect();
+        recorded(name, &inputs, &ends)
+    };
+    ways.into_iter().flat_map(every).collect()
+}
+
+/// What a recording of the dark level plays, tick by tick.
+fn inputs(text: &str) -> Vec<Input> {
+    let recording = game::record::Recording::decode(text).expect("a valid fixture");
+    let run = |&(n, input): &(u64, Input)| std::iter::repeat_n(input, n as usize);
+    recording.runs.iter().flat_map(run).collect()
+}
+
+fn recorded(name: &str, inputs: &[Input], ends: &[usize]) -> Vec<Moment> {
+    let moment = |&end: &usize| {
+        let name = format!("{name} at tick {end}");
+        (name, inputs[..end].to_vec(), Game::hall(42))
+    };
+    ends.iter().map(moment).collect()
+}
+
 /// A torch at many places of the arena in many directions, half of them with
 /// the signs out and some with shots. Too many for each run. Close to a corner
 /// the rules' tiles turn a shadow, so a few of these are known to be wrong. See
@@ -581,6 +669,17 @@ mod tests {
             inputs.iter().for_each(|&input| game.step(input));
             assert!(game.characters()[0].health > 0, "{name}");
         }
+        // Ten are staged, then come the ways. The lamp of the hall burns in the
+        // first and is buried in the tenth.
+        let hall = hall_moments();
+        assert_eq!(hall.len(), 10 + 26);
+        let ends = [&hall[0], &hall[9]];
+        let light = ends.map(|(_, inputs, _)| {
+            let mut game = Game::hall(42);
+            inputs.iter().for_each(|&input| game.step(input));
+            game.light_at(490, 306)
+        });
+        assert!(light[0] > 3000 && light[1] < 1500, "{light:?}");
         let [quiet, busy] = quiet_and_busy();
         assert!(quiet.2.world().cells() == busy.2.world().cells());
     }

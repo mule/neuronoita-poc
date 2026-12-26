@@ -1,4 +1,5 @@
 use super::*;
+use sim::{Cell, Material};
 
 #[test]
 fn legacy_chamber_ignores_controls() {
@@ -160,11 +161,17 @@ fn digest_covers_every_epic_4_field() {
         colour: [8, 9, 10],
         cone: None,
     };
+    let door = scene::Door {
+        area: [90, 91, 92, 93],
+        eye: (94, 95),
+        needs: 96,
+    };
     let build = || {
         let mut scene = scene::arena(42);
         scene.lamps = vec![lamp];
         scene.rooms = vec![room];
         scene.guards = vec![Guard::new(1, (170, 180), (160, 190))];
+        scene.door = Some(door);
         let mut game = Game::from_scene(scene);
         game.light.lights = vec![light];
         game
@@ -240,6 +247,16 @@ fn digest_covers_every_epic_4_field() {
         "startled": |g| g.guards.list[0].startled = 1;
         "hush": |g| g.guards.list[0].hush = 1;
         "stride": |g| g.guards.list[0].stride = 1;
+        "no door": |g| g.door = None;
+        "door left": |g| g.door.as_mut().unwrap().0.area[0] = 1;
+        "door top": |g| g.door.as_mut().unwrap().0.area[1] = 1;
+        "door right": |g| g.door.as_mut().unwrap().0.area[2] = 1;
+        "door bottom": |g| g.door.as_mut().unwrap().0.area[3] = 1;
+        "eye x": |g| g.door.as_mut().unwrap().0.eye.0 = 1;
+        "eye y": |g| g.door.as_mut().unwrap().0.eye.1 = 1;
+        "door needs": |g| g.door.as_mut().unwrap().0.needs = 1;
+        "door charge": |g| g.door.as_mut().unwrap().1.charge = 1;
+        "door open": |g| g.door.as_mut().unwrap().1.open = 1;
         "step": |g| g.guards.noises.push(noise(NoiseKind::Walk));
         "running step": |g| g.guards.noises.push(noise(NoiseKind::Run));
         "voice": |g| g.guards.noises.push(noise(NoiseKind::Voice(Mood::Curious)));
@@ -816,4 +833,66 @@ fn standing_shots_clear_low_cover_and_crouched_ones_do_not() {
             assert_eq!(hit, passes, "low {low} cover {cover} side {side}");
         }
     }
+}
+
+/// A door of these half cells that is lit from the start, after enough ticks to
+/// open it all.
+fn opened(area: [i16; 4], world: &mut World) -> scene::DoorState {
+    let door = scene::Door {
+        area,
+        eye: (0, 0),
+        needs: 1,
+    };
+    let mut state = scene::DoorState::default();
+    for _ in 0..usize::from(scene::CHARGED) + 300 {
+        door.step(&mut state, world, 1);
+    }
+    state
+}
+
+#[test]
+fn a_door_may_have_any_size_and_place() {
+    let full = || {
+        let mut world = World::new(20, 300, 1).unwrap();
+        for (x, y) in (0..300).flat_map(|y| (0..20).map(move |x| (x, y))) {
+            world.set(x, y, Cell::new(Material::Alloy)).unwrap();
+        }
+        world
+    };
+    let (low, high) = (i16::MIN, i16::MAX);
+    // The rows that open, and how many cells of the world do.
+    for (area, open, gone) in [
+        ([4, 4, 10, 12], 4, 3 * 4),
+        ([0, 0, 40, 20], 10, 20 * 10),
+        ([-6, -6, 4, 6], 6, 2 * 3),
+        ([-7, -7, 3, 5], 6, 2),
+        ([36, 590, 50, 620], 15, 2 * 5),
+        ([0, 0, 10, 600], 255, 5 * 255),
+        ([low, low, high, high], 255, 0),
+        ([0, low, 10, 20], 255, 5 * 10),
+        ([10, 20, 4, 10], 0, 0),
+    ] {
+        let mut world = full();
+        let state = opened(area, &mut world);
+        let empty = |c: &&Cell| c.material == Material::Empty;
+        let holes = world.cells().iter().filter(empty).count();
+        assert_eq!((state.open, holes), (open, gone), "{area:?}");
+    }
+}
+
+#[test]
+fn a_door_keeps_what_came_in_through_a_cut() {
+    use sim::Material::{Alloy, Coolant, Regolith};
+    let mut world = World::new(20, 20, 1).unwrap();
+    for (x, y) in (4..12).flat_map(|y| (4..7).map(move |x| (x, y))) {
+        let material = match y {
+            6 => Regolith,
+            8 => Coolant,
+            _ => Alloy,
+        };
+        world.set(x, y, Cell::new(material)).unwrap();
+    }
+    assert_eq!(opened([8, 8, 14, 24], &mut world).open, 8);
+    let count = |m| world.cells().iter().filter(|c| c.material == m).count();
+    assert_eq!([Alloy, Regolith, Coolant].map(count), [0, 3, 3]);
 }
