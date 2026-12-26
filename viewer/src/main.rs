@@ -350,7 +350,9 @@ impl Play {
         if !self.hides() {
             return;
         }
-        // The same tick again, so what was heard and seen does not get older.
+        // The same tick again, so what was heard and seen does not get older, and
+        // nobody stays in view a little longer.
+        self.sight.set(self.sight.mode());
         self.sight.look(session.game());
         self.hints.again(&self.sight, session.game());
         if session.paused() {
@@ -1534,19 +1536,24 @@ async fn run(options: Options, tape: Tape) {
             (name, play.route[..60 * i].to_vec(), Game::arena(42))
         });
         let all = &Contrast::ALL;
-        let moments = agree::moments().into_iter().chain(agree::hall_moments());
+        // The pictures of walls and metal belong to the scene it started with.
+        let hall = options.scene == Scene::Hall;
+        let moments = if hall {
+            agree::hall_moments()
+        } else {
+            agree::moments()
+        };
         let wrong = scenery.disagreements(runner, moments, all);
-        let ways = scenery.disagreements(runner, agree::hall_ways(), all);
-        let fight = scenery.disagreements(runner, fight, all);
-        let poses = scenery.disagreements(runner, agree::poses(), all);
+        let more = (!hall).then(|| {
+            let fight = scenery.disagreements(runner, fight, all);
+            (fight, scenery.disagreements(runner, agree::poses(), all))
+        });
         println!("Pictures in which light and rules disagree:");
         println!("Moments, which must agree: {}", wrong.len());
-        println!(
-            "Ways through the dark level, a few are known: {}",
-            ways.len()
-        );
-        println!("attacks.rec: {}", fight.len());
-        println!("Torch poses, a few are known: {}", poses.len());
+        if let Some((fight, poses)) = more {
+            println!("attacks.rec: {}", fight.len());
+            println!("Torch poses, a few are known: {}", poses.len());
+        }
         if !wrong.is_empty() {
             eprintln!("looks lit and is hidden, or the other way round: {wrong:#?}");
             std::process::exit(1);
@@ -2095,6 +2102,46 @@ mod tests {
         assert!(!play.hides());
         play.mouse_attacks(&mut Brush::default(), true);
         assert!(play.hides());
+    }
+
+    /// A wall painted while paused hides who is behind it at once, and marks do
+    /// not get older however often painting is switched.
+    #[test]
+    fn a_painted_wall_hides_at_once_while_paused() {
+        let two = |_| {
+            let body = |x| Character::new((x * game::CELL, 60 * game::CELL), Default::default());
+            let mut scene = game::scene::Description::new(World::new(320, 180, 42).unwrap());
+            scene.characters = vec![body(100), body(160)];
+            Game::from_scene(scene)
+        };
+        let mut session = Session::of(two, 42);
+        let mut play = Play {
+            runner: Some(Runner::new(baked())),
+            sight: Sight::new(Mode::Round),
+            ..Play::default()
+        };
+        play.look(session.game());
+        session.control(Control::TogglePause);
+        let seen = |play: &Play| play.sight.marks()[1].know == Know::Seen;
+        assert!(seen(&play));
+        let mut brush = Brush::default();
+        let mut toggle = |play: &mut Play, session: &Session| {
+            play.mouse_attacks(&mut brush, true);
+            play.look_again(session);
+        };
+        toggle(&mut play, &session);
+        for (x, y) in (0..180).flat_map(|y| (150..153).map(move |x| (x, y))) {
+            let alloy = sim::Cell::new(sim::Material::Alloy);
+            session.world_mut().set(x, y, alloy).unwrap();
+        }
+        for _ in 0..30 {
+            toggle(&mut play, &session);
+            assert!(play.hides() && !seen(&play));
+            assert_eq!(play.hints.shows()[1].shown, 0.0);
+            let mark = play.sight.marks()[1];
+            assert!(mark.last.is_some() && mark.age == 0, "{}", mark.age);
+            toggle(&mut play, &session);
+        }
     }
 
     fn frame(session: &Session, held: u16, pressed: u16) -> Frame {

@@ -7,7 +7,7 @@ cargo run --release -p viewer --locked -- --seed 42
 cargo run --release -p viewer --locked -- --scene hall
 ```
 
-The first line opens the **arena**, the default. The second opens the [**dark level**](#the-dark-level). The header and the window title name the scene and how to start it.
+The first line opens the **arena**, the default. The second opens the [**dark level**](#the-dark-level). The header and the window title name the dark level, and the header also says how to start each of the two.
 
 On Ubuntu, install the runtime libraries with `sudo apt-get install libgl1 libgl1-mesa-dri libxi6 libxkbcommon0 libudev1`. Building also needs `libudev-dev` and `pkg-config` for controllers. The window tries X11 first and falls back to Wayland. Resize it to fit the scene. The bars preserve square cells and the header shows run state, seed, tick and FPS. In the arena it also shows health, jet energy in ticks, the weapon in hand and the outfit, and “Low” and “Torch” while those are on. Health turns red with “LOW” from 30 points down, and jet turns red with “EMPTY” below four ticks. You are the runner in the white jacket on the left. The other three figures have red lights and are practice dummies: two in yellow and, on the far right, one in blue-grey plate. They never aim, so their weapons hang. With `--plain` you are pink and they are yellow and white.
 
@@ -114,22 +114,24 @@ Hiding depends on the rules' light, and the player judges by the picture. So no 
 
 ```sh
 VIEWER_CHECK_LIGHT=1 cargo run --release -p viewer --locked
+VIEWER_CHECK_LIGHT=1 cargo run --release -p viewer --locked -- --scene hall
 ```
 
-This plays 13 staged moments of the arena and 10 of the dark level, the three ways through that level every two seconds, 15 samples of attacks.rec and 480 poses with a torch, each in all three contrasts, prints the numbers and ends. It takes one to four minutes on a graphics card. **Run it in all three qualities before merging a change to light.** The 23 moments must have `0 wrong` and `0 bodies`, or it exits with code 1. The ways, samples and poses are counted separately. With `VIEWER_CHECK_IMAGE` set, as in CI, the viewer stops with an error if one of them fails in Clear and Mid, if a still shows any trace of a character, or if player sight lets a hidden guard, or its torch behind a closed wall, change the picture by more than 1 of 255 levels. It also stops if the torch shows out of sight, or if the picture after a break from player sight has anything from before it but the memory. Software drawing gives the same numbers but needs about a second for each picture.
+The first plays 13 staged moments of the arena, 15 samples of attacks.rec and 480 poses with a torch. The second plays 10 staged moments of the dark level and the three ways through it, every two seconds. Both do so in all three contrasts, print the numbers and end. The first takes one to three minutes on a graphics card, the second half a minute. **Run both in all three qualities before merging a change to light.** The moments and the ways must have `0 wrong` and `0 bodies`, or it exits with code 1. The samples and poses are counted separately. With `VIEWER_CHECK_IMAGE` set, as in CI, the viewer stops with an error if one of them fails in Clear and Mid, if a still shows any trace of a character, or if player sight lets a hidden guard, or its torch behind a closed wall, change the picture by more than 1 of 255 levels. It also stops if the torch shows out of sight, or if the picture after a break from player sight has anything from before it but the memory. Software drawing gives the same numbers but needs about a second for each picture.
 
 Results on 2026-12-26, RTX 3070:
 
 | | Low | Mid | High |
 | --- | ---: | ---: | ---: |
 | 23 moments, 69 pictures with something wrong | 0 | 0 | 0 |
-| Ways through the dark level, pictures with something wrong | 10 | 13 | 13 |
+| Ways through the dark level, 78 pictures with something wrong | 0 | 0 | 0 |
 | attacks.rec, 45 pictures with something wrong | 0 | 0 | 0 |
-| 480 torch poses that are wrong in some contrast | 8 | 19 | 20 |
-| of their 1,440 pictures, with a wrong place as large as a body | 3 | 4 | 3 |
+| 480 torch poses that are wrong in some contrast | 7 | 7 | 8 |
+| of their 1,440 pictures, with a wrong place as large as a body | 4 | 4 | 4 |
 
 - **Known limit.** Within a few cells of a corner the rules' tiles turn the shadow of a torch or gun flash, because a half-filled tile counts as closed. Mostly one or two tiles are wrong, at most 22, in a line one tile wide. Places as large as a body, which is what hiding counts, are wrong only while a gun flashes, for 6 ticks.
-- **The glow of your own gun or blade** lights the wall right beside it a little more in the picture than in the rules. On the ways through the dark level this makes one to three tiles look lit that count as hidden, never a place as large as a body.
+- **Glowing parts of figures**, such as the blade, the gun and the boots, throw only a faint light on what is near them, because the rules do not know it. With twice as much, one to three tiles beside the blade looked lit and were hidden. The parts themselves are as bright as before.
+- **Falling dust.** The rules work out one lamp in each tick, so with the seven lamps of the dark level their light is up to 7 ticks (0.12 s) behind dust that falls through it. The picture is not. Looking every 20 ticks instead of every 120, that shows on the ways while dust falls from the two stores, in 7 of about 160 moments, now and then in a place as large as a body.
 - **The picture is a little brighter.** At the start of the arena in Clear 25% of the tiles are one band off, nearly all of them dim in the picture and hidden in the rules, or lit and dim. The rules know no night sky and no bounces.
 - **Metal** lets 48 of 256 through for each cell in the rules. It was 182, and half the light passed a wall of one cell.
 - **Acid** gives a tenth of the light it used to, and still looks as bright. With more, the pool looked lit and was hidden.
@@ -205,7 +207,7 @@ cargo run --release -p viewer --locked -- --replay trial.rec
 cargo run --release --locked -p game --example game-replay -- trial.rec.digest trial.rec
 ```
 
-The header reports recording, save or failure. On quit, check the terminal. The viewer creates the input file and then a separate `.digest` file with the last tick and checksum. It never replaces either file. If one of the two already exists, the viewer says so and does not start. The same goes for a folder that is missing or cannot be written to. A write failure can leave a partial pair. Replay takes its scene and seed from the file and accepts only P, period, M, K and quit. At the end it freezes and compares the final checksum to the last line of the sidecar. Without that file it reports an unchecked end. A mismatch or failed save exits with status 1.
+The header reports recording, save or failure. On quit, check the terminal. The viewer creates the input file and then a separate `.digest` file with the last tick and checksum. It never replaces either file. If one of the two already exists, the viewer says so and does not start. The same goes for a folder that is missing or cannot be written to. A write failure can leave a partial pair. Replay takes its scene and seed from the file and accepts only P, period, M, K, V, L and quit. At the end it freezes and compares the final checksum to the last line of the sidecar. Without that file it reports an unchecked end. A mismatch or failed save exits with status 1.
 
 CI replays two recordings on both systems. The test `attack_recording_uses_every_attack_and_matches_its_digests` plays [attacks.rec](../game/tests/fixtures/attacks.rec). In 902 ticks it uses the sword, both shots, the kick and the swap, standing and crouched, with both outfits. It asks for a kick during a swing, turns flying dust with the blade, cuts and shoots through the wall, kicks off it, kills a dummy with sword and gun and kicks another. [Its log](../game/tests/fixtures/attacks.rec.digest) has a digest for every tick, so a failure names the first tick that differs. Watch it with
 

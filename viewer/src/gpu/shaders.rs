@@ -95,7 +95,7 @@ void main(){
       for(int y=0;y<S;y++) for(int x=0;x<S;x++){
         ivec2 k=min(c+ivec2(x,y),ivec2(side-1))+ivec2(i*side,0); vec4 col=texelFetch(chars,k,0);
         if(col.a>0.5){ body+=1.0; lamp+=col.rgb*col.rgb*texelFetch(chars,k+ivec2(0,side),0).b; } }
-      float n=u[1+i].z/float(S*S); a+=0.11*body*n; e+=lamp*n*0.20; } }
+      float n=u[1+i].z/float(S*S); a+=0.11*body*n; e+=lamp*n*0.10; } }
   o=vec4(e,a); }"#;
 
 /// Light in open space around each point, for surfaces that face the viewer.

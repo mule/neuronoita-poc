@@ -299,7 +299,7 @@ pub fn moments() -> Vec<Moment> {
 }
 
 /// Moments of the dark level: its lamps on, broken and buried, a torch in its
-/// dark, and the shaft of light that opens the door.
+/// dark, the shaft of light that opens the door, and the three ways through.
 pub fn hall_moments() -> Vec<Moment> {
     let idle = |n| vec![Input::default(); n];
     // Left edge and feet in half cells, as in `scene::hall`.
@@ -348,14 +348,14 @@ pub fn hall_moments() -> Vec<Moment> {
     // Dust falls, lies on the lamp, the vault is still shut, and it is open.
     let way = inputs(DARK_WAY);
     moments.extend(recorded("the dark way", &way, &[480, 600, 840, way.len()]));
+    moments.extend(hall_ways());
     moments
 }
 const DARK_WAY: &str = include_str!("../../../game/tests/fixtures/hall-dark.rec");
 
 /// The three ways through the dark level every two seconds. The glow of the
-/// player's own weapon lights a tile or two that the rules call hidden, so a few
-/// of these are known to be wrong. See docs/viewer.md.
-pub fn hall_ways() -> Vec<Moment> {
+/// player's own weapon must not make its surroundings look lit.
+fn hall_ways() -> Vec<Moment> {
     let gallery = include_str!("../../../game/tests/fixtures/hall-gallery.rec");
     let crawlway = include_str!("../../../game/tests/fixtures/hall-crawlway.rec");
     let ways = [
@@ -669,10 +669,11 @@ mod tests {
             inputs.iter().for_each(|&input| game.step(input));
             assert!(game.characters()[0].health > 0, "{name}");
         }
-        // The lamp of the hall burns in the first and is buried in the last.
+        // Ten are staged, then come the ways. The lamp of the hall burns in the
+        // first and is buried in the tenth.
         let hall = hall_moments();
-        assert_eq!(hall.len(), 10);
-        let ends = [hall.first().unwrap(), hall.last().unwrap()];
+        assert_eq!(hall.len(), 10 + 26);
+        let ends = [&hall[0], &hall[9]];
         let light = ends.map(|(_, inputs, _)| {
             let mut game = Game::hall(42);
             inputs.iter().for_each(|&input| game.step(input));

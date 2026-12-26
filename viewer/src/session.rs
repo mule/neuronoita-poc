@@ -37,7 +37,8 @@ impl Session {
         Self::of(Game::hall, seed)
     }
 
-    fn of(build: impl Fn(u64) -> Game + 'static, seed: u64) -> Self {
+    /// Any scene. `build` makes it from a seed.
+    pub fn of(build: impl Fn(u64) -> Game + 'static, seed: u64) -> Self {
         Self {
             game: build(seed),
             build: Box::new(build),

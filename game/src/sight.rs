@@ -150,7 +150,7 @@ pub struct Sight {
     pass: Vec<u16>,
     /// The next look has nothing older to go by.
     fresh: bool,
-    /// The setting changed, so the next look may be at the same tick again.
+    /// The next look may be at the same tick again.
     again: bool,
     rows: [Vec<u32>; 2],
     /// 65536 divided by the index.
@@ -221,12 +221,10 @@ impl Sight {
     }
 
     /// The viewer's setting. The next look shows all of it at once, and nothing
-    /// gets older with that look.
+    /// gets older with that look. Set the same one again before another look at
+    /// the same tick, for example after somebody painted a wall.
     pub fn set(&mut self, mode: Mode) {
-        if mode == self.mode {
-            return;
-        }
-        if self.mode == Mode::Off {
+        if self.mode == Mode::Off && mode != Mode::Off {
             // They tell where everybody is.
             self.marks.clear();
         }
