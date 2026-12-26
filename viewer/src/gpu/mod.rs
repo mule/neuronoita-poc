@@ -16,9 +16,7 @@ use viewer::{
     effects::{Dot, Kind},
 };
 
-// `Slot`, `TILE` and `FOOT` are for the baked sprites (E4.7).
-#[allow(unused_imports)]
-pub use scene::{FOOT, Figures, Look, SLOTS, Slot, TILE, pick, picture_size};
+pub use scene::{Figures, Look, SLOTS, Slot, pick, picture_size};
 
 /// Rings of light. Each reaches four times as far as the one before.
 const RINGS: usize = 6;
@@ -659,7 +657,13 @@ impl Gpu {
 
     /// Draw one frame. `dots` are the sparks and smoke of the effects, and
     /// `size` is in screen pixels.
-    pub fn draw(&mut self, game: &game::Game, figures: &Figures, dots: &[Dot], size: (u32, u32)) {
+    pub fn draw(
+        &mut self,
+        game: &game::Game,
+        figures: &mut Figures,
+        dots: &[Dot],
+        size: (u32, u32),
+    ) {
         self.resize(picture_size(size.0 as f32, size.1 as f32, self.largest));
         let ctx = renderer();
         self.particles.clear();
@@ -688,13 +692,17 @@ impl Gpu {
             ctx.texture_update_part(self.art, 0, 2 * h, w, h, signs.as_flattened());
         }
         let (w, h) = figures.size();
-        if self.chars_size == (w, h) {
-            ctx.texture_update(self.chars, &figures.pixels);
-        } else {
+        let new = self.chars_size != (w, h);
+        if new {
             ctx.delete_texture(self.chars);
-            self.chars = upload(ctx, w as u32, h as u32, &figures.pixels);
+            self.chars = upload(ctx, w as u32, h as u32, &vec![0; w * h * 4]);
             self.chars_size = (w, h);
         }
+        // Most figures look the same for many frames.
+        let (side, h) = ((w / SLOTS) as i32, h as i32);
+        figures.changes(new, |i, pixels| {
+            ctx.texture_update_part(self.chars, i as i32 * side, 0, side, h, pixels);
+        });
         // Even without a tick, so that paint shows while paused. A restart
         // begins afresh.
         let tick = game.world().tick();

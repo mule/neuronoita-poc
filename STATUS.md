@@ -1,8 +1,8 @@
 # NeuroNoita project status
 
-Last updated 2026-12-24 · [Epic 4](https://github.com/mule/neuronoita-poc/issues/47) · [Epic 4 contract](docs/epic-4.md)
+Last updated 2026-12-25 · [Epic 4](https://github.com/mule/neuronoita-poc/issues/47) · [Epic 4 contract](docs/epic-4.md)
 
-**Next up** — Epic 4 brings the neon city, light the rules can read, crouching and guards. Once E4.1 (#48) has merged, E4.2 (#49), E4.3 (#50), E4.4 (#51) and E4.8 (#55) can start side by side. Epic 3 still has the [hardware checks](https://github.com/mule/neuronoita-poc/issues/36) open. The owner's verdict on its last build is under [Trial 2](docs/viewer.md#owner-verdict-and-final-numbers-1).
+**Next up** — The owner plays [Trial 3](docs/viewer.md#trial-3) with the build of E4.7 (#54), and its answers are recorded there. Until then its questions are open. The guards (#57) are in review beside it, and both change the figure tables in `viewer/src/sprite.rs`, so the second to merge joins them. Sharp light and shadows (#56), the darkness aids (#60) and the dark level (#58) follow. Epic 3 still has the [hardware checks](https://github.com/mule/neuronoita-poc/issues/36) open.
 
 ## Implemented
 
@@ -15,9 +15,12 @@ Last updated 2026-12-24 · [Epic 4](https://github.com/mule/neuronoita-poc/issue
 - E3.8 and E3.9 (#33, #34) add the blade, the kick and two guns.
 - E3.10 (#35) draws the attacks, hits, deaths and warnings, adds a second fixed recording with every attack and prepares Trial 2. After the owner's first try the character turns to the aim, a mark shows the aim, attacks keep their direction and a controller works.
 - E4.1 (#48) adds the Epic 4 contract, types for lamps, lights, crouching, the weapon in hand and guards, games built from a scene description, recording version 2 with the torch button, and a check that refuses raw 3D files. Nothing changes in play yet.
+- E4.2–E4.6 and E4.8 (#49–#53, #55) add the new look with materials and soft light, baked sprites, crouching, one weapon in hand with the new controls, the city, and light the rules can read.
+- E4.7 (#54) draws the player and the dummies from the baked sprites, with a pose for every action, a jetpack, the weapon in hand, hit reactions and falls. It prepares Trial 3.
 
 ## Verification and limits
 
+- **E4.7 changes no rule and no digest.** On Windows on 2026-12-25 formatting, Clippy 1.95 and all workspace tests passed, and so did the checks of the raw files and the baked sprites. Both looks passed the 120-frame picture check. Tests play both recordings and random input with each gun: every move finds its sprites, standing feet are on the ground row, and the muzzle is within one cell of the bolt. A one-minute run met every [target](docs/viewer.md#runner-build-timings-2026-12-25) on a busy PC. Nobody has played it by hand or with a controller, and a window on Linux and a physical 60 Hz display are untested.
 - **E4.1 changes every digest of a game with characters**, because the new state is hashed from tick 0. The world, bodies and attacks are the same: hashing only the old fields gave the old digest at all 738 ticks of `movement.rec` and all 1,219 of `attacks.rec` on Windows on 2026-12-24. The final digests are now `04acbf7eb0bf1f81` at tick 737 and `f42a71daf7a05e09` at tick 1218. Digests in the older entries below use the old fields. The chamber still gives `e21a9531ecc60cbd`.
 - Recordings saved before E4.1 are version 1 and no longer play.
 - On 2026-12-22 on Windows the attack recording gave `edda6599a41ab2df` at tick 1218 in the window and headless. `cargo test` checks every tick of it on both CI systems. Turning to the aim changed 139 of the 1,219 per-tick digests of `attacks.rec` (ticks 201–240, 713–722, 741 and 885–972), where the route runs one way and aims the other. The first is tick 201, where the player runs left and aims right: facing was left and is now right. Facing is the only state that differs. The five earlier checkpoints (0, 1, 60, 600 and 1218) and all of `movement.rec` are unchanged. All eight timed runs, in the arena, the full replay and the stress scene, met every target on a busy PC. [Details](docs/viewer.md#attack-build-timings-2026-12-22).

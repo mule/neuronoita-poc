@@ -32,6 +32,8 @@ pub struct Dot {
 
 type Point = (f32, f32);
 type Colour = [f32; 3];
+/// Where the two flames of a jetpack start, and the way they go.
+pub type Jet = [(Point, Point); 2];
 
 /// Art pixels of the only size that the new look draws.
 const SIZE: (i32, i32) = (640, 360);
@@ -108,8 +110,9 @@ impl Effects {
         }));
     }
 
-    /// Call right after `Game::step`.
-    pub fn after(&mut self, game: &Game) {
+    /// Call right after `Game::step`. `jet` tells for each character where the
+    /// sprite's jetpack burns, if it has one and it is on.
+    pub fn after(&mut self, game: &Game, jet: impl Fn(usize, &Character) -> Option<Jet>) {
         let world = game.world();
         // Other sizes keep the plain look, which has no particles.
         if (2 * world.width() as i32, 2 * world.height() as i32) != SIZE {
@@ -128,6 +131,9 @@ impl Effects {
         for (i, c) in game.characters().iter().enumerate() {
             if c.health != 0 {
                 self.character(game, i, c);
+                if let Some(jet) = jet(i, c) {
+                    self.jet(c, jet);
+                }
             }
         }
         self.weather(game);
@@ -217,9 +223,6 @@ impl Effects {
         );
         let middle = left + WIDTH as f32;
         let speed = (art(c.velocity.0), art(c.velocity.1));
-        if c.movement.jet {
-            self.jet(c, (left, feet), speed);
-        }
         let Some(seen) = self.seen.get(i).filter(|s| s.alive) else {
             return;
         };
@@ -260,24 +263,30 @@ impl Effects {
     }
 
     /// Fire, sparks and smoke below a jetpack. Its light is in the game's list.
-    fn jet(&mut self, c: &Character, (left, feet): Point, speed: Point) {
-        let back = if c.facing_right { 0.0 } else { 12.0 };
-        let at = (left + back, feet - 7.0);
+    fn jet(&mut self, c: &Character, jet: Jet) {
+        let speed = (art(c.velocity.0), art(c.velocity.1));
         let hot = if c.loadout.outfit == 0 {
             [1.9, 0.75, 0.28]
         } else {
             [0.35, 1.5, 1.5]
         };
-        for _ in 0..6 {
-            let (a, b, c, life) = (self.s(), self.r(), self.s(), self.r());
-            let push = (a * 0.35 + speed.0 * 0.5, 2.2 + 1.7 * b + speed.1 * 0.5);
-            let from = (at.0 + c, at.1 + b * 3.0);
-            self.add(What::Flame, from, push, 6.0 + 8.0 * life, 2.6, hot);
+        for (at, way) in jet {
+            for _ in 0..2 {
+                let (a, b, c, life) = (self.s(), self.r(), self.s(), self.r());
+                let fast = 2.2 + 1.7 * b;
+                let push = (
+                    way.0 * fast + a * 0.35 + speed.0 * 0.5,
+                    way.1 * fast + speed.1 * 0.5,
+                );
+                let from = (at.0 + way.0 * b * 3.0 + c * 0.6, at.1 + way.1 * b * 3.0);
+                self.add(What::Flame, from, push, 6.0 + 8.0 * life, 2.2, hot);
+            }
+            self.add(What::Flame, at, speed, 2.0, 2.6, WHITE_HOT);
         }
-        self.add(What::Flame, at, speed, 2.0, 3.2, WHITE_HOT);
+        let (at, way) = jet[0];
         if self.clock.is_multiple_of(2) {
             let (a, b) = (self.s(), self.r());
-            let from = (at.0, at.1 + 14.0);
+            let from = (at.0 + way.0 * 14.0, at.1 + way.1 * 14.0);
             let push = (a * 0.5, 1.3 + b);
             let grey = [0.34, 0.30, 0.36];
             self.add(What::Smoke, from, push, 50.0 + 40.0 * b, 5.0, grey);
@@ -554,7 +563,13 @@ mod tests {
     fn step(game: &mut Game, effects: &mut Effects, input: Input) {
         effects.before(game);
         game.step(input);
-        effects.after(game);
+        effects.after(game, jet);
+    }
+
+    /// Flames that go straight down from the middle of a character's back.
+    fn jet(_: usize, c: &Character) -> Option<Jet> {
+        let at = (art(c.position.0), art(c.position.1) + 7.0);
+        c.movement.jet.then_some([(at, (0.0, 1.0)); 2])
     }
 
     fn count(effects: &Effects, what: What) -> usize {
@@ -570,7 +585,7 @@ mod tests {
             bare.step(input);
             twin.before(&game);
             step(&mut game, &mut effects, input);
-            twin.after(&game);
+            twin.after(&game, jet);
             // Working out a digest takes longer than a tick.
             if tick % 50 == 0 {
                 assert_eq!(bare.digest(), game.digest(), "{tick}");

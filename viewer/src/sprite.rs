@@ -1,14 +1,14 @@
-//! Placeholder pixels for characters, bolts and flying cells.
+//! Attacks, bolts, hits and bars for both looks, and the plain figures.
 //!
-//! A character is a stack of layers: a sheathed blade, body, outfit, armour and
-//! the weapon in hand.
-//! Each layer is a row in a table with the same IDs as `game::items`. The
-//! tables have the length of the item tables, so a new item needs a new row.
-//! An ID without a row draws nothing.
+//! The new look has its figures from `runner`. A plain one is a stack of
+//! layers: a sheathed blade, body, outfit, armour and the weapon in hand. Each
+//! layer is a row in a table with the same IDs as `game::items`. A new item
+//! gets a row at the end of its table. An ID without a row draws nothing.
 //!
 //! Swings and kicks are drawn from the game state. [`Effects`] adds what one
 //! state cannot show: shots, impacts, hits and deaths.
-use game::items::{ARMOUR, BLADES, GUNS, KICK, OUTFITS, Strike};
+use crate::runner::Runner;
+use game::items::{BLADES, GUNS, KICK, OUTFITS, Strike};
 use game::{Action, Bolt, CELL, Character, FULL_HEALTH, Flying, Game, HEIGHT, Hand, Vector, WIDTH};
 
 type Rgb = [u8; 3];
@@ -77,7 +77,7 @@ struct Outfit {
     flame: &'static [Row],
     colours: Palette,
 }
-const OUTFIT_LOOKS: [Outfit; OUTFITS.len()] = [
+const OUTFIT_LOOKS: &[Outfit] = &[
     Outfit {
         art: [b".pjjjj..", b".pjjkj..", b".pjjkj..", b"..jjjj.."],
         flame: &[
@@ -145,7 +145,7 @@ struct Armour {
     art: &'static [Row],
     colours: Palette,
 }
-const ARMOUR_LOOKS: [Armour; ARMOUR.len()] = [
+const ARMOUR_LOOKS: &[Armour] = &[
     Armour {
         art: &[],
         colours: &[],
@@ -182,7 +182,7 @@ struct Blade {
     art: &'static [Row],
     colours: Palette,
 }
-const BLADE_LOOKS: [Blade; BLADES.len()] = [Blade {
+const BLADE_LOOKS: &[Blade] = &[Blade {
     art: &[
         b"........",
         b"m.......",
@@ -205,7 +205,7 @@ struct Gun {
     tip: Rgb,
     tail: i32,
 }
-const GUN_LOOKS: [Gun; GUNS.len()] = [
+const GUN_LOOKS: &[Gun] = &[
     Gun {
         barrel: 4,
         double: false,
@@ -264,7 +264,7 @@ pub fn weapon_colour(c: &Character) -> Rgb {
 
 /// Contact with acid and plasma together takes at most this much per tick.
 /// Every weapon takes more, even through plate.
-const CONTACT_UNITS: u16 = 60;
+pub const CONTACT_UNITS: u16 = 60;
 
 const FLASH_TICKS: u8 = 3;
 const IMPACT_TICKS: u8 = 6;
@@ -499,57 +499,42 @@ pub fn draw(game: &Game, effects: &Effects, pixels: &mut [u8]) {
     for flying in game.flying().iter().flatten() {
         draw_flying(&mut image, flying);
     }
-    draw_behind(&mut image, game, effects);
-    draw_characters(&mut image, game.characters(), world.tick());
-    draw_front(&mut image, game, effects);
-}
-
-/// Side of a figure's tile in cells.
-pub const TILE: i32 = 32;
-/// The cell of a tile where the body's left column and the ground meet. A
-/// crouching body keeps its feet there.
-pub const FOOT: (i32, i32) = (13, 26);
-
-/// One living character alone on a clear RGBA8 tile, without the dark rim, for
-/// a renderer that lights it. A swung blade is one of the marks.
-pub fn draw_figure(c: &Character, player: bool, tick: u64, tile: &mut [u8]) {
-    tile.fill(0);
-    let mut image = Image {
-        pixels: tile.as_chunks_mut().0,
-        width: TILE,
-    };
-    for (x, y, colour) in standing_cells(c, player, tick) {
-        image.put(FOOT.0 + x, FOOT.1 - c.height() + y, colour);
+    draw_attacks(&mut image, game);
+    for effect in &effects.active {
+        if let Kind::Death { character, player } = &effect.kind {
+            draw_death(&mut image, character, *player, effect.age);
+        }
     }
+    draw_characters(&mut image, game.characters(), world.tick());
+    for c in game.characters() {
+        draw_blade(&mut image, c);
+    }
+    draw_front(&mut image, game, effects, None);
 }
 
-/// Everything `draw` shows besides the world, flying cells and living figures:
-/// attacks, bolts, hits, deaths, the aim, bars and numbers. The buffer is as
+/// What the new look shows over the world and the figures of `runner`: the
+/// reach of attacks, bolts, hits, the aim, bars and numbers. The buffer is as
 /// large as the world and has straight alpha, 0 where there is no mark.
-pub fn draw_marks(game: &Game, effects: &Effects, pixels: &mut [u8]) {
+pub fn draw_marks(game: &Game, effects: &Effects, runner: &Runner, pixels: &mut [u8]) {
     pixels.fill(0);
     let world = game.world();
     let mut image = Image {
         pixels: pixels.as_chunks_mut().0,
         width: world.width() as i32,
     };
-    let dying = |e: &Effect| matches!(e.kind, Kind::Death { .. });
     let swinging = |c: &Character| c.swing.action != Action::Idle;
-    let behind = game.characters().iter().any(swinging) || effects.active.iter().any(dying);
-    if behind {
-        draw_behind(&mut image, game, effects);
-    }
-    for (i, c) in game.characters().iter().enumerate() {
-        if behind && c.health != 0 {
-            let (left, top) = cell(c.position);
-            for (x, y, _) in standing_cells(c, i == 0, world.tick()) {
-                if let Some(pixel) = image.pixel(left + x, top + y) {
+    if game.characters().iter().any(swinging) {
+        draw_attacks(&mut image, game);
+        // Figures stand in front of these.
+        for (i, c) in game.characters().iter().enumerate() {
+            runner.cover(i, c, |x, y| {
+                if let Some(pixel) = image.pixel(x, y) {
                     *pixel = [0; 4];
                 }
-            }
+            });
         }
     }
-    draw_front(&mut image, game, effects);
+    draw_front(&mut image, game, effects, Some(runner));
     // The helpers blend as if on black, so colours are dimmed by their alpha.
     for [r, g, b, a] in image.pixels {
         if (1..255).contains(a) {
@@ -560,45 +545,32 @@ pub fn draw_marks(game: &Game, effects: &Effects, pixels: &mut [u8]) {
     }
 }
 
-/// The cells of a figure, from the top left corner of its body.
-fn standing_cells(c: &Character, player: bool, tick: u64) -> impl Iterator<Item = (i32, i32, Rgb)> {
-    let size = (WIDTH, c.height());
-    let mut figure = Figure::new(size);
-    for layer in LAYERS {
-        figure.layer(layer, c, player, tick);
-    }
-    let span = |size: i32| (size - SIDE) / 2..(size + SIDE) / 2;
-    span(size.1)
-        .flat_map(move |y| span(size.0).map(move |x| (x, y)))
-        .filter_map(move |(x, y)| figure.get(x, y).map(|colour| (x, y, colour)))
-}
-
-/// Marks that figures cover.
-fn draw_behind(image: &mut Image, game: &Game, effects: &Effects) {
+/// Where attacks reach. Figures cover this.
+fn draw_attacks(image: &mut Image, game: &Game) {
     for c in game.characters() {
         draw_sweep(image, c);
         draw_kick(image, c);
     }
-    for effect in &effects.active {
-        if let Kind::Death { character, player } = &effect.kind {
-            draw_death(image, character, *player, effect.age);
-        }
-    }
 }
 
-/// Marks that cover the figures.
-fn draw_front(image: &mut Image, game: &Game, effects: &Effects) {
+/// Marks that cover the figures. Without a `runner` the figures are plain.
+fn draw_front(image: &mut Image, game: &Game, effects: &Effects, runner: Option<&Runner>) {
     let characters = game.characters();
-    for c in characters {
-        draw_blade(image, c);
-    }
-    for (seen, c) in effects.seen.iter().zip(characters) {
-        if seen.shot < FLASH_TICKS && c.health != 0 {
-            draw_flash(image, c, seen.gun, seen.shot);
+    for (i, (seen, c)) in effects.seen.iter().zip(characters).enumerate() {
+        if seen.shot < FLASH_TICKS && c.health != 0 && c.hand == Hand::Gun {
+            let muzzle = match runner {
+                Some(runner) => runner.muzzle(i, c),
+                None => Some(plain_muzzle(c)),
+            };
+            if let Some(muzzle) = muzzle {
+                draw_flash(image, muzzle, seen.gun, seen.shot);
+            }
         }
     }
     for bolt in game.bolts().iter().flatten() {
-        draw_bolt(image, bolt);
+        // The gun covers the way of the first tick.
+        let new = bolt.fired_at + 1 == game.world().tick();
+        draw_bolt(image, bolt, if new { 0 } else { i32::MAX });
     }
     for effect in &effects.active {
         match effect.kind {
@@ -808,23 +780,50 @@ fn draw_kick(image: &mut Image, c: &Character) {
     if c.swing.wall_kicked {
         // Push-off dashes in front of the body.
         for n in 0..i32::from(KICK.wall_distance) {
-            for row in [2, 5, 8] {
+            for row in [2, 5, 8].map(|row| row * c.height() / HEIGHT) {
                 image.put(column(n), foot - row, WHITE);
             }
         }
     }
 }
 
+/// The end of a plain gun and the way it points, in cells.
+fn plain_muzzle(c: &Character) -> Muzzle {
+    let grip = Grip::new((WIDTH, c.height()), c);
+    let look = GUN_LOOKS.get(usize::from(c.loadout.ranged));
+    let out = look.map_or(0, |look| barrel(look, c.height()) + 1);
+    let (x, y) = grip.at(out as f32, 0.0);
+    let (left, top) = cell(c.position);
+    let side = if grip.right { 1.0 } else { -1.0 };
+    let middle = |v: i32| v as f32 + 0.5;
+    (
+        (middle(left + x), middle(top + y)),
+        (side * grip.along.0, grip.along.1),
+    )
+}
+
+/// Length of a plain gun on a body of this height, in cells.
+fn barrel(look: &Gun, height: i32) -> i32 {
+    (look.barrel * height + GRID.1 / 2) / GRID.1
+}
+
 /// A flash in front of the barrel: narrow for one bolt, wide for a fan.
-fn draw_flash(image: &mut Image, c: &Character, gun: u8, age: u8) {
+fn draw_flash(image: &mut Image, ((x, y), (dx, dy)): Muzzle, gun: u8, age: u8) {
     let Some(look) = GUN_LOOKS.get(usize::from(gun)) else {
         return;
     };
-    if c.hand != Hand::Gun {
-        return;
-    }
-    let grip = Grip::new((WIDTH, c.height()), c);
-    let (left, top) = cell(c.position);
+    // Work to the right and mirror, so both sides look the same.
+    let left = dx < 0.0;
+    let x = if left { -x } else { x };
+    let across = if dx.abs() > dy.abs() { (0, 1) } else { (1, 0) };
+    let at = |i: i32, j: i32| {
+        let (x, y) = (x + dx.abs() * i as f32, y + dy * i as f32);
+        let (x, y) = (
+            x.floor() as i32 + across.0 * j,
+            y.floor() as i32 + across.1 * j,
+        );
+        (if left { -1 - x } else { x }, y)
+    };
     let length = if look.double { 6 } else { 4 } - i32::from(age);
     for i in 0..length {
         let wide = if look.double {
@@ -833,9 +832,9 @@ fn draw_flash(image: &mut Image, c: &Character, gun: u8, age: u8) {
             i32::from(i == 1)
         };
         for j in -wide..=wide {
-            let (x, y) = grip.at((look.barrel + 1 + i) as f32, j as f32);
+            let (x, y) = at(i, j);
             let colour = if i < 2 && age == 0 { WHITE } else { look.tip };
-            image.put(left + x, top + y, colour);
+            image.put(x, y, colour);
         }
     }
 }
@@ -1006,6 +1005,9 @@ pub fn hurt(c: &Character) -> bool {
     c.health < FULL_HEALTH && c.ticks_since_damage < HURT_TICKS
 }
 
+/// A place and a direction of length 1, in cells of the world.
+type Muzzle = ((f32, f32), (f32, f32));
+
 struct Image<'a> {
     pixels: &'a mut [[u8; 4]],
     width: i32,
@@ -1061,7 +1063,8 @@ fn draw_flying(image: &mut Image, flying: &Flying) {
 }
 
 /// A bright tip and a tail that points back along the path, with dark sides.
-fn draw_bolt(image: &mut Image, bolt: &Bolt) {
+/// The tail has at most `longest` cells.
+fn draw_bolt(image: &mut Image, bolt: &Bolt, longest: i32) {
     let Some(look) = GUN_LOOKS.get(usize::from(bolt.gun)) else {
         return;
     };
@@ -1071,11 +1074,12 @@ fn draw_bolt(image: &mut Image, bolt: &Bolt) {
         cell((back(bolt.position.0, dx), back(bolt.position.1, dy)))
     };
     let side = if dx.abs() > dy.abs() { (0, 1) } else { (1, 0) };
-    for (x, y) in (0..=look.tail).map(at) {
+    let tail = look.tail.min(longest);
+    for (x, y) in (0..=tail).map(at) {
         image.darken(x - side.0, y - side.1);
         image.darken(x + side.0, y + side.1);
     }
-    for i in (0..=look.tail).rev() {
+    for i in (0..=tail).rev() {
         let (x, y) = at(i);
         image.put(x, y, if i == 0 { look.tip } else { look.colour });
     }
@@ -1246,7 +1250,7 @@ impl Figure {
             .iter()
             .find(|c| c.0 == b's')
             .map_or(look.colour, |c| c.1);
-        let barrel = (look.barrel * h + GRID.1 / 2) / GRID.1;
+        let barrel = barrel(look, h);
         for i in 0..=barrel {
             let colour = match i {
                 0 => skin,
@@ -1374,7 +1378,7 @@ fn legs(c: &Character, width: i32) -> &'static Legs {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use game::{Game, Loadout};
+    use game::{Game, Loadout, items::ARMOUR};
     use sim::{Cell, Material, World};
 
     const SIZES: [(i32, i32); 2] = [(WIDTH, HEIGHT), (8, 16)];
@@ -1705,7 +1709,7 @@ mod tests {
                         c.movement.jet = true;
                         draw_flying(image, &flying(Material::Acid, x, y - 3));
                         draw_characters(image, &[c], 0);
-                        draw_bolt(image, &bolt(0, x + 9, y, (-900, 900)));
+                        draw_bolt(image, &bolt(0, x + 9, y, (-900, 900)), i32::MAX);
                     }
                 };
                 let small = canvas(w, h, all(0));
@@ -1780,7 +1784,7 @@ mod tests {
     fn bolts_and_flying_cells_have_their_own_looks() {
         for (gun, look) in GUN_LOOKS.iter().enumerate() {
             let pixels = canvas(40, 40, |image| {
-                draw_bolt(image, &bolt(gun as u8, 20, 20, (1536, 0)));
+                draw_bolt(image, &bolt(gun as u8, 20, 20, (1536, 0)), i32::MAX);
             });
             let row = &pixels[20 * 40..21 * 40];
             let rgb = |[r, g, b]: Rgb| [r, g, b, 255];
@@ -2034,13 +2038,13 @@ mod tests {
                 draw_kick(image, &c);
                 draw_characters(image, &[c], 0);
                 draw_blade(image, &c);
-                draw_flash(image, &c, c.loadout.ranged, 0);
+                draw_flash(image, plain_muzzle(&c), c.loadout.ranged, 0);
                 draw_bars(image, &c, true, 0);
                 draw_death(image, &c, true, 5);
             });
             assert!(seen.len() > 40);
         }
-        assert!(changed(|image| draw_bolt(image, &bolt(id, 30, 30, (900, 0)))).is_empty());
+        assert!(changed(|image| draw_bolt(image, &bolt(id, 30, 30, (900, 0)), 9)).is_empty());
         assert_eq!(weapon_colour(&c), WHITE);
     }
 
@@ -2275,10 +2279,12 @@ mod tests {
 
     #[test]
     fn marks_over_the_world_and_its_figures_give_the_whole_picture() {
+        let runner = crate::runner::tests::runner();
         let mut compared = 0;
         let mut marked = 0;
         every_attack(|game, effects| {
-            // Swings and deaths lie behind the figures and tint their rims.
+            // Swings and deaths lie behind the figures and tint their rims, and
+            // a flash is where the baked gun ends.
             let behind = game
                 .characters()
                 .iter()
@@ -2286,7 +2292,8 @@ mod tests {
                 || effects
                     .active
                     .iter()
-                    .any(|e| matches!(e.kind, Kind::Death { .. }));
+                    .any(|e| matches!(e.kind, Kind::Death { .. }))
+                || effects.seen.iter().any(|s| s.shot < FLASH_TICKS);
             if behind || game.world().tick() % 3 != 0 {
                 return;
             }
@@ -2303,7 +2310,7 @@ mod tests {
                 draw_flying(&mut image, flying);
             }
             draw_characters(&mut image, game.characters(), game.world().tick());
-            draw_marks(game, effects, &mut marks);
+            draw_marks(game, effects, &runner, &mut marks);
             let cells = |p: &[u8]| p.as_chunks::<4>().0.to_vec();
             for (i, ((want, below), mark)) in cells(&whole)
                 .into_iter()
@@ -2327,47 +2334,60 @@ mod tests {
 
     #[test]
     fn marks_behind_a_figure_do_not_cover_it() {
-        let mut covered = 0;
+        let runner = crate::runner::tests::runner();
+        let (mut covered, mut all) = (0, 0);
         every_attack(|game, effects| {
             let player = &game.characters()[0];
-            if player.swing.action != Action::Kick || player.health == 0 {
+            // Hits and the aim cover figures, and are elsewhere here.
+            if player.swing.action == Action::Idle || !effects.active.is_empty() {
                 return;
             }
             let mut marks = vec![0; game.world().cells().len() * 4];
-            draw_marks(game, effects, &mut marks);
-            let (left, top) = cell(player.position);
-            // The kick's box starts beside the body, where the leg reaches.
-            for (x, y, _) in painted(&whole((WIDTH, player.height()), player)) {
-                let i = ((top + y) * 320 + left + x) as usize * 4 + 3;
-                covered += usize::from(marks[i] != 0);
-            }
+            draw_marks(game, effects, &runner, &mut marks);
+            runner.cover(0, player, |x, y| {
+                all += 1;
+                covered += usize::from(marks[(y * 320 + x) as usize * 4 + 3] != 0);
+            });
         });
-        assert!(covered < 40, "{covered} cells of the player are covered");
+        assert!(all > 1000 && covered * 50 < all, "{covered} of {all}");
     }
 
     #[test]
-    fn a_figure_alone_has_the_cells_of_the_whole_picture_and_a_clear_ground() {
-        for (pose, c) in poses().into_iter().chain([("crouched", crouched())]) {
-            let picture = canvas(100, 60, |image| draw_characters(image, &[c], 0));
-            let mut tile = vec![7; (TILE * TILE * 4) as usize];
-            draw_figure(&c, true, 0, &mut tile);
-            let (left, top) = cell(c.position);
-            let mut shown = 0;
-            for (i, pixel) in tile.as_chunks::<4>().0.iter().enumerate() {
-                let (x, y) = (i as i32 % TILE - FOOT.0, i as i32 / TILE - FOOT.1);
-                if pixel[3] == 0 {
-                    assert_eq!(*pixel, [0; 4], "{pose}");
-                    continue;
-                }
-                let at = (top + c.height() + y) * 100 + left + x;
-                assert_eq!(*pixel, picture[at as usize], "{pose} {x} {y}");
-                shown += 1;
-            }
-            assert_eq!(
-                shown,
-                painted(&whole((WIDTH, c.height()), &c)).count(),
-                "{pose}"
-            );
+    fn marks_of_a_low_body_stay_with_it() {
+        let mut c = crouched();
+        let (_, top) = cell(c.position);
+        c.swing = swing(Action::Kick, KICK.strike.windup, (1, 0));
+        c.swing.wall_kicked = true;
+        let dashes = canvas(100, 60, |image| draw_kick(image, &c));
+        let rows = (0..60).filter(|y| {
+            let row = &dashes[y * 100..(y + 1) * 100];
+            row.contains(&[255, 255, 255, 255])
+        });
+        let rows: Vec<_> = rows.map(|y| y as i32 - top).collect();
+        assert!(rows.len() == 3 && rows.iter().all(|y| (0..c.height()).contains(y)));
+
+        // The flash begins right where the gun ends.
+        c.swing = game::Swing::default();
+        for right in [true, false] {
+            c.facing_right = right;
+            c.input.aim = (if right { 30 } else { -30 }, -1);
+            let gun = changed(|image| draw_characters(image, &[c], 0));
+            let flash = changed(|image| draw_flash(image, plain_muzzle(&c), 0, 0));
+            let out = |cells: &[(i32, i32)], most: bool| {
+                let xs = cells.iter().map(|c| if right { c.0 } else { -c.0 });
+                if most { xs.max() } else { xs.min() }.unwrap()
+            };
+            // The rim of the figure is one cell wide.
+            assert_eq!(out(&gun, true), out(&flash, false), "{right}");
         }
+    }
+
+    #[test]
+    fn a_new_bolt_does_not_cover_the_gun() {
+        let shown =
+            |longest| changed(|image| draw_bolt(image, &bolt(0, 30, 30, (1536, 0)), longest));
+        let tail = |cells: Vec<(i32, i32)>| cells.iter().map(|c| c.0).min().unwrap();
+        let (new, old) = (tail(shown(0)), tail(shown(i32::MAX)));
+        assert_eq!(new - old, GUN_LOOKS[0].tail);
     }
 }
