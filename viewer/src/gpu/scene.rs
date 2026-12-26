@@ -1,6 +1,6 @@
 //! What the renderer needs to know about one moment of the game, without
 //! touching the graphics card.
-use super::lamps::{Choice, Small};
+use super::lamps::{Choice, Small, UNSEEN};
 use game::{CELL, Game, Lamp, MAX_CHARACTERS};
 use sim::Material;
 use viewer::{
@@ -52,8 +52,29 @@ pub fn picture_size(width: f32, height: f32, largest: u32) -> (u32, u32) {
 pub struct Slot {
     /// Top left corner of the tile in art pixels.
     pub at: (f32, f32),
-    pub shown: bool,
+    /// How much of it shows, from 0 to 1. What does not show has no light and no
+    /// shadow either.
+    pub shown: f32,
+    /// How well it is made out, from an outline at 0 to 1.
+    pub clear: f32,
     pub hurt: bool,
+    /// How strong the mark of where it was last seen is.
+    pub ghost: f32,
+    /// How strong the warning is that it could notice the player.
+    pub felt: f32,
+}
+
+impl Slot {
+    /// All of a figure, as without player sight.
+    pub fn whole(at: (f32, f32), hurt: bool) -> Self {
+        Self {
+            at,
+            shown: 1.0,
+            clear: 1.0,
+            hurt,
+            ..Self::default()
+        }
+    }
 }
 
 /// One tile for each character: colours side by side, and their surfaces in a
@@ -216,8 +237,16 @@ pub fn contacts(lamps: &[Lamp]) -> Vec<[u8; 4]> {
 /// What shines and moves. Jets, gun flashes and torches come from the game's
 /// list, each as strong as in the rules. Here is only the part of their light
 /// that throws no sharp shadows. A bolt's light is not in the rules. It is only
-/// for the picture.
-pub fn action(game: &Game, small: &[Small], choice: &Choice, dots: &mut Vec<Dot>) {
+/// for the picture, so there is none out of sight. `shown` is how much of a
+/// character shows, and `view` has four bytes for each cell, first the view.
+pub fn action(
+    game: &Game,
+    small: &[Small],
+    choice: &Choice,
+    shown: impl Fn(usize) -> f32,
+    view: Option<&[u8]>,
+    dots: &mut Vec<Dot>,
+) {
     let mut add = |kind, at, half, colour: [f32; 3], strength: f32| {
         let [r, g, b] = colour.map(|c| c * strength);
         dots.push(Dot {
@@ -229,7 +258,16 @@ pub fn action(game: &Game, small: &[Small], choice: &Choice, dots: &mut Vec<Dot>
     };
     let square = |colour: [u8; 3]| colour.map(|c| (f32::from(c) / 255.0).powi(2));
     let pixels = |v: i32| v as f32 * 2.0 / CELL as f32;
-    for bolt in game.bolts().iter().flatten() {
+    let in_view = |(x, y): (i32, i32)| {
+        let Some(view) = view else { return true };
+        let world = game.world();
+        let (x, y) = (x.div_euclid(CELL), y.div_euclid(CELL));
+        let inside = (0..world.width() as i32).contains(&x) && y >= 0;
+        let at = 4 * (y * world.width() as i32 + x);
+        inside && view.get(at as usize).is_some_and(|v| *v > UNSEEN)
+    };
+    let bolts = game.bolts().iter().flatten();
+    for bolt in bolts.filter(|b| in_view(b.position)) {
         let at = (pixels(bolt.position.0), pixels(bolt.position.1));
         let colour = square(sprite::gun_colour(bolt.gun));
         add(Kind::Glow, at, 7.0, colour, 1.6);
@@ -246,7 +284,9 @@ pub fn action(game: &Game, small: &[Small], choice: &Choice, dots: &mut Vec<Dot>
             let strength = soft * std::f32::consts::TAU / area;
             add(Kind::Light, light.at, half, colour, strength);
         }
-        // A faint haze around it. The sprites have the flames and flashes.
+        // A faint haze around it. The sprites have the flames and flashes. It is
+        // part of the source, and could reach over a wall.
+        let source = light.owner().map_or(1.0, &shown);
         let power = super::lamps::grey(colour);
         let seen = (power / 12.0).min(1.0);
         let tint = colour.map(|c| c / power.max(1e-6));
@@ -255,7 +295,7 @@ pub fn action(game: &Game, small: &[Small], choice: &Choice, dots: &mut Vec<Dot>
             light.at,
             14.0,
             tint,
-            0.25 * seen.sqrt() * light.glow(),
+            0.25 * seen.sqrt() * light.glow() * source,
         );
     }
 }
@@ -342,11 +382,7 @@ mod tests {
     fn a_finer_figure_fills_its_own_slot_only() {
         let mut figures = Figures::new(2);
         let tile = vec![9; TILE * TILE * 4 * 4];
-        let slot = Slot {
-            at: (1.5, 2.0),
-            shown: true,
-            hurt: true,
-        };
+        let slot = Slot::whole((1.5, 2.0), true);
         let light = vec![5; tile.len()];
         let changes = |figures: &mut Figures, all| {
             let mut seen = vec![];
@@ -368,9 +404,9 @@ mod tests {
         let all = changes(&mut figures, true);
         assert!(all[..7].iter().all(|(_, p)| p.iter().all(|v| *v == 0)));
         assert_eq!(all[7], (7, both));
-        figures.slots[7].shown = true;
+        figures.slots[7].shown = 1.0;
         figures.clear();
-        assert!(figures.slots.iter().all(|s| !s.shown));
+        assert!(figures.slots.iter().all(|s| s.shown == 0.0));
     }
 
     #[test]
@@ -383,11 +419,7 @@ mod tests {
         }
         assert_eq!(covered(&tile, side), [20, 30, 42, 100]);
         let mut figures = Figures::new(2);
-        let slot = Slot {
-            at: (100.0, 200.0),
-            shown: true,
-            hurt: false,
-        };
+        let slot = Slot::whole((100.0, 200.0), false);
         figures.set(1, slot, 1, &tile, &tile);
         // One art pixel more on each side, for the soft edge.
         let (_, area) = figures.shades().nth(1).unwrap();
@@ -424,7 +456,14 @@ mod tests {
         game.step(Input { held, aim: (30, 0) });
         let mut dots = vec![];
         // Without a choice nothing is sharp, so all of the light is soft.
-        action(game, &small(game), &Choice::default(), &mut dots);
+        action(
+            game,
+            &small(game),
+            &Choice::default(),
+            |_| 1.0,
+            None,
+            &mut dots,
+        );
         dots
     }
 

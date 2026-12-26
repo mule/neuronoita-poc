@@ -7,7 +7,7 @@ const NUMBERS: &str = r#"
 // Four rows for each lamp: x, y, radius, where figures begin; strength, spill,
 // distance from the wall, holder; direction; colour. See `Choice::numbers`.
 // Then REST: figure pixels per art pixel, rays, soft light
-// Then for each figure: tile x, y, shown; and the box around it.
+// Then for each figure: tile x, y, how much of it shows; and the box around it.
 const int REST=LAMPS*4, WHO=REST+1;
 const vec2 DIR[4]=vec2[4](vec2(0.7071),vec2(-0.7071,0.7071),vec2(-0.7071),vec2(0.7071,-0.7071));
 // The rules' fall-off, a little rounder at the lamp itself. What is too weak to
@@ -23,7 +23,7 @@ float height(vec2 p){ return texelFetch(artn,ivec2(clamp(p,vec2(0),ART-1.0)),0).
 bool body(vec2 p, int i){ float S=u[REST].x; int side=int(64.0*S); ivec2 c=ivec2(floor(p*S)-floor(u[WHO+i*2].xy*S));
   if(any(lessThan(c,ivec2(0)))||any(greaterThanEqual(c,ivec2(side)))) return false;
   return texelFetch(chars,c+ivec2(i*side,0),0).a>0.5; }
-bool shown(int i){ return u[WHO+i*2].z>0.5; }
+float shown(int i){ return u[WHO+i*2].z; }
 "#;
 
 /// Walks cells one by one, so nothing thin is ever stepped over.
@@ -56,9 +56,9 @@ bool crosses(vec2 a, vec2 b, int i, out vec2 t){
   vec2 s=(box.xy-a)/d, e=(box.zw-a)/d, n=min(s,e), f=max(s,e); t=vec2(max(max(n.x,n.y),0.0),min(min(f.x,f.y),1.0)); return t.x<t.y; }
 // What is left of the light after the figures between a and b.
 float figures(vec2 a, vec2 b, float holder){
-  float T=1.0; for(int i=0;i<SLOTS;i++){ vec2 t; if(!shown(i)||float(i)==holder||!crosses(a,b,i,t)) continue;
+  float T=1.0; for(int i=0;i<SLOTS;i++){ vec2 t; if(shown(i)<=0.0||float(i)==holder||!crosses(a,b,i,t)) continue;
     vec2 s=mix(a,b,t.x), e=mix(a,b,t.y); int n=clamp(int(ceil(distance(s,e))),1,40);
-    for(int j=0;j<n;j++) if(body(mix(s,e,(float(j)+0.5)/float(n)),i)){ T*=0.40; if(T<0.02) return 0.0; } }
+    for(int j=0;j<n;j++) if(body(mix(s,e,(float(j)+0.5)/float(n)),i)){ T*=mix(1.0,0.40,shown(i)); if(T<0.02) return 0.0; } }
   return T; }
 // Pipes, posts and frames on the wall shade the bricks next to them.
 float relief(vec2 p, vec2 l, float depth){
@@ -95,11 +95,11 @@ float near(vec2 p){ return textureLod(blur,clamp(p,vec2(2),ART-2.0)/LIT,0.0).a; 
 float shade(vec2 p, vec2 d, bool solid){
   float s=0.0;
   for(int i=0;i<SLOTS;i++){ vec4 box=u[WHO+i*2+1];
-    if(!shown(i)||any(lessThan(p,box.xy-10.0))||any(greaterThan(p,box.zw+10.0))) continue;
+    if(shown(i)<=0.0||any(lessThan(p,box.xy-10.0))||any(greaterThan(p,box.zw+10.0))) continue;
     for(int j=0;j<9;j++){ vec2 at;
       if(solid) at=vec2(float(j%3-1)*1.5,-1.5-float(j/3)*2.0);
       else { float a=(float(j%3)-1.0)*0.45, m=float[3](2.5,5.5,9.5)[j/3]; at=mat2(cos(a),sin(a),-sin(a),cos(a))*d*m; }
-      if(body(p+at,i)) s+=1.0/9.0; } }
+      if(body(p+at,i)) s+=shown(i)/9.0; } }
   return min(s,1.0); }
 void main(){
   ivec2 fc=ivec2(gl_FragCoord.xy); bool wall=fc.y>=768; if(wall) fc.y-=768;
