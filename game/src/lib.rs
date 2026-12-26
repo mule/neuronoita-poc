@@ -30,11 +30,16 @@ pub struct Game {
     flying: Box<[Option<Flying>]>,
     light: light::State,
     guards: guard::State,
+    door: Option<(scene::Door, scene::DoorState)>,
 }
 
 impl Game {
     pub fn arena(seed: u64) -> Self {
         Self::from_scene(scene::arena(seed))
+    }
+    /// The dark level.
+    pub fn hall(seed: u64) -> Self {
+        Self::from_scene(scene::hall(seed))
     }
     pub fn without_player(world: World) -> Self {
         Self::from_scene(scene::Description::new(world))
@@ -48,6 +53,7 @@ impl Game {
             guards,
             lamps,
             rooms,
+            door,
         } = scene;
         assert!(characters.len() <= MAX_CHARACTERS, "too many characters");
         for (i, guard) in guards.iter().enumerate() {
@@ -75,6 +81,7 @@ impl Game {
             bolts: vec![None; bolts].into_boxed_slice(),
             flying: vec![None; flying].into_boxed_slice(),
             guards: guard::State::new(guards),
+            door: door.map(|door| (door, scene::DoorState::default())),
         }
     }
     pub fn world(&self) -> &World {
@@ -94,6 +101,11 @@ impl Game {
     }
     pub fn flying(&self) -> &[Option<Flying>] {
         &self.flying
+    }
+
+    /// The scene's door and how far it is.
+    pub fn door(&self) -> Option<(scene::Door, scene::DoorState)> {
+        self.door
     }
 
     pub fn step(&mut self, input: Input) {
@@ -158,6 +170,10 @@ impl Game {
         }
         guard::finish(self, rose);
         self.light.step(&self.world, &self.characters, fired);
+        if let Some((door, state)) = &mut self.door {
+            let light = self.light.fixed_at(door.eye.0, door.eye.1);
+            door.step(state, &mut self.world, light);
+        }
     }
 }
 

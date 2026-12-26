@@ -3,7 +3,7 @@
 //! Format (UTF-8 with uniform `\n` or `\r\n` endings and a final newline):
 //! ```text
 //! version 2
-//! scene <arena|chamber|stress>
+//! scene <arena|chamber|stress|hall>
 //! seed <u64>
 //! <ticks> <held> <aim_x> <aim_y>
 //! ```
@@ -38,6 +38,7 @@ pub enum Scene {
     Arena,
     Chamber,
     Stress,
+    Hall,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Recording {
@@ -67,6 +68,7 @@ impl Recording {
             Scene::Arena => "arena",
             Scene::Chamber => "chamber",
             Scene::Stress => "stress",
+            Scene::Hall => "hall",
         };
         let mut out = String::with_capacity(32 + self.runs.len().saturating_mul(12));
         let _ = writeln!(out, "version {VERSION}\nscene {scene}\nseed {}", self.seed);
@@ -135,6 +137,7 @@ impl Recording {
             "arena" => Scene::Arena,
             "chamber" => Scene::Chamber,
             "stress" => Scene::Stress,
+            "hall" => Scene::Hall,
             _ => return Err("unknown scene"),
         };
 

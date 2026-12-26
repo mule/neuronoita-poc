@@ -14,7 +14,7 @@ impl Game {
     /// order. Each slot starts with 0 for vacant or 1 and its fields for
     /// occupied. Fields follow declaration order, Cell uses Epic 1 order. A
     /// flying slot ends with stopped, then the handled bits (u8). Last come
-    /// the light and the guards, whose modules list their own fields. Lists
+    /// the light, the guards and a door, whose modules list their own fields. Lists
     /// start with their length (u16).
     pub fn digest(&self) -> u64 {
         let Game {
@@ -25,6 +25,7 @@ impl Game {
             flying,
             light,
             guards,
+            door,
         } = self;
         let mut hash = sim::digest(world);
         if characters.is_empty() {
@@ -191,6 +192,10 @@ impl Game {
         }
         light.digest(&mut feed);
         guard::digest(guards, &mut feed);
+        // Only with a door, so other games keep their digest.
+        if let Some((door, state)) = door {
+            door.digest(state, &mut feed);
+        }
         hash
     }
 }

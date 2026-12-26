@@ -160,11 +160,17 @@ fn digest_covers_every_epic_4_field() {
         colour: [8, 9, 10],
         cone: None,
     };
+    let door = scene::Door {
+        area: [90, 91, 92, 93],
+        eye: (94, 95),
+        needs: 96,
+    };
     let build = || {
         let mut scene = scene::arena(42);
         scene.lamps = vec![lamp];
         scene.rooms = vec![room];
         scene.guards = vec![Guard::new(1, (170, 180), (160, 190))];
+        scene.door = Some(door);
         let mut game = Game::from_scene(scene);
         game.light.lights = vec![light];
         game
@@ -240,6 +246,16 @@ fn digest_covers_every_epic_4_field() {
         "startled": |g| g.guards.list[0].startled = 1;
         "hush": |g| g.guards.list[0].hush = 1;
         "stride": |g| g.guards.list[0].stride = 1;
+        "no door": |g| g.door = None;
+        "door left": |g| g.door.as_mut().unwrap().0.area[0] = 1;
+        "door top": |g| g.door.as_mut().unwrap().0.area[1] = 1;
+        "door right": |g| g.door.as_mut().unwrap().0.area[2] = 1;
+        "door bottom": |g| g.door.as_mut().unwrap().0.area[3] = 1;
+        "eye x": |g| g.door.as_mut().unwrap().0.eye.0 = 1;
+        "eye y": |g| g.door.as_mut().unwrap().0.eye.1 = 1;
+        "door needs": |g| g.door.as_mut().unwrap().0.needs = 1;
+        "door charge": |g| g.door.as_mut().unwrap().1.charge = 1;
+        "door open": |g| g.door.as_mut().unwrap().1.open = 1;
         "step": |g| g.guards.noises.push(noise(NoiseKind::Walk));
         "running step": |g| g.guards.noises.push(noise(NoiseKind::Run));
         "voice": |g| g.guards.noises.push(noise(NoiseKind::Voice(Mood::Curious)));

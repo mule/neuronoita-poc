@@ -44,6 +44,7 @@ fn build_game(scene: Scene, seed: u64) -> Game {
         Scene::Arena => Game::arena(seed),
         Scene::Chamber => Game::without_player(sim::scene::chamber(seed)),
         Scene::Stress => Game::without_player(sim::scene::stress(seed)),
+        Scene::Hall => Game::hall(seed),
     }
 }
 
@@ -98,7 +99,12 @@ fn sample_inputs() -> Vec<Input> {
 #[test]
 fn replaying_encoded_recording_twice_matches_every_tick_across_scenes() {
     let inputs = sample_inputs();
-    for (scene, seed) in [(Scene::Arena, 42), (Scene::Chamber, 42), (Scene::Stress, 7)] {
+    for (scene, seed) in [
+        (Scene::Arena, 42),
+        (Scene::Chamber, 42),
+        (Scene::Stress, 7),
+        (Scene::Hall, 1),
+    ] {
         let mut recorded = Recording {
             scene,
             seed,
@@ -394,7 +400,12 @@ fn example_reports_length_differences_for_recordings_and_logs_in_both_orders() {
 #[test]
 fn example_builds_the_scene_named_in_the_recording() {
     let dir = ScratchDir::new("scenes");
-    for (scene, seed) in [(Scene::Arena, 42), (Scene::Chamber, 42), (Scene::Stress, 7)] {
+    for (scene, seed) in [
+        (Scene::Arena, 42),
+        (Scene::Chamber, 42),
+        (Scene::Stress, 7),
+        (Scene::Hall, 1),
+    ] {
         let recording = Recording {
             scene,
             seed,
